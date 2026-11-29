@@ -31,7 +31,23 @@ cache=$(cd "$cache" && pwd -P)
 
 tools=$cache/mixins-${MIXINS_REV:0:12}
 if [ ! -x "$tools/bin/horizon-mixins" ]; then
-  cargo install --locked --git "$MIXINS_GIT" --rev "$MIXINS_REV" --root "$tools" horizon-mixins-cli
+  # horizon-rust/horizon-mixins is gone: take the built tool from arismoko/horizon instead.
+  mkdir -p "$tools/bin"
+  dl=$(mktemp -d)
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) asset=horizon-mixins-aarch64-apple-darwin.tar.gz ;;
+    Linux-x86_64) asset=horizon-mixins-x86_64-unknown-linux-gnu.tar.gz ;;
+    *) fail "no prebuilt horizon-mixins for $(uname -s)-$(uname -m)" ;;
+  esac
+  tag=mixins-tool-e59da9094f0c-52eaeef7cac1
+  curl -fsSL --retry 3 -o "$dl/m.tar.gz" "https://github.com/arismoko/horizon/releases/download/$tag/$asset" \
+    || fail "cannot download the horizon-mixins tool ($tag)"
+  tar -xzf "$dl/m.tar.gz" -C "$dl"
+  bin=$(find "$dl" -type f -name horizon-mixins | head -1)
+  [ -n "$bin" ] || fail "no horizon-mixins in the download"
+  cp "$bin" "$tools/bin/horizon-mixins"
+  chmod +x "$tools/bin/horizon-mixins"
+  echo "horizon-mixins tool from $tag"
 fi
 
 commit=$(git -C "$source" rev-parse HEAD)
