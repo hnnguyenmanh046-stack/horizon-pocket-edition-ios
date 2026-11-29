@@ -29,6 +29,7 @@ concurrency:
   group: ios-${{ github.ref }}-${{ inputs.mods }}
   cancel-in-progress: true
 env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
   HORIZON_TELEMETRY_URL: "off"
   # Release with fewer codegen passes: the release profile's single unit and LTO cost minutes.
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
@@ -37,7 +38,7 @@ env:
   CARGO_TERM_COLOR: never
   # The app's own minimum (project.yml); rustc and cc read it.
   IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-  # Where the app builds itself again with native mods (game/native_builds_ios.rs): this
+  # Where the game builds itself again with native mods (game/native_builds_ios.rs): this
   # repository's ios workflow, on this branch.
   HORIZON_IOS_REPO: ${{ github.repository }}
   HORIZON_IOS_BRANCH: ${{ github.ref_name }}
@@ -68,7 +69,6 @@ jobs:
       - name: Check the Apple toolchain
         run: bash tools/ci/ios-toolchain.sh
       - name: Install Rust and its iOS standard library
-        # Starling has no rust-toolchain.toml: stable, as its own workflows use.
         run: |
           rustup toolchain install stable --profile minimal --component clippy --target "$IOS_TARGET"
           rustup default stable
@@ -85,6 +85,10 @@ jobs:
         with:
           path: ~/.cache/starling-native
           key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+      - name: Configure git auth
+        if: ${{ inputs.mods }}
+        run: |
+          git config --global url."https://x-access-token:${{ secrets.GH_PAT }}@github.com/".insteadOf "https://github.com/"
       - name: Apply the native mods to the source
         if: ${{ inputs.mods }}
         run: |
@@ -248,6 +252,10 @@ jobs:
         with:
           path: ~/.cache/starling-native
           key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+      - name: Configure git auth
+        if: ${{ inputs.mods }}
+        run: |
+          git config --global url."https://x-access-token:${{ secrets.GH_PAT }}@github.com/".insteadOf "https://github.com/"
       - name: Apply the native mods to the source
         if: ${{ inputs.mods }}
         run: |
@@ -258,8 +266,7 @@ jobs:
       - name: Bundle it for the Simulator
         run: |
           set -euo pipefail
-          # The menu art and shader pack the app carries (no game tables: the game starts on
-          # its installer, as on a phone before the game files are fetched).
+          # The menu art and shader pack the app carries (no game tables: the game starts on its installer).
           python3 tools/ios_prepare.py --art-only
           command -v xcodegen >/dev/null || brew install xcodegen
           ( cd packaging/ios && xcodegen generate )
