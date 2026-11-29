@@ -69,6 +69,8 @@ params! {
     "is_holding_item_left" => HoldingLeft, "is_paused" => Paused, "is_hovered" => Hovered,
     "is_player_first_person" => FirstPerson, "is_player_third_person" => ThirdPerson,
     "is_player_third_person_reversed" => ThirdPersonReversed,
+    // EMF's `is_gliding`: Fresh Animations' player reads it.
+    "is_gliding" => Gliding,
 }
 
 /// What every entity of a frame shares, set once per frame by the game.
@@ -558,6 +560,14 @@ fn params(m: &Mob, s: &State, frame: &Frame, slots: &mut [f32]) {
         }
         _ => m.extra.pose == 3 || (m.species() == super::Species::Drowned && m.extra.flag),
     };
+    // `LivingEntity.isFallFlying` (`Pose.FALL_FLYING`, id 1), a player's or
+    // mannequin's pose in `avatar_pose`, another mob's in `pose`.
+    let gliding = match &*m.kind.id {
+        "minecraft:player" | "minecraft:mannequin" => {
+            m.extra.avatar_pose == crate::pose::Pose::FallFlying
+        }
+        _ => m.extra.pose == 1,
+    };
     // The arm the current swing moves: the main arm unless the swing named its hand.
     let swinging = m.ai.swinging || m.extra.swing_right_arm.is_some();
     let swing_right = m.extra.swing_right_arm.unwrap_or(!m.main_arm_left());
@@ -583,8 +593,10 @@ fn params(m: &Mob, s: &State, frame: &Frame, slots: &mut [f32]) {
             PosX => m.position.x as f32,
             PosY => m.position.y as f32,
             PosZ => m.position.z as f32,
-            RotX => m.head_pitch,
-            RotY => m.body_yaw,
+            // EMF gives the entity's rotation in radians (`Math.toRadians` of its pitch and body
+            // yaw), as it does the player's: Fresh Animations reads `rot_y` as one.
+            RotX => m.head_pitch.to_radians(),
+            RotY => m.body_yaw.to_radians(),
             Id => m.id as f32,
             // OptiFine's `time` loops at 27720 ticks to keep float precision.
             Time => (frame.time % 27720.0) as f32,
@@ -596,8 +608,8 @@ fn params(m: &Mob, s: &State, frame: &Frame, slots: &mut [f32]) {
             PlayerX => frame.player[0] as f32,
             PlayerY => frame.player[1] as f32,
             PlayerZ => frame.player[2] as f32,
-            PlayerRotX => frame.player_rot[0],
-            PlayerRotY => frame.player_rot[1],
+            PlayerRotX => frame.player_rot[0].to_radians(),
+            PlayerRotY => frame.player_rot[1].to_radians(),
             // Random models' rule (a later change); the model's own rule is 0 until then.
             RuleIndex => 0.0,
             // A client knows only a wolf's anger end time (as a remaining time taken when it
@@ -652,6 +664,7 @@ fn params(m: &Mob, s: &State, frame: &Frame, slots: &mut [f32]) {
             // `isVisuallyCrawling`: the swimming pose out of water.
             Crawling => flag(swim_pose && !m.fluids.in_water),
             Swimming => flag(swim_pose),
+            Gliding => flag(gliding),
             // DATA_LIVING_ENTITY_FLAGS' using bit (the client counts the ticks).
             UsingItem => flag(m.extra.using_item > 0),
             SwingingRight => flag(swinging && swing_right),
