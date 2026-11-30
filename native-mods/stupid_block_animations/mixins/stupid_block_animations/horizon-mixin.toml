@@ -1,0 +1,82 @@
+[mod]
+id = "stupid_block_animations"
+version = "0.1.0"
+priority = 100
+
+# The commit it was written and checked against (the source of the Horizon it was made for).
+[compatibility]
+horizon_revision = "ea7f905e7bc51a028463708e37e9079073a405d0"
+
+# The animations: state, the maths, the drawing. In the game crate, beside the other native mods.
+[[module]]
+id = "runtime"
+file = "crates/horizon-client/src/game.rs"
+name = "native_stupid_block_animations"
+source = "runtime.rs"
+
+# The blocks being animated, shared with the section mesher (another crate), which leaves them out.
+[[module]]
+id = "shared"
+file = "crates/horizon-client-render/src/lib.rs"
+name = "native_stupid_block_animations_shared"
+source = "shared.rs"
+visibility = "pub"
+
+# The mod's row in Options > Mods (the player can turn it off there).
+[[injection]]
+id = "listed"
+kind = "HEAD"
+hook = "mods"
+hook_version = 1
+helper = "listed.rs"
+bindings = [
+  { name = "mods", ty = "&mut Vec<crate::game::native_hooks::NativeMod>", value = "&mut *mods" },
+]
+
+# Once a tick: starts, refreshes and ends the animations, tells the mesher which blocks to leave out.
+[[injection]]
+id = "tick"
+kind = "HEAD"
+hook = "tick"
+hook_version = 1
+helper = "tick.rs"
+bindings = [
+  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+]
+
+# A block was placed (by the window's player, or a LAN guest): the placement wobble.
+[[injection]]
+id = "place"
+kind = "HEAD"
+hook = "place_block"
+hook_version = 1
+helper = "place.rs"
+bindings = [
+  { name = "pos", ty = "[i32;3]", value = "pos" },
+  { name = "state", ty = "horizon_world::registry::BlockStateId", value = "state" },
+]
+
+# Pinned (not a hook point): every frame the display entities are drawn; the turned blocks are added here.
+[[injection]]
+id = "draw"
+kind = "HEAD"
+target = "horizon_client::game::text_displays::Game<'_>::block_item_display_geometry"
+helper = "draw.rs"
+bindings = [
+  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+  { name = "camera", ty = "glam::DVec3", value = "camera" },
+  { name = "partial", ty = "f64", value = "partial" },
+  { name = "out", ty = "&mut Vec<horizon_client::mesher::Vertex>", value = "&mut *out" },
+]
+
+# Pinned: each section Horizon meshes; the quads of the blocks being animated are taken out of it.
+[[injection]]
+id = "mesh"
+kind = "RETURN"
+target = "horizon_client_render::mesher::Mesher<'_>::mesh_reusing"
+helper = "mesh.rs"
+bindings = [
+  { name = "region", ty = "&[[Option<&Chunk>; 3]; 3]", value = "region" },
+  { name = "sy", ty = "i32", value = "sy" },
+  { name = "value", ty = "SectionMesh", value = "$value" },
+]
