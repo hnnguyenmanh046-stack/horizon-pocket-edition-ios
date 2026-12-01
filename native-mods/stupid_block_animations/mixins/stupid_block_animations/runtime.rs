@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "stupid_block_animations";
 pub const NAME: &str = "Stupid Block Animations";
-pub const VERSION: &str = "0.1.1";
+pub const VERSION: &str = "0.1.2";
 pub const DESCRIPTION: &str = "Blocks wobble when you place them and while you dig them. After Stupid Block Animations by FNN!.";
 
 mod engine {
@@ -644,8 +644,19 @@ pub fn draw(
         if !matrix.is_finite() {
             continue;
         }
+        let light = light_around(game, a.pos);
+        // A full block's neighbours have no face towards it (they were left out of the mesh as
+        // hidden by it), so the gaps its turning opens show nothing behind. A still core, a little
+        // smaller than the block, fills them with the block's own look.
+        if a.hidden() && game.res.facts().get(state).solid_render {
+            let core = glam::Mat4::from_translation(at.as_vec3())
+                * glam::Mat4::from_translation(glam::Vec3::splat(0.5))
+                * glam::Mat4::from_scale(glam::Vec3::splat(0.9))
+                * glam::Mat4::from_translation(glam::Vec3::splat(-0.5));
+            game.block_model_vertices(state, 42, core, light, true, out);
+        }
         // BlockModelResolver.update: model seed 42, as a block display's.
-        game.block_model_vertices(state, 42, matrix, light_around(game, a.pos), true, out);
+        game.block_model_vertices(state, 42, matrix, light, true, out);
     }
     game.mark_entity(out.len(), "");
 }
