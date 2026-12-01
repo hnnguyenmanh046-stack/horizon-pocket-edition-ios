@@ -156,4 +156,8 @@ impl Game<'_> {
 #[cfg(not(target_os = "ios"))]
 impl Game<'_> {
     pub(super) fn draw_ios_pointer(&self, _batch: &mut horizon_client::hud::HudBatch) {}
+}impl Game<'_> {
+    pub(super) fn draw_hardware_cursor(&self, batch: &mut horizon_client::hud::HudBatch) {
+        self.draw_ios_pointer(batch);
+    }
 }
