@@ -1,6 +1,6 @@
 [mod]
 id = "stupid_block_animations"
-version = "0.1.6"
+version = "0.1.7"
 priority = 100
 
 # The commit it was written and checked against (the source of the Horizon it was made for).
@@ -109,8 +109,10 @@ id = "pad"
 kind = "RETURN"
 target = "horizon_client_render::mesher::fill_run"
 helper = "pad.rs"
+# `value` first: the function body is the first argument of the call, so it has run before
+# `blocks` is borrowed (the other way round the two borrows overlap).
 bindings = [
+  { name = "value", ty = "()", value = "$value" },
   { name = "blocks", ty = "&mut [u32]", value = "&mut *blocks" },
   { name = "x0", ty = "i32", value = "x0" },
-  { name = "value", ty = "()", value = "$value" },
 ]
