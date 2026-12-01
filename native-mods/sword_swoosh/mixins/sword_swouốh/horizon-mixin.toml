@@ -1,0 +1,20 @@
+[mod]
+id = "sword_swoosh"
+version = "0.1.1"
+priority = 100
+
+[compatibility]
+horizon_revision = "81ae4a7d8f27d38e5cabbdcda0a06b2c4b000045"
+
+[[module]]
+id = "runtime"
+file = "crates/horizon-client/src/game.rs"
+name = "sword_swoosh"
+source = "runtime.rs"
+
+[[injection]]
+id = "swing"
+kind = "HEAD"
+target = "horizon_client::game::hand::Game<'_>::swing_arm"
+helper = "swing.rs"
+bindings = [{ name="game", ty="&mut crate::game::Game<'_>", value="&mut *self" }]
