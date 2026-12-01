@@ -477,14 +477,35 @@ impl BlockFacts {
                 friction: entry.friction as f32,
                 explosion_resistance: entry.explosion_resistance as f32,
                 item: intern(entry.item.as_deref().unwrap_or("minecraft:air")),
-                sounds: Sounds {
-                    volume: sound.volume as f32,
-                    pitch: sound.pitch as f32,
-                    break_sound: intern(sound.r#break.id.as_deref().unwrap_or("")),
-                    step: intern(sound.step.id.as_deref().unwrap_or("")),
-                    place: intern(sound.place.id.as_deref().unwrap_or("")),
-                    hit: intern(sound.hit.id.as_deref().unwrap_or("")),
-                    fall: intern(sound.fall.id.as_deref().unwrap_or("")),
+                // Sounds mod (IMB11): the block's own sound events when it has some.
+                sounds: {
+                    let custom = crate::custom_block_sounds::lookup(state.name.as_str());
+                    Sounds {
+                        volume: custom
+                            .and_then(|c| c.volume)
+                            .unwrap_or(sound.volume as f32),
+                        pitch: custom.and_then(|c| c.pitch).unwrap_or(sound.pitch as f32),
+                        break_sound: intern(crate::custom_block_sounds::pick(
+                            custom.and_then(|c| c.break_sound),
+                            sound.r#break.id.as_deref(),
+                        )),
+                        step: intern(crate::custom_block_sounds::pick(
+                            custom.and_then(|c| c.step),
+                            sound.step.id.as_deref(),
+                        )),
+                        place: intern(crate::custom_block_sounds::pick(
+                            custom.and_then(|c| c.place),
+                            sound.place.id.as_deref(),
+                        )),
+                        hit: intern(crate::custom_block_sounds::pick(
+                            custom.and_then(|c| c.hit),
+                            sound.hit.id.as_deref(),
+                        )),
+                        fall: intern(crate::custom_block_sounds::pick(
+                            custom.and_then(|c| c.fall),
+                            sound.fall.id.as_deref(),
+                        )),
+                    }
                 },
                 fluid,
                 fluid_level,
