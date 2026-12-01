@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "stupid_block_animations";
 pub const NAME: &str = "Stupid Block Animations";
-pub const VERSION: &str = "0.1.2";
+pub const VERSION: &str = "0.1.3";
 pub const DESCRIPTION: &str = "Blocks wobble when you place them and while you dig them. After Stupid Block Animations by FNN!.";
 
 mod engine {
@@ -481,15 +481,26 @@ fn light_around(game: &Game<'_>, p: [i32; 3]) -> u32 {
     horizon_client::block_entity_render::vertex_light((sky << 4) | block)
 }
 
-/// Builds the section holding `p` again.
+/// Builds the section holding `p` again, and those of its neighbours (their faces towards it change).
 fn dirty(game: &mut Game<'_>, p: [i32; 3]) {
     let (min_y, max_y) = (game.world.shape.min_y, game.world.shape.max_y());
-    if p[1] < min_y || p[1] >= max_y {
-        return;
+    for d in [
+        [0, 0, 0],
+        [1, 0, 0],
+        [-1, 0, 0],
+        [0, 1, 0],
+        [0, -1, 0],
+        [0, 0, 1],
+        [0, 0, -1],
+    ] {
+        let q = [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+        if q[1] < min_y || q[1] >= max_y {
+            continue;
+        }
+        game.world
+            .dirty_sections
+            .insert((q[0] >> 4, (q[1] - min_y) >> 4, q[2] >> 4));
     }
-    game.world
-        .dirty_sections
-        .insert((p[0] >> 4, (p[1] - min_y) >> 4, p[2] >> 4));
 }
 
 /// A block was placed, in this Game or another's. Any thread.
@@ -645,16 +656,6 @@ pub fn draw(
             continue;
         }
         let light = light_around(game, a.pos);
-        // A full block's neighbours have no face towards it (they were left out of the mesh as
-        // hidden by it), so the gaps its turning opens show nothing behind. A still core, a little
-        // smaller than the block, fills them with the block's own look.
-        if a.hidden() && game.res.facts().get(state).solid_render {
-            let core = glam::Mat4::from_translation(at.as_vec3())
-                * glam::Mat4::from_translation(glam::Vec3::splat(0.5))
-                * glam::Mat4::from_scale(glam::Vec3::splat(0.9))
-                * glam::Mat4::from_translation(glam::Vec3::splat(-0.5));
-            game.block_model_vertices(state, 42, core, light, true, out);
-        }
         // BlockModelResolver.update: model seed 42, as a block display's.
         game.block_model_vertices(state, 42, matrix, light, true, out);
     }
