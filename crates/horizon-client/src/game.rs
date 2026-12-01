@@ -17244,6 +17244,8 @@ impl ApplicationHandler for Game<'_> {
         }
     }
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+                #[cfg(target_os = "ios")]
+        self.ios_mouse_used(&event);
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
             self.grabbed_mouse_motion(x, y);
         }
