@@ -4,7 +4,10 @@ fn stupid_block_animations_pad(
     pad: &mut Padded,
     region: &[[Option<&Chunk>; 3]; 3],
     sy: i32,
+    value: (),
 ) {
+    // A RETURN hook hands back the value the function returns: here nothing, `()`.
+    let () = value;
     use crate::native_stupid_block_animations_shared as s;
     if !s::any_hidden() {
         return;

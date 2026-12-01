@@ -1,6 +1,6 @@
 [mod]
 id = "stupid_block_animations"
-version = "0.1.3"
+version = "0.1.4"
 priority = 100
 
 # The commit it was written and checked against (the source of the Horizon it was made for).
@@ -102,4 +102,5 @@ bindings = [
   { name = "pad", ty = "&mut Padded", value = "&mut *self" },
   { name = "region", ty = "&[[Option<&Chunk>; 3]; 3]", value = "region" },
   { name = "sy", ty = "i32", value = "sy" },
+  { name = "value", ty = "()", value = "$value" },
 ]
