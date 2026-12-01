@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "stupid_block_animations";
 pub const NAME: &str = "Stupid Block Animations";
-pub const VERSION: &str = "0.1.4";
+pub const VERSION: &str = "0.1.5";
 pub const DESCRIPTION: &str = "Blocks wobble when you place them and while you dig them. After Stupid Block Animations by FNN!.";
 
 mod engine {

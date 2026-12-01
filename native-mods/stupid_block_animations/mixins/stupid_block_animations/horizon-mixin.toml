@@ -1,6 +1,6 @@
 [mod]
 id = "stupid_block_animations"
-version = "0.1.4"
+version = "0.1.5"
 priority = 100
 
 # The commit it was written and checked against (the source of the Horizon it was made for).
@@ -92,15 +92,15 @@ bindings = [
   { name = "out", ty = "&mut Vec<horizon_client::mesher::Vertex>", value = "&mut *out" },
 ]
 
-# Pinned: the block cells of each section Horizon meshes; the blocks being animated become air there.
+# Pinned: each run of block cells of a section Horizon meshes; the blocks being animated become air.
 [[injection]]
 id = "pad"
 kind = "RETURN"
-target = "horizon_client_render::mesher::Padded::fill"
+target = "horizon_client_render::mesher::fill_run"
 helper = "pad.rs"
 bindings = [
-  { name = "pad", ty = "&mut Padded", value = "&mut *self" },
-  { name = "region", ty = "&[[Option<&Chunk>; 3]; 3]", value = "region" },
-  { name = "sy", ty = "i32", value = "sy" },
+  { name = "blocks", ty = "&mut [u32]", value = "&mut *blocks" },
+  { name = "x0", ty = "i32", value = "x0" },
+  { name = "edge", ty = "(Option<&Chunk>, i32, i32)", value = "(center, wy, z)" },
   { name = "value", ty = "()", value = "$value" },
 ]

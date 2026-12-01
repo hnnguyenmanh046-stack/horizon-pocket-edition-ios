@@ -25,7 +25,16 @@ pub fn any_hidden() -> bool {
     ANY.load(Ordering::Acquire)
 }
 
-/// The blocks that are air, as they are now.
-pub fn hidden_list() -> Vec<[i32; 3]> {
-    HIDDEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+/// Makes air of the hidden blocks that lie in a run of cells: `blocks` are the cells from world
+/// position `(x, y, z)` along +x.
+pub fn air_in_run(blocks: &mut [u32], x: i32, y: i32, z: i32) {
+    let hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+    for p in hidden.iter() {
+        if p[1] == y && p[2] == z {
+            let k = p[0] - x;
+            if k >= 0 && (k as usize) < blocks.len() {
+                blocks[k as usize] = 0;
+            }
+        }
+    }
 }
