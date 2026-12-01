@@ -5,11 +5,12 @@
 use super::Game;
 use horizon_world::registry::BlockStateId;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const ID: &str = "stupid_block_animations";
 pub const NAME: &str = "Stupid Block Animations";
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.1.1";
 pub const DESCRIPTION: &str = "Blocks wobble when you place them and while you dig them. After Stupid Block Animations by FNN!.";
 
 mod engine {
@@ -284,6 +285,86 @@ static PENDING: Mutex<Vec<([i32; 3], BlockStateId, Instant)>> = Mutex::new(Vec::
 /// How long a placement waits for its block to arrive.
 const PENDING_LIFETIME: Duration = Duration::from_millis(1500);
 
+// The settings page's switches, kept in config/stupid_block_animations.txt.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+static PLACE: AtomicBool = AtomicBool::new(true);
+static BREAK: AtomicBool = AtomicBool::new(true);
+static LOADED: AtomicBool = AtomicBool::new(false);
+static DIR: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+const FILE: &str = "stupid_block_animations.txt";
+
+fn ensure_loaded() {
+    if LOADED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Ok(dir) = Game::native_config_dir() else {
+        return;
+    };
+    let text = std::fs::read_to_string(dir.join(FILE)).unwrap_or_default();
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let on = value.trim() != "0";
+        match key.trim() {
+            "enabled" => ENABLED.store(on, Ordering::Relaxed),
+            "place" => PLACE.store(on, Ordering::Relaxed),
+            "break" => BREAK.store(on, Ordering::Relaxed),
+            _ => {}
+        }
+    }
+    *DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+}
+
+fn save() {
+    let Some(dir) = DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return;
+    };
+    let b = |flag: &AtomicBool| u8::from(flag.load(Ordering::Relaxed));
+    let text = format!(
+        "enabled={}\nplace={}\nbreak={}\n",
+        b(&ENABLED),
+        b(&PLACE),
+        b(&BREAK)
+    );
+    let _ = std::fs::write(dir.join(FILE), text);
+}
+
+fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+fn config() -> Config {
+    let mut cfg = Config::default();
+    cfg.place_enabled = PLACE.load(Ordering::Relaxed);
+    cfg.break_enabled = BREAK.load(Ordering::Relaxed);
+    cfg
+}
+
+/// The settings page: one button per switch, each showing its value.
+pub fn setting_labels() -> Vec<String> {
+    ensure_loaded();
+    let word = |flag: &AtomicBool| if flag.load(Ordering::Relaxed) { "ON" } else { "OFF" };
+    vec![
+        format!("Block animations: {}", word(&ENABLED)),
+        format!("Placing wobble: {}", word(&PLACE)),
+        format!("Breaking wobble: {}", word(&BREAK)),
+    ]
+}
+
+/// A settings button: the switch flips and is saved.
+pub fn setting_click(button: usize) {
+    ensure_loaded();
+    let flag = match button {
+        0 => &ENABLED,
+        1 => &PLACE,
+        2 => &BREAK,
+        _ => return,
+    };
+    flag.fetch_xor(true, Ordering::Relaxed);
+    save();
+}
+
 fn runtime() -> std::sync::MutexGuard<'static, Runtime> {
     RUNTIME.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -460,8 +541,9 @@ pub fn tick(game: &mut Game<'_>) {
     if !game.native_window() {
         return;
     }
-    let on = game.native_on(ID);
-    let cfg = Config::default();
+    ensure_loaded();
+    let on = game.native_on(ID) && enabled();
+    let cfg = config();
     let now = game.world.game_time;
     let mut guard = runtime();
     let rt = &mut *guard;
@@ -535,7 +617,7 @@ pub fn draw(
     partial: f64,
     out: &mut Vec<horizon_client::mesher::Vertex>,
 ) {
-    if !game.native_window() || !game.native_on(ID) {
+    if !game.native_window() || !game.native_on(ID) || !enabled() {
         return;
     }
     let anims: Vec<Anim> = {
@@ -545,7 +627,7 @@ pub fn draw(
         }
         rt.anims.clone()
     };
-    let cfg = Config::default();
+    let cfg = config();
     let now = game.world.game_time;
     game.mark_entity(out.len(), "minecraft:block_display");
     for a in &anims {

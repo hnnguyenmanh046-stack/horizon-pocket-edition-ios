@@ -1,6 +1,6 @@
 [mod]
 id = "stupid_block_animations"
-version = "0.1.0"
+version = "0.1.1"
 priority = 100
 
 # The commit it was written and checked against (the source of the Horizon it was made for).
@@ -31,6 +31,29 @@ hook_version = 1
 helper = "listed.rs"
 bindings = [
   { name = "mods", ty = "&mut Vec<crate::game::native_hooks::NativeMod>", value = "&mut *mods" },
+]
+
+# The settings page under that row: the on/off switches.
+[[injection]]
+id = "settings"
+kind = "HEAD"
+hook = "settings"
+hook_version = 1
+helper = "settings.rs"
+bindings = [
+  { name = "mod_id", ty = "&str", value = "mod_id" },
+  { name = "buttons", ty = "&mut Vec<String>", value = "&mut *buttons" },
+]
+
+[[injection]]
+id = "settings-click"
+kind = "HEAD"
+hook = "settings_click"
+hook_version = 1
+helper = "settings_click.rs"
+bindings = [
+  { name = "mod_id", ty = "&str", value = "mod_id" },
+  { name = "button", ty = "usize", value = "button" },
 ]
 
 # Once a tick: starts, refreshes and ends the animations, tells the mesher which blocks to leave out.

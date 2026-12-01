@@ -48,20 +48,61 @@ pub fn strip(mesh: &mut SectionMesh, origin: [i32; 3]) {
     strip_quads(&mut mesh.translucent, &blocks);
 }
 
-/// A quad is four vertices; it goes when all four lie in the unit box of one of `blocks` (corners,
-/// section-relative). A quad on the box's boundary plane that belongs to a neighbour goes too only
-/// if all four corners also lie in the box, which is a face the neighbour shares with it.
-fn strip_quads(vertices: &mut Vec<TerrainVertex>, blocks: &[[f32; 3]]) {
+/// `(axis, positive)` for a quad that lies in an axis plane, found as the mesher sorts it
+/// (`mesher/sides.rs`): corners counter-clockwise seen from +axis face +axis. None for any other quad.
+fn facing(p: &[[f32; 3]; 4]) -> Option<(usize, bool)> {
+    for axis in 0..3 {
+        if p.iter().any(|v| (v[axis] - p[0][axis]).abs() > 1e-4) {
+            continue;
+        }
+        let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
+        let area = |a: usize, b: usize, c: usize| {
+            (p[b][u] - p[a][u]) * (p[c][w] - p[a][w]) - (p[b][w] - p[a][w]) * (p[c][u] - p[a][u])
+        };
+        let (first, second) = (area(0, 1, 2), area(0, 2, 3));
+        let positive = first >= 0.0 && second >= 0.0;
+        let negative = first <= 0.0 && second <= 0.0;
+        if positive == negative {
+            return None;
+        }
+        return Some((axis, positive));
+    }
+    None
+}
+
+/// Whether `quad` is a face of the block whose corner is `b`, and not a neighbour's face that
+/// happens to lie on one of its sides. A face on the block's low plane that looks out looks the
+/// negative way, on its high plane the positive way; a neighbour's face on the same plane looks at
+/// the block, the other way, and stays.
+fn belongs(quad: &[TerrainVertex], b: &[f32; 3]) -> bool {
     const EPS: f32 = 0.001;
-    let inside = |v: &TerrainVertex, b: &[f32; 3]| {
-        (0..3).all(|i| v.pos[i] >= b[i] - EPS && v.pos[i] <= b[i] + 1.0 + EPS)
-    };
+    let p = [quad[0].pos, quad[1].pos, quad[2].pos, quad[3].pos];
+    let inside = p
+        .iter()
+        .all(|v| (0..3).all(|i| v[i] >= b[i] - EPS && v[i] <= b[i] + 1.0 + EPS));
+    if !inside {
+        return false;
+    }
+    match facing(&p) {
+        Some((axis, positive)) => {
+            let plane = p[0][axis];
+            if (plane - b[axis]).abs() <= EPS {
+                !positive
+            } else if (plane - (b[axis] + 1.0)).abs() <= EPS {
+                positive
+            } else {
+                true
+            }
+        }
+        None => true,
+    }
+}
+
+/// A quad is four vertices; those that belong to a hidden block go.
+fn strip_quads(vertices: &mut Vec<TerrainVertex>, blocks: &[[f32; 3]]) {
     let mut kept = Vec::with_capacity(vertices.len());
     for quad in vertices.chunks(4) {
-        let gone = quad.len() == 4
-            && blocks
-                .iter()
-                .any(|b| quad.iter().all(|v| inside(v, b)));
+        let gone = quad.len() == 4 && blocks.iter().any(|b| belongs(quad, b));
         if !gone {
             kept.extend_from_slice(quad);
         }
