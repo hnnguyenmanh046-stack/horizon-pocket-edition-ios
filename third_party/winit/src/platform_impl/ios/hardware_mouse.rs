@@ -188,7 +188,7 @@ impl Mouse {
                 let scrolled = RcBlock::new(move |_: &AnyObject, x: f32, y: f32| {
                     device(DeviceEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(x, y) });
                     send(window, WindowEvent::MouseWheel { device_id: DEVICE_ID,
-                        delta: MouseScrollDelta::LineDelta(x, y), phase: TouchPhase::Moved });
+                        delta: MouseScrollDelta::LineDelta(x, -y), phase: TouchPhase::Moved });
                 });
                 let _: () = msg_send![&*scroll, setValueChangedHandler: &*scrolled];
             }
