@@ -118,6 +118,9 @@ pub enum NativeGameAct {
     /// iOS: the finished .ipa saved where the player picks in Files.
     #[cfg(target_os = "ios")]
     SaveIpa,
+    /// iOS: a finished build that was put away with Dismiss, shown again.
+    #[cfg(target_os = "ios")]
+    Restore,
 }
 
 /// What the Mods screen shows of a mod besides its row: the manifest's descriptive fields and

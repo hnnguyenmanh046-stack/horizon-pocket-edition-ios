@@ -72,8 +72,12 @@ jobs:
           python3 tools/mod_build_key.py --self-test
           python3 tools/ios_native_sdk.py --self-test
           python3 packaging/ios/native_stage_cfg.py --self-test
+          # The rules that bring a mod's source up to this game (ViaHorizon's among them).
+          python3 -m unittest tests.test_native_mod_adapt
 
-  desktop:
+  # The desktop's checks, three jobs side by side (each on a Linux machine of its own, with its own
+  # cache): one after another in one job they took 28 minutes.
+  desktop-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -84,7 +88,7 @@ jobs:
           bash tools/ci/rustup_install.sh --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: guard-desktop
+          shared-key: guard-desktop-lint
           cache-on-failure: true
       # --keep-going: every crate that fails is reported in one run, not only the first. The iOS
       # crates are inert here, and must stay buildable.
@@ -93,6 +97,25 @@ jobs:
           cargo clippy --keep-going -p horizon-client -p horizon-gamecontroller --lib --bins -- -D warnings
           cargo clippy --keep-going -p horizon-ios-game --bins -- -D warnings
           cargo clippy --keep-going -p horizon-ios-prepare --all-targets -- -D warnings
+          cargo clippy --keep-going -p horizon-friends -p horizon-relay -p horizon-voice --all-targets -- -D warnings
+
+  desktop-gpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and the ALSA and udev headers the client links against
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libvulkan1 mesa-vulkan-drivers
+          bash tools/ci/rustup_install.sh --profile minimal --component clippy
+      # What this job builds (horizon-client-render's tests) desktop-tests builds too: it reads that
+      # job's cache and keeps none of its own, so the three jobs keep two caches, not three, within
+      # GitHub's 10 GB for the repository (full: older caches are dropped, and a job without its
+      # cache builds everything again).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: guard-desktop-tests
+          save-if: false
       # A shader pack's blocks (waving leaves): the compact layout of terrain keeps each quad's
       # source block, read back through a pack's own vertex stage on the runner's software GPU
       # (Mesa's, installed above). Without an adapter these fail: nothing passes unrun.
@@ -101,26 +124,73 @@ jobs:
           HORIZON_REQUIRE_GPU: 1
         run: |
           cargo test -p horizon-client-render --lib -- --include-ignored compact_records terrain_source_arena_gpu
+
+  desktop-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and the ALSA and udev headers the client links against
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libvulkan1 mesa-vulkan-drivers
+          bash tools/ci/rustup_install.sh --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: guard-desktop-tests
+          cache-on-failure: true
       # The iOS port's host-testable parts: the installer's pack/assemble round trip; and what the
       # iOS gates touch of Starling's render crate (sessions, the control system, the keypad).
       - name: Test the iOS port's host-side code
         run: |
           cargo test -p horizon-ios-prepare
           cargo test -p horizon-gamecontroller
+          # This edition's controller buttons (the mods', drop on B, no opener for the radial menu).
+          cargo test -p horizon-client-input --lib -- gamepad::
+          # The frame cap on an iPhone's screen: the screen asked for the cap's rate paces it.
+          cargo test -p horizon-client-input --lib -- display_pacing:: cap_pacing::
           # A phone's shader packs: terrain's depth pass and its two parts in one program
           # (Starling's fix after 0.9.0, which drew terrain without the pack).
           cargo test -p horizon-shaders --lib -- the_prepass_output_goes_past_the_varyings
           cargo test -p horizon-client-render --lib -- auth:: android_controls keypad:: a_finger_scrolls_from_a_cycle_button_and_drags_a_slider an_ios_screen_reports_its_white_and_headroom hotbar_touch_is_generous_and_slides the_mods_pages_top_is_drawn_in_titled_parts the_native_game_page_says_which_game_runs the_compact_layout_is_kept_where_its_records_are_read
-          cargo test -p horizon-client-lib --lib -- ios_releases:: starling_releases:: preparer:: mod_builds:: catalog_page:: whats_new:: a_finger_scrolls_the_offers_both_ways the_fallback_index_parses
+          # Every older mod's file may be downloaded by the Catalog, from wherever its entry says.
+          cargo test -p starling-catalog --test catalog -- every_older_mod_file_the_ios_catalog_lists_may_be_downloaded
+          # Every older mod's file, its authors' fetched, through the Catalog's install check.
+          python3 tools/older_files.py "$RUNNER_TEMP/older-files"
+          HORIZON_OLDER_FILES="$RUNNER_TEMP/older-files" cargo test -p horizon-client-lib --lib -- ios_releases:: starling_releases:: preparer:: mod_builds:: catalog_page:: whats_new:: typed_text:: touch_mod_keys:: stick_tests:: old_mod_settings:: virtual_mouse_ a_finger_scrolls_the_offers_both_ways the_fallback_index_parses the_buttons_tab_rows_are_hit_under_the_hotbar_magnifier the_layout_editor_has_only_the_controls_of_what_the_app_has
+          # The older mods' patch generator: a function the Mods edition's own mods changed can be changed again.
+          cargo test -p horizon-mod-api-gen --lib -- patch::applied_returns::
+      # Shared worlds: the crate itself (shared-worlds.yml also runs it against an S3 server), the
+      # title's screens, the in-game screen, the list, the host's login identity, the save's write
+      # count, and the friends tunnel and router guesses.
+      - name: Test shared worlds
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p horizon-shared-worlds
+          cargo test -p horizon-friends
+          cargo test -p horizon-relay --test tunnel --test udp
+          cargo test -p horizon-client-lib --lib -- title:: shared_screen:: friends_screen:: shared_worlds:: lan::conn:: save::write_count::
+      # Voice chat: its crate (voice.yml also builds it for the phones), the host's relay, the
+      # client's link, the screens and the microphone button.
+      - name: Test voice chat
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p horizon-voice
+          cargo test -p horizon-client-lib --lib -- lan::voice:: voice_net:: voice_screen:: game::voice::
 
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      # Tried three times: a download that broke off ("Premature EOF") failed the whole check once.
       - name: Install the NDK Starling's APK pins
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          for attempt in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "::warning::the NDK did not install (try $attempt of 3): again"
+            sleep $((attempt * 15))
+          done
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Install Rust for Android and cargo-ndk
         run: |

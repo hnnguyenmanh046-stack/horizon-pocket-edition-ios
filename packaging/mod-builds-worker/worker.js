@@ -6,8 +6,9 @@
 // that may start that workflow and nothing else, and does three things for the app:
 //
 //   POST /v1/build            { tag, mods: ["id@version", ...], device }   start (or find) a build
-//   GET  /v1/build/<key>      where that build stands
+//   GET  /v1/build/<key>      where that build stands (waiting: how many builds are ahead of it)
 //   GET  /v1/build/<key>/ipa  the finished build's file (a redirect to GitHub's own short-lived link)
+//   POST /v1/build/<key>/cancel  { device }   stop a build under way that only this device asked for
 //
 // A build is named by its key: the release tag and the sorted mods, hashed. The same request from
 // anyone is the same build, made once. The Worker keeps no account, no address and no list of what
@@ -52,6 +53,14 @@ const BRANCH = /^[A-Za-z0-9._-]{1,100}$/;
 // Which workflow a build was started with is remembered this long (seconds): its run is then
 // looked for in that workflow alone.
 const STARTED_BY_TTL = 24 * 60 * 60;
+// A build stopped by its player that GitHub has not finished stopping this long after is stopped
+// by force (milliseconds): GitHub's own stop takes a moment, its forced one never waits.
+const FORCE_AFTER_MS = 30 * 1000;
+
+// Who started a build, whether anyone else asked for it meanwhile, and that it was stopped, are
+// remembered this long (seconds): `o:<key>`, `s:<key>`, `c:<key>`. A build is a few minutes'
+// work, an hour with a line.
+const ASKED_BY_TTL = 6 * 60 * 60;
 /// The builder's word read, by repository: { at, plan }, `plan` null when it builds nothing.
 export const builderPlans = new Map();
 
@@ -112,9 +121,61 @@ async function buildable(repo, fetcher, now) {
   }
 }
 
-/// What the repository says the mod builder builds: { ref, tags }, the branch it runs on and the
-/// releases it builds. Null when it says nothing (no file, or one that does not read): then no
-/// build is the builder's. A file that can't be fetched this once leaves what was known.
+/// The older-format mods each release builds, by `repo@tag`: { at, mods }.
+export const olderLists = new Map();
+
+/// The older-format mods the release `tag` builds (its own packaging/ios/older-mods.json): a Map
+/// of id to { version, full }, `full` when a build with it compiles the whole game. A release
+/// without the file builds none (an empty Map); null when it can't be read now, and nothing was
+/// read of it before.
+async function older(repo, tag, fetcher, now) {
+  const at = `${repo}@${tag}`;
+  const known = olderLists.get(at);
+  if (known && now - known.at < BUILDABLE_FRESH_MS) return known.mods;
+  const keep = (mods) => {
+    olderLists.set(at, { at: now, mods });
+    return mods;
+  };
+  try {
+    const response = await fetcher(
+      `https://raw.githubusercontent.com/${repo}/${tag}/packaging/ios/older-mods.json`,
+      { headers: { "user-agent": "horizon-pe-mod-builds" } },
+    );
+    if (response.status === 404) return keep(new Map());
+    if (!response.ok) return known?.mods ?? null;
+    const said = (await response.json())?.mods;
+    if (!said || typeof said !== "object" || Array.isArray(said)) return known?.mods ?? null;
+    return keep(
+      new Map(
+        Object.entries(said)
+          .filter(([, m]) => typeof m?.version === "string")
+          .map(([id, m]) => [id, { version: m.version, full: m.route === "full" }]),
+      ),
+    );
+  } catch {
+    return known?.mods ?? null;
+  }
+}
+
+/// Of `mods` (`id@version`), why one the release builds as an older-format mod is asked for in
+/// another version than it builds; else null.
+export function olderVersion(mods, olderMods) {
+  for (const mod of mods) {
+    const [id, version] = mod.split("@");
+    const known = olderMods?.get(id);
+    if (known && known.version !== version) {
+      return `${id} ${version} is not the version this app's release builds (${known.version}). Install it from the Catalog again and build.`;
+    }
+  }
+  return null;
+}
+
+/// What the repository says the mod builder builds: { ref, tags, fromTag }, the branch it runs on,
+/// the releases it builds, and those of them it runs from the release's own tag instead (a
+/// release newer than the branch's builder, which only that release's builder knows how to
+/// build: 1.1.2's older-format mods while main is 1.1.1's). Null when it says nothing (no file,
+/// or one that does not read): then no build is the builder's. A file that can't be fetched this
+/// once leaves what was known.
 async function builder(repo, fetcher, now) {
   const known = builderPlans.get(repo);
   if (known && now - known.at < BUILDER_FRESH_MS) return known.plan;
@@ -131,15 +192,18 @@ async function builder(repo, fetcher, now) {
     if (!response.ok) return known?.plan ?? null;
     const said = await response.json();
     const tags = Array.isArray(said?.tags) ? said.tags : null;
+    const fromTag = said?.from_tag === undefined ? [] : said.from_tag;
     if (
       typeof said?.ref !== "string" ||
       !BRANCH.test(said.ref) ||
       !tags ||
-      !tags.every((tag) => typeof tag === "string" && TAG.test(tag))
+      !tags.every((tag) => typeof tag === "string" && TAG.test(tag)) ||
+      !Array.isArray(fromTag) ||
+      !fromTag.every((tag) => tags.includes(tag))
     ) {
       return keep(null);
     }
-    return keep({ ref: said.ref, tags: new Set(tags) });
+    return keep({ ref: said.ref, tags: new Set(tags), fromTag: new Set(fromTag) });
   } catch {
     return known?.plan ?? null;
   }
@@ -211,7 +275,22 @@ async function runOf(api, key, workflow) {
   if (response.status === 404 && workflow === BUILDER) return null;
   if (!response.ok) throw new Error(`GitHub answered ${response.status} for the builds`);
   const { workflow_runs: runs = [] } = await response.json();
-  return runs.find((r) => r.display_title === `mod-build ${key}`) ?? null;
+  const found = runs.find((r) => r.display_title === `mod-build ${key}`) ?? null;
+  if (!found) return null;
+  // The builds ahead of it: players' builds of this workflow asked for before it that are not
+  // finished, waiting or being made. GitHub lends a few machines at a time and takes builds
+  // roughly in the order they were asked for, so this is what a waiting build waits for; the
+  // app says it, and nobody takes the wait for a build that hangs.
+  const asked = Date.parse(found.created_at);
+  const ahead = runs.filter(
+    (r) =>
+      r.id !== found.id &&
+      r.status !== "completed" &&
+      typeof r.display_title === "string" &&
+      r.display_title.startsWith("mod-build ") &&
+      Date.parse(r.created_at) < asked,
+  ).length;
+  return { ...found, ahead };
 }
 
 /// The newest run for this key. The workflow it was started with is remembered for a day
@@ -261,14 +340,22 @@ export async function state(api, kv, key, plan = async () => null) {
     return { key, state: "ready", size: file.size_in_bytes, expires: file.expires_at };
   }
   const latest = await run(api, kv, key, plan);
+  // Asked for a moment ago (`k:<key>`, when): a run made well before is an earlier build's (one
+  // its player stopped, one that failed an hour ago), and the new one is not listed yet.
+  const asked = kv ? Number(await kv.get(`k:${key}`)) : 0;
+  if (latest && asked > 1 && Date.parse(latest.created_at) < asked - 30_000) {
+    return { key, state: "queued" };
+  }
   if (latest && latest.status !== "completed") {
-    return {
-      key,
-      state: latest.status === "in_progress" ? "building" : "queued",
-      since: latest.run_started_at ?? latest.created_at,
-    };
+    const since = latest.run_started_at ?? latest.created_at;
+    if (latest.status === "in_progress") return { key, state: "building", since };
+    // Waiting for a machine: how many builds are ahead of it.
+    return { key, state: "queued", since, ahead: latest.ahead ?? 0 };
   }
   if (latest && latest.conclusion !== "success") {
+    // Stopped by the player who asked for it (`cancel`): as if never asked for, so the same
+    // mods can be built again at once.
+    if (kv && (await kv.get(`c:${key}`)) === String(latest.id)) return { key, state: "none" };
     const why = await failure(api, latest.id);
     // A build no machine took is started again, the same run: whoever asks next (the app that
     // waits for it reads its state every little while) sets it going, a few times at most. A
@@ -331,15 +418,51 @@ async function start(request, env, s, api, fetcher, now) {
   }
   const read = readMods(body.mods, s.maxMods);
   if (read.error) return refuse(400, read.error);
+  // The older-format mods the release builds (its own list), in its versions; the rest must be
+  // catalog mods a build takes.
+  const olderMods = await older(s.repo, tag, fetcher, now);
+  const catalogIds = await buildable(s.repo, fetcher, now);
+  // The release's list could not be read now, and a mod asked for may be on it: whether it is
+  // an older one, and whether it needs the whole game compiled, is not known. Asked again, not
+  // refused (the app tries again on a "GitHub did not" answer) and not sent to the wrong
+  // builder.
+  if (olderMods === null && read.mods.some((mod) => !catalogIds?.has(mod.split("@")[0]))) {
+    return refuse(
+      503,
+      "GitHub did not give this release's list of older-format mods. The app asks again shortly.",
+    );
+  }
+  const wrong = olderVersion(read.mods, olderMods);
+  if (wrong) return refuse(400, wrong);
+  const catalogMods = read.mods.filter((mod) => !olderMods?.has(mod.split("@")[0]));
   // A mod that changes the game's own source is in the catalog and in no build: said now, not
   // by a build that fails some minutes in and counts against the device's day.
-  const not = unbuildable(read.mods, await buildable(s.repo, fetcher, now));
+  const not = unbuildable(catalogMods, catalogIds);
   if (not) return refuse(400, not);
+  // One older mod that needs the whole game compiled makes the whole build the release's own.
+  const whole = read.mods.some((mod) => olderMods?.get(mod.split("@")[0])?.full);
   const key = await buildKey(tag, read.mods);
   const kv = env.LIMITS;
   const plan = () => builder(s.repo, fetcher, now);
-  const known = await state(api, kv, key, plan);
+  let known = await state(api, kv, key, plan);
+  // One its player stopped, which GitHub is still stopping, is not joined: a new one is started,
+  // and found instead (newer).
+  if (kv && (known.state === "queued" || known.state === "building")) {
+    const stopped = await kv.get(`c:${key}`);
+    if (stopped && stopped !== "0") {
+      const latest = await run(api, kv, key, plan);
+      if (latest && String(latest.id) === stopped) known = { key, state: "none" };
+    }
+  }
   if (known.state === "ready" || known.state === "queued" || known.state === "building") {
+    // Under way, and asked for by someone other than who started it: it is theirs too now, and
+    // the one who started it can no longer stop it.
+    if (kv && known.state !== "ready") {
+      const owner = await kv.get(`o:${key}`);
+      if (owner && owner !== device) {
+        await kv.put(`s:${key}`, "1", { expirationTtl: ASKED_BY_TTL });
+      }
+    }
     return json(known);
   }
   if (known.state === "failed" && now - Date.parse(known.since) < FAILED_HOLD_MS) {
@@ -361,8 +484,9 @@ async function start(request, env, s, api, fetcher, now) {
   const fast = await plan();
   let by = "o";
   let asked = null;
-  if (fast?.tags.has(tag)) {
-    asked = await post(BUILDER, { ref: fast.ref, inputs: { tag, mods, key, serve: "true" } });
+  if (fast?.tags.has(tag) && !whole) {
+    const ref = fast.fromTag.has(tag) ? tag : fast.ref;
+    asked = await post(BUILDER, { ref, inputs: { tag, mods, key, serve: "true" } });
     if (asked.ok) by = "b";
     // The builder can't be started: the release builds itself, as before.
     else asked = null;
@@ -374,10 +498,86 @@ async function start(request, env, s, api, fetcher, now) {
   }
   if (!asked.ok) return refuse(502, `GitHub did not start the build (${asked.status}).`);
   await Promise.all([
-    kv.put(`k:${key}`, "1", { expirationTtl: STARTED_TTL }),
+    kv.put(`k:${key}`, String(now), { expirationTtl: STARTED_TTL }),
     kv.put(`w:${key}`, by, { expirationTtl: STARTED_BY_TTL }),
+    // Who started it, and nobody else yet: that device alone may stop it (`cancel`).
+    kv.put(`o:${key}`, device, { expirationTtl: ASKED_BY_TTL }),
+    kv.put(`s:${key}`, "0", { expirationTtl: ASKED_BY_TTL }),
+    kv.put(`c:${key}`, "0", { expirationTtl: ASKED_BY_TTL }),
   ]);
   return json({ key, state: "queued" }, 202);
+}
+
+/// Stops a build under way that nobody else waits for: the app's "Stop the build". A build is
+/// one for everyone who asks for the same mods, so only the device that started it may stop
+/// it, and only while no other device has asked for it. Whatever else is the case, the answer
+/// says the build goes on (`stopped: false`) and nothing is touched: the app stops following
+/// it either way.
+///
+/// Horizon PE: the app asks until the answer is final, so asking again is safe, and a stop is
+/// never lost: a build GitHub does not list yet (it lists a run a few seconds after it is asked
+/// to) answers `again`; one asked to stop before is said stopped, and stopped by force once
+/// GitHub has taken [`FORCE_AFTER_MS`] over it; one that ended without being made (no machine
+/// took it) is never started again (`c:<key>`).
+async function cancel(request, env, api, key, plan, now) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return refuse(400, "The request is not JSON.");
+  }
+  const device = body?.device;
+  if (typeof device !== "string" || !DEVICE.test(device)) {
+    return refuse(400, "The request names no device.");
+  }
+  const kv = env.LIMITS;
+  const goesOn = (why) => json({ key, stopped: false, why });
+  if (!kv) return goesOn("The build service keeps no record of who asked.");
+  const [owner, shared] = await Promise.all([kv.get(`o:${key}`), kv.get(`s:${key}`)]);
+  // Nobody asked for it, as far as this service knows: the request for it may be on its way (a
+  // stop tapped as the build was asked for). Asked again for a minute; after that nothing was
+  // started, and there is nothing to stop.
+  if (owner === null) {
+    const first = Number(await kv.get(`x:${key}`)) || 0;
+    if (!first) await kv.put(`x:${key}`, String(now), { expirationTtl: STARTED_TTL });
+    if (!first || now - first < 60_000) {
+      return json({ key, stopped: false, again: true, why: "The build is just starting." });
+    }
+    return json({ key, stopped: true });
+  }
+  if (owner !== device) return goesOn("Another player asked for this build first.");
+  if (shared === "1") return goesOn("Another player is waiting for this build too.");
+  const latest = await run(api, kv, key, plan);
+  if (!latest) return json({ key, stopped: false, again: true, why: "The build is just starting." });
+  const stopped = () => json({ key, stopped: true });
+  const before = (await kv.get(`c:${key}`)) === String(latest.id);
+  const remember = () =>
+    Promise.all([
+      kv.put(`c:${key}`, String(latest.id), { expirationTtl: ASKED_BY_TTL }),
+      kv.put(`f:${key}`, String(now), { expirationTtl: ASKED_BY_TTL }),
+    ]);
+  if (latest.status === "completed") {
+    // Made: its file is there for whoever asks. Anything else is over, and stays so.
+    if (latest.conclusion === "success") return goesOn("The build has ended.");
+    if (!before) await remember();
+    return stopped();
+  }
+  if (before) {
+    const since = Number(await kv.get(`f:${key}`)) || 0;
+    if (now - since < FORCE_AFTER_MS) return stopped();
+    const forced = await api(`/actions/runs/${latest.id}/force-cancel`, { method: "POST" });
+    // 409: it ended this moment, stopped.
+    if (!forced.ok && forced.status !== 409) {
+      return refuse(502, `GitHub did not stop the build (${forced.status}).`);
+    }
+    return stopped();
+  }
+  const asked = await api(`/actions/runs/${latest.id}/cancel`, { method: "POST" });
+  // 409: it ended this moment (made: its file is there).
+  if (asked.status === 409) return goesOn("The build has ended.");
+  if (!asked.ok) return refuse(502, `GitHub did not stop the build (${asked.status}).`);
+  await remember();
+  return stopped();
 }
 
 async function file(api, key) {
@@ -409,10 +609,14 @@ export async function handle(request, env, fetcher = fetch, now = Date.now()) {
       if (request.method !== "POST") return refuse(405, "A build is asked for with POST.");
       return await start(request, env, s, api, fetcher, now);
     }
-    if (request.method !== "GET") return refuse(405, "A build is read with GET.");
     if (!KEY.test(parts[2])) return refuse(400, "That is not a build's key.");
+    const plan = () => builder(s.repo, fetcher, now);
+    if (parts.length === 4 && parts[3] === "cancel") {
+      if (request.method !== "POST") return refuse(405, "A build is stopped with POST.");
+      return await cancel(request, env, api, parts[2], plan, now);
+    }
+    if (request.method !== "GET") return refuse(405, "A build is read with GET.");
     if (parts.length === 3) {
-      const plan = () => builder(s.repo, fetcher, now);
       return json(await state(api, env.LIMITS, parts[2], plan));
     }
     if (parts[3] === "ipa") return await file(api, parts[2]);

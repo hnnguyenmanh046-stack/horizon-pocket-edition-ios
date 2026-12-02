@@ -5,6 +5,61 @@ use starling_catalog::{caution, installed_projects, is_native_mod, is_shader_pac
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Horizon PE: every older-format mod's file the iOS Catalog lists may be downloaded: the
+/// Shared Worlds + Mods edition's own mods, which this repository keeps
+/// (`raw.githubusercontent.com/<it>/<ref>/packaging/ios/older-bundles/`), were refused before a
+/// byte was read ("isn't on Modrinth's, CurseForge's or Horizon's file servers, or a GitHub
+/// release"), on every edition (the owner's iPhone, 1.1.2's tests). Nothing else on that host is.
+#[test]
+fn every_older_mod_file_the_ios_catalog_lists_may_be_downloaded() {
+    use starling_catalog::browser::{download, FileRef};
+    let file = |url: &str, name: &str| FileRef {
+        url: url.to_owned(),
+        name: name.to_owned(),
+        size: 1,
+        sha512: None,
+        sha256: Some("0".repeat(64)),
+        sha1: None,
+        primary: true,
+    };
+    let text = include_str!("../../../packaging/ios/registry/older-catalog.json");
+    let mut kept = 0;
+    for at in [
+        "sync/0.9.0",
+        "sync/0.9.0-shared-worlds-mods",
+        "v1.1.2",
+        "main",
+    ] {
+        let index: serde_json::Value = serde_json::from_str(&text.replace("{ref}", at)).unwrap();
+        let projects = index["projects"].as_array().unwrap();
+        assert_eq!(projects.len(), 36);
+        for p in projects {
+            let f = &p["versions"][0]["file"];
+            let (url, name) = (f["url"].as_str().unwrap(), f["name"].as_str().unwrap());
+            kept += usize::from(url.contains("/packaging/ios/older-bundles/"));
+            assert_eq!(
+                download::refuse(&file(url, name)),
+                None,
+                "{}: {url}",
+                p["id"]
+            );
+        }
+    }
+    assert!(kept >= 4 * 12, "{kept}");
+    // Nothing else on that host: another repository, another folder, a way out of it.
+    let ours = "https://raw.githubusercontent.com/shopifygav222/horizon-pocket-edition-ios";
+    for url in [
+        "https://raw.githubusercontent.com/someone/else/main/packaging/ios/older-bundles/a.hnmod"
+            .to_owned(),
+        format!("{ours}/main/packaging/ios/registry/a.hnmod"),
+        format!("{ours}/main/packaging/ios/older-bundles/a.zip"),
+        format!("{ours}/../x/packaging/ios/older-bundles/a.hnmod"),
+        format!("{ours}/main/packaging/ios/older-bundles/../a.hnmod"),
+    ] {
+        assert!(download::refuse(&file(&url, "a.hnmod")).is_some(), "{url}");
+    }
+}
+
 fn folder(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("starling-catalog-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

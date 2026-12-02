@@ -499,6 +499,12 @@ impl Game<'_> {
         self.update_offer.buttons.set(drawn);
     }
 
+    /// Horizon PE: the card is open over the title.
+    #[cfg(target_os = "ios")]
+    pub(super) fn update_offer_open(&self) -> bool {
+        self.update_offer_shown().is_some()
+    }
+
     /// While the card shows it takes every touch; a lifted finger on a button acts.
     pub(super) fn update_offer_touch(&mut self, touch: &Touch) -> bool {
         let Some(stage) = self.update_offer_shown() else {

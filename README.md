@@ -47,9 +47,9 @@ Pick one. They are the same game; each adds to the one before it.
 
 | Edition | For you if | Download |
 | --- | --- | --- |
-| **Horizon PE** | You play alone, on servers, or with friends by invite code | [**1.1.1**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.1/HorizonPE-1.1.1.ipa) |
-| **Shared Worlds** | Your group wants one world any of you can open, and voice chat in it | [**1.1.1**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.1-shared-worlds/HorizonPE-1.1.1-SharedWorlds.ipa) |
-| **Shared Worlds + Mods** | You want that, plus 15 mods ready from the first start | [**1.1.1**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.1-shared-worlds-mods/HorizonPE-1.1.1-SharedWorlds-Mods.ipa) |
+| **Horizon PE** | You play alone, on servers, or with friends by invite code | [**1.1.2**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.2/HorizonPE-1.1.2.ipa) |
+| **Shared Worlds** | Your group wants one world any of you can open, and voice chat in it | [**1.1.2**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.2-shared-worlds/HorizonPE-1.1.2-SharedWorlds.ipa) |
+| **Shared Worlds + Mods** | You want that, plus 15 mods ready from the first start | [**1.1.2**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.2-shared-worlds-mods/HorizonPE-1.1.2-SharedWorlds-Mods.ipa) |
 
 You can switch later: install another edition over the app and your worlds, settings and
 accounts stay.
@@ -86,7 +86,7 @@ accounts stay.
 | **Arrows** | Jump, sneak, sprint. Sneak and sprint are tap on, tap off |
 | **Hotbar** | Tap a slot, or slide along it and lift |
 | **...** beside the hotbar | Inventory |
-| **Top row** | Chat, pause, options, camera view, debug screen |
+| **Top row** | Chat, pause, options, camera view, debug screen, and the Bridge button when it's on |
 | **H**, top left | The Control Hub: every touch setting |
 
 **Holding a button does more:**
@@ -96,7 +96,8 @@ accounts stay.
   as the first, so a bridge, wall or pillar stays straight.
 
 **In the Control Hub** you can move, resize, recolour or hide any button, and change the button
-size, the hotbar size, the look sensitivity and the left-handed layout.
+size, the hotbar size, the look sensitivity and the left-handed layout. The **Hotbar Magnifier**
+is turned off in its Buttons tab.
 
 **Hitbox size** (Options > Controls > Touch) makes fighting with a thumb easier: raise
 it above 100% (up to 225%) and an attack that just misses a player or a creature still hits it. It
@@ -104,6 +105,20 @@ is off until you raise it, and your reach stays the same. It works in your own w
 it works only if you also turn on **On servers too**, beside it: a server can treat it as cheating
 and kick or ban you, and one with anti-cheat may not count those hits at all. That risk is yours
 to take.
+
+**Bridge button** (turn it on in Options > Controls > Touch; it sits at the end of the top
+row): stand on a block facing where the bridge should go, with blocks in hand, and tap it. You
+turn to look back and a little to one side, down at the angle bridging needs, and crouch, so you
+can't walk off the edge. Pull the pad back and hold the crosshair button: you walk straight
+along the bridge at the game's faster diagonal crouch, and each block goes down as you reach the
+edge. Swipe to look around, or tap Bridge again, to stop. It places nothing and moves you
+nowhere by itself.
+
+**Hold Attack speed** (Options > Controls > Touch, under Hitbox size) is for servers such as
+Hypixel, whose fights don't use the attack cooldown of newer versions: holding the sword hits a
+steady 5 to 12 times a second instead of waiting for the bar (Casual is 5 to 7, Competitive 8 to
+12). It works only on servers and friends' worlds you join; in your own worlds it still waits for
+the bar. 10 to 12 a second is risky: a server can treat it as an auto-clicker and ban you.
 
 **Your own music keeps playing:** start it in another app, then open the game. The
 game's sliders in Options > Music & Sounds set how loud the game is beside it.
@@ -121,6 +136,21 @@ Every mod is one of two kinds:
 | --- | --- | --- |
 | **CONTENT** | New blocks, items and recipes | Tap **Install**. Done |
 | **NATIVE** | A mod with its own code | Tap **Install**, then **Build** (below) |
+| **OLDER** | A mod made in Horizon's older format, in the Catalog's **Older** tab | Tap **Install**, then **Build** (below) |
+
+**Older mods.** The **Older** tab has 36 of them, such as minimaps, JEI, Distant Horizons and
+HUDs. A row marked **OLDER · 30-60 MIN** needs the whole game built, so a build with it takes 30
+to 60 minutes; the Mods page names that mod before you tap **Build**. A mod's page says when its
+author calls it unfinished.
+
+**Servers of older versions.** **ViaHorizon**, in the **Older** tab, lets you join servers of
+Minecraft 1.8 up to 1.21. Your character still moves by today's rules, so a server with strict
+anti-cheat, such as Hypixel, may pull you back now and then; Hypixel takes today's version itself,
+so join it without ViaHorizon.
+
+**Zoom and waypoint buttons.** A zoom or waypoint mod in the app brings its own touch buttons:
+**zoom**, **waypoint list** and **add waypoint**. They show only while such a mod is in the app,
+and move or hide like any button in the Control Hub.
 
 ### Building a native mod into the app
 
@@ -128,8 +158,11 @@ iOS only runs code that is part of an app, so the game rebuilds itself with your
 need no computer and no account.
 
 1. Install the mods you want, then close the catalog. The Mods page opens.
-2. Tap **Build**. It takes 30 to 60 minutes, or no time if someone built the same mods before.
-   You don't have to wait: keep playing, or close the app. The build goes on without it.
+2. Tap **Build**. It takes about 5 minutes (30 to 60 with a mod that needs the whole game
+   built), or no time if someone built the same mods before. When many players are building at
+   once yours waits its turn, and the Mods page says how many builds are ahead of it. You don't
+   have to wait: keep playing, or close the app. The build goes on without it. **Stop the build**
+   stops it.
 3. The game tells you when the build is ready, the next time you open it if it was closed. Open
    **Options > Mods** and tap **Install...**.
 4. Pick your sideloading app. It installs over your app. Nothing is lost.
@@ -139,6 +172,7 @@ need no computer and no account.
 | **Turn a mod off** | **Options > Mods**, tap the mod. It stops at once |
 | **Remove it from the app** | Turn it off, then **Build** again |
 | **Update the app** | The Mods page says when a new version is out. Tap **Build** |
+| **Put a build away by mistake** | The Mods page: **Bring it back** |
 | **Limit** | 6 new builds a day for one device |
 
 ### The 15 mods of the Shared Worlds + Mods edition
@@ -163,7 +197,7 @@ They work from the first start. Change or turn off any of them in **Options > Mo
 | **ContinuityHorizon** | Connected textures |
 | **Better Dynamic Lights** | A held torch lights the way |
 
-This edition adds three buttons: **zoom**, **waypoint list** and **add waypoint**.
+Zoom and Waymap bring three buttons: **zoom**, **waypoint list** and **add waypoint**.
 [More about these mods](docs/shared-worlds-mods.md)
 
 ## 5. Shader packs

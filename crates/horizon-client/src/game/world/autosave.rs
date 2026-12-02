@@ -23,7 +23,13 @@ impl Game<'_> {
         } else {
             self.clock.rate()
         };
-        autosave_interval(rate)
+        // A shared world's host keeps its backups (checkpoints) as often as its owner chose.
+        match &self.shared_host {
+            Some(hosting) => {
+                super::shared_worlds::autosave_interval_every(rate, hosting.backup_every())
+            }
+            None => autosave_interval(rate),
+        }
     }
 
     /// `MinecraftServer.onTickRateChanged`: mods hear of it, then a rate that

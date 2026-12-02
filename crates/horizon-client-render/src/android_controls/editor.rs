@@ -261,10 +261,11 @@ impl TouchControls {
                 e.key_picker = false;
                 e.drag = None;
             } else if e.palette {
-                for (index, control) in Control::ALL.into_iter().enumerate() {
+                for (index, control) in self.palette().into_iter().enumerate() {
                     if layout::contains(palette_rect(index), p) {
                         let show = !self.visible(control);
-                        self.settings.button_visibility[index] = if show { 1 } else { 2 };
+                        self.settings.button_visibility[control as usize] =
+                            if show { 1 } else { 2 };
                     }
                 }
             } else if layout::contains([0.365, 0.04, 0.14, 0.075], p) {
@@ -503,7 +504,7 @@ impl TouchControls {
                 h * 0.72,
                 rgba(15, 15, 15, 245),
             );
-            for (index, control) in Control::ALL.into_iter().enumerate() {
+            for (index, control) in self.palette().into_iter().enumerate() {
                 let shown = self.visible(control);
                 plate(
                     b,
@@ -527,12 +528,23 @@ impl TouchControls {
         }
     }
 }
-fn palette_rect(index: usize) -> [f32; 4] {
+impl TouchControls {
+    /// Horizon PE: the built-in controls the editor lists, those of what this app has
+    /// (`in_app`): a control of voice chat or of a mod the app lacks would place nothing.
+    pub(super) fn palette(&self) -> Vec<Control> {
+        Control::ALL
+            .into_iter()
+            .filter(|c| self.in_app(*c))
+            .collect()
+    }
+}
+/// The list of built-in controls: three to a row, seven rows, so all nineteen stay on the screen.
+pub(super) fn palette_rect(index: usize) -> [f32; 4] {
     [
-        0.22 + (index % 2) as f32 * 0.29,
-        0.17 + (index / 2) as f32 * 0.11,
-        0.27,
-        0.09,
+        0.22 + (index % 3) as f32 * 0.193,
+        0.17 + (index / 3) as f32 * 0.1,
+        0.18,
+        0.085,
     ]
 }
 fn plate(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], label: &str, on: bool) {

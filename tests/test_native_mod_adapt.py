@@ -417,6 +417,170 @@ bindings = [
         self.assertEqual(adapt.fold(other, Path(".")), other)
 
 
+OUTGOING_WORKER = '''// Child of net.
+use horizon_protocol::connection::{ConnWriter, Counters};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc,
+};
+
+pub fn unsequenced_blocks(session: &super::Session) -> bool {
+    connection(session).is_some_and(|(_, state)| state.unsequenced_blocks())
+}
+
+fn diagnostic(message: std::fmt::Arguments<'_>) {
+    diagnostic_to(&mut std::io::stderr().lock(), message);
+}
+fn diagnostic_to(writer: &mut impl std::io::Write, message: std::fmt::Arguments<'_>) {
+    let _ = writer.write_fmt(message);
+}
+
+const MAX_QUEUED_BYTES: usize = 4 * 1024 * 1024;
+struct Outbox {
+    owner: Weak<Mutex<Option<ConnWriter>>>,
+    sender: mpsc::SyncSender<Vec<u8>>,
+}
+impl Outbox {
+    fn push(&self, body: Vec<u8>) {
+        if self.failed.load(Ordering::Acquire) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod outbox_tests {
+    use super::*;
+    #[test]
+    fn keeps_order() {}
+}
+std::thread_local! {
+    static OUTBOX: std::cell::RefCell<Option<Outbox>> = const { std::cell::RefCell::new(None) };
+}
+pub fn enqueue_legacy(
+    session: &super::Session,
+    packet: &horizon_protocol::packets::play::Serverbound,
+) -> bool {
+    OUTBOX.with_borrow_mut(|slot| {
+        slot.as_ref().unwrap().push(packet.encode());
+        true
+    })
+}
+
+pub fn protocol(session: &super::Session) -> Option<i32> {
+    connection(session).and_then(|(_, state)| state.protocol())
+}
+
+std::thread_local! {
+    static ACTIVE: std::cell::RefCell<Weak<Caps>> = const { std::cell::RefCell::new(Weak::new()) };
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    #[test]
+    fn a_closed_pipe() {
+        super::diagnostic_to(&mut Closed, format_args!("x"));
+    }
+}
+'''
+
+
+class UseAnimation(unittest.TestCase):
+    def test_an_items_use_animation_is_cores(self):
+        old = (
+            "animation: &mut horizon_world::consumable::UseAnimation,\n"
+            "*animation = horizon_world::consumable::UseAnimation::Block;\n"
+        )
+        self.assertEqual(
+            adapt.code(old),
+            "animation: &mut horizon_core::use_animation::UseAnimation,\n"
+            "*animation = horizon_core::use_animation::UseAnimation::Block;\n",
+        )
+
+
+class UseAnimationBinding(unittest.TestCase):
+    def test_a_binding_names_the_use_animation_as_its_helper_does(self):
+        import tempfile
+
+        manifest = (
+            '[[injection]]\nid = "legacy_sword_animation"\nkind = "HEAD"\n'
+            'target = "horizon_client::game::native_hooks::Game<\'_>::native_use_animation"\n'
+            'helper = "legacy_sword_animation.rs"\nbindings = [\n'
+            '  { name = "animation", ty = "&mut horizon_world::consumable::UseAnimation", value = "&mut *animation" },\n]\n'
+        )
+        with tempfile.TemporaryDirectory() as root:
+            for crate_root in adapt.ROOTS.values():
+                path = Path(root) / crate_root
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("")
+            new = adapt.adapt(manifest, Path(root), {})
+        self.assertIn('ty = "&mut horizon_core::use_animation::UseAnimation"', new)
+        self.assertNotIn("horizon_world::consumable", new)
+
+
+class GameQueues(unittest.TestCase):
+    def test_viahorizons_outgoing_worker_gives_way_to_the_games_queue(self):
+        new = adapt.game_queues(OUTGOING_WORKER, Path("viahorizon/capture_session.rs"))
+        for gone in ("Outbox", "OUTBOX", "ConnWriter", "mpsc", "diagnostic", "MAX_QUEUED_BYTES", "outbox_tests"):
+            self.assertNotIn(gone, new)
+        # Every packet is left to `Session::send`, which queues it.
+        self.assertIn(
+            "pub fn enqueue_legacy(\n    _session: &super::Session,\n"
+            "    _packet: &horizon_protocol::packets::play::Serverbound,\n) -> bool {\n    false\n}\n",
+            new,
+        )
+        self.assertIn("use horizon_protocol::connection::Counters;\nuse std::sync::{Arc, Weak};\n", new)
+        # The rest of the module stays as it was.
+        for kept in (
+            "pub fn unsequenced_blocks(session: &super::Session) -> bool {\n",
+            "pub fn protocol(session: &super::Session) -> Option<i32> {\n",
+            "    static ACTIVE: std::cell::RefCell<Weak<Caps>>",
+        ):
+            self.assertIn(kept, new)
+
+    def test_viahorizons_legacy_boolean_is_read_as_the_java_game_reads_it(self):
+        # ViaHorizon 0.8.8-dev's release_codec.rs, as its file has it (CRLF).
+        strict = (
+            "pub fn end(r: &Reader<'_>) -> Result<()> {\r\n    Ok(())\r\n}\r\n"
+            "pub fn boolean(r: &mut Reader<'_>) -> Result<bool> {\r\n"
+            "    match r.u8()? {\r\n"
+            "        0 => Ok(false),\r\n"
+            "        1 => Ok(true),\r\n"
+            '        _ => Err(Error::new("Invalid legacy boolean")),\r\n'
+            "    }\r\n"
+            "}\r\n"
+            "pub fn optional_text(r: &mut Reader<'_>, w: &mut Writer) -> Result<()> {\r\n"
+        )
+        new = adapt.legacy_booleans(strict, Path("viahorizon/release_codec.rs"))
+        self.assertIn(
+            "pub fn boolean(r: &mut Reader<'_>) -> Result<bool> {\r\n"
+            "    // Horizon PE: as the Java game reads one, any byte but 0 being true.\r\n"
+            "    Ok(r.u8()? != 0)\r\n"
+            "}\r\n",
+            new,
+        )
+        self.assertNotIn("Invalid legacy boolean", new)
+        # The rest of the file stays as it was.
+        self.assertTrue(new.startswith("pub fn end(r: &Reader<'_>) -> Result<()> {\r\n"))
+        self.assertTrue(new.endswith("pub fn optional_text(r: &mut Reader<'_>, w: &mut Writer) -> Result<()> {\r\n"))
+        # Any other file, and a second pass, are left alone.
+        other = "fn boolean() -> bool { true }\n"
+        self.assertEqual(adapt.legacy_booleans(other, Path("x/y.rs")), other)
+        self.assertEqual(adapt.legacy_booleans(new, Path("viahorizon/release_codec.rs")), new)
+
+    def test_another_file_stays_as_it_is(self):
+        other = "use std::sync::mpsc;\nstruct Outbox {}\n"
+        self.assertEqual(adapt.game_queues(other, Path("x/y.rs")), other)
+
+    def test_an_item_ends_at_its_closing_line(self):
+        text = "fn a() {\n    if x {\n    }\n}\nconst B: u8 = 1;\nfn c() {}\nfn d() {}\n"
+        self.assertEqual(
+            adapt.drop_items(text, ((r"fn a\(", ""), (r"const B\b", "const B: u8 = 2;"), (r"fn c\(", ""))),
+            "const B: u8 = 2;\nfn d() {}\n",
+        )
+
+
 class Includes(unittest.TestCase):
     def test_an_included_file_beside_it_is_written_in(self):
         import tempfile

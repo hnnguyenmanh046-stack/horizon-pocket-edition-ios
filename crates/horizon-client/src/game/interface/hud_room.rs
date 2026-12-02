@@ -119,11 +119,12 @@ impl Game<'_> {
     }
 
     /// Horizon PE: while a finger slides along the hotbar it covers the slot it is on: the slot
-    /// is shown again above it, twice the hotbar's size, with the item in it.
+    /// is shown again above it, twice the hotbar's size, with the item in it. Not with the
+    /// player's "Hotbar magnifier" off (`Settings::hotbar_magnifier`).
     pub(super) fn draw_hotbar_pick(&self, batch: &mut HudBatch, zoom: f32, lift: f32) {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            if !self.mobile.hotbar.active() {
+            if !self.mobile.hotbar.active() || !self.mobile.controls.settings.hotbar_magnifier {
                 return;
             }
             let area = HudZoom::begin(batch, zoom * 2.0, lift);

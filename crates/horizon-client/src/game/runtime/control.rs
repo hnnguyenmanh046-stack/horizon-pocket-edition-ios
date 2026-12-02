@@ -292,13 +292,30 @@ impl Game<'_> {
     /// Nothing here is a key — the caller drops control characters. `Err` when
     /// no text box of the screen takes them.
     pub(super) fn type_chars_into_screen(&mut self, text: &str) -> Result<()> {
-        if self.book.is_some() {
-            self.book_type(text);
-            return Ok(());
-        }
-        if self.sign_edit.is_some() {
-            self.sign_input(None, Some(text));
-            return Ok(());
+        use horizon_client::typed_text::{Over, over};
+        // Horizon PE: a server's dialog first, as it is over everything else that is open
+        // (typed_text.rs). An iPhone's keyboard types through here alone, and a dialog's text
+        // inputs took nothing from it.
+        match over(
+            self.dialog_open(),
+            self.book.is_some(),
+            self.sign_edit.is_some(),
+        ) {
+            Some(Over::Dialog) => {
+                if self.dialog_type(text) {
+                    return Ok(());
+                }
+                return Err("the dialog has no text input".into());
+            }
+            Some(Over::Book) => {
+                self.book_type(text);
+                return Ok(());
+            }
+            Some(Over::Sign) => {
+                self.sign_input(None, Some(text));
+                return Ok(());
+            }
+            None => {}
         }
         // The title's screens: the world name, the seed, a server's address.
         // A screen opened over the title (Options, say) keeps its own text.
@@ -447,6 +464,12 @@ impl Game<'_> {
             return Ok(Some(value));
         }
         if let Some(value) = self.friends_control(&words)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.shared_control(&words)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.voice_control(&words)? {
             return Ok(Some(value));
         }
         if let Some(value) = account_control(&words)? {

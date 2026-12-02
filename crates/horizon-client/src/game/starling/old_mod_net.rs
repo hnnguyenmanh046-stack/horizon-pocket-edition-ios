@@ -68,6 +68,12 @@ impl Game<'_> {
             return;
         }
         for (player, m) in std::mem::take(&mut self.old_mod_net.from_players) {
+            // A shared world's own messages between its host and its guests
+            // (game/pocket/shared_worlds.rs).
+            if m.channel == super::shared_worlds::CHANNEL {
+                self.shared_from_guest(player, &m.data);
+                continue;
+            }
             self.native_net_from_client(player, &m.channel, &m.data);
         }
     }
@@ -106,6 +112,7 @@ impl Game<'_> {
     /// A `horizon:mod_net` payload the server sent the window.
     pub(super) fn remote_old_mod_net(&mut self, data: &[u8]) {
         match mod_net::decode(data) {
+            Ok(m) if m.channel == super::shared_worlds::CHANNEL => self.shared_from_host(&m.data),
             Ok(m) => self.native_net_from_server(&m.channel, &m.data),
             Err(e) => log::debug!("Horizon: a bad mod message: {e}"),
         }

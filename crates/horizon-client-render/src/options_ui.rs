@@ -276,11 +276,14 @@ impl Opt {
             Opt::TouchHoldAttack => "Hold Attack to keep hitting",
             Opt::TouchBigHotbar => "Bigger hotbar",
             Opt::TouchHotbarSize => "Hotbar size",
+            Opt::TouchHotbarMagnifier => "Hotbar magnifier",
             Opt::TouchPlaceOneWay => "Hold Use builds one way",
             Opt::TouchHitboxScale => "Hitbox size",
             // Short: with its "ON" or "OFF" it must fit a button of a pair (the first name,
             // "Wider hitboxes on servers", was cut off on a phone).
             Opt::TouchHitboxServers => "On servers too",
+            Opt::TouchHoldAttackRate => "Hold Attack speed",
+            Opt::TouchBridgeButton => "Bridge button",
             Opt::TouchMouseSensitivity => "Virtual mouse sensitivity",
             Opt::TouchAnalog => "360-degree movement",
             Opt::TouchCircleSize => "Touch circle size",
@@ -467,6 +470,9 @@ impl Opt {
                 let [least, most] = crate::android_controls::wide_hits::SCALE_RANGE;
                 unit(s.touch.hitbox_scale, least, most)
             }
+            Opt::TouchHoldAttackRate => Kind::Slider(
+                crate::android_controls::pocket::hold_rate_fraction(s.touch.hold_attack_rate),
+            ),
 
             Opt::ModSetting(i, j) => {
                 Kind::Slider(mod_setting(s, i, j).map_or(0.0, |m| m.value.fraction()))
@@ -699,6 +705,10 @@ impl Opt {
                 Some(if s.touch.keyboard_button { "On" } else { "Off" }.into())
             }
             Opt::TouchOffhand => Some(if s.touch.offhand_button { "On" } else { "Off" }.into()),
+            // Whether it is wanted, by this switch or by the layout editor's list.
+            Opt::TouchBridgeButton => {
+                Some(if s.touch.bridge_wanted() { "On" } else { "Off" }.into())
+            }
             Opt::TouchShield => Some(
                 if s.touch.shield_button {
                     "Button"
@@ -713,6 +723,14 @@ impl Opt {
             Opt::TouchHoldAttack => Some(if s.touch.hold_attack { "ON" } else { "OFF" }.into()),
             Opt::TouchBigHotbar => Some(if s.touch.big_hotbar { "ON" } else { "OFF" }.into()),
             Opt::TouchHotbarSize => Some(format!("{:.1} mm slots", s.touch.hotbar_mm)),
+            Opt::TouchHotbarMagnifier => Some(
+                if s.touch.hotbar_magnifier {
+                    "ON"
+                } else {
+                    "OFF"
+                }
+                .into(),
+            ),
             Opt::TouchPlaceOneWay => Some(if s.touch.place_one_way { "ON" } else { "OFF" }.into()),
             Opt::TouchHitboxScale => {
                 let scale = s.touch.hitbox_scale;
@@ -722,6 +740,13 @@ impl Opt {
                     "100% (off)".into()
                 })
             }
+            // With "Hold Attack to keep hitting" off a speed does nothing: the slider says so
+            // (moving it turns the hold on again).
+            Opt::TouchHoldAttackRate => Some(if s.touch.hold_attack {
+                crate::android_controls::pocket::hold_rate_label(s.touch.hold_attack_rate)
+            } else {
+                "Hold Attack is off".into()
+            }),
             Opt::TouchHitboxServers => Some(
                 if s.touch.hitbox_on_servers {
                     "ON"
@@ -1233,6 +1258,14 @@ impl Opt {
                 let [least, most] = crate::android_controls::wide_hits::SCALE_RANGE;
                 s.touch.hitbox_scale = ((least + v * (most - least)) * 20.0).round() / 20.0;
             }
+            Opt::TouchHoldAttackRate => {
+                let rate = crate::android_controls::pocket::hold_rate_at(v);
+                s.touch.hold_attack_rate = rate;
+                // A speed is the held Attack's: asking for one turns the hold on.
+                if rate > 0 {
+                    s.touch.hold_attack = true;
+                }
+            }
 
             Opt::ChatDelay => values::set(s, v),
             Opt::FovEffects | Opt::DarknessPulsing => s.file.set(
@@ -1365,6 +1398,13 @@ impl Opt {
             Opt::TouchMouseButton => s.touch.virtual_mouse_enabled ^= true,
             Opt::TouchKeyboardButton => s.touch.keyboard_button ^= true,
             Opt::TouchOffhand => s.touch.offhand_button ^= true,
+            Opt::TouchBridgeButton => {
+                // The other of what is wanted now (by this switch or by the layout editor's
+                // list); the editor's show or hide gives way to the switch from here on.
+                s.touch.bridge_button = !s.touch.bridge_wanted();
+                let bridge = crate::android_controls::layout::Control::Bridge;
+                s.touch.button_visibility[bridge as usize] = 0;
+            }
             Opt::TouchShield => s.touch.shield_button ^= true,
             Opt::TouchLeftHand => s.touch.left_handed ^= true,
             Opt::TouchSprintButton => s.touch.sprint_button ^= true,
@@ -1378,6 +1418,7 @@ impl Opt {
             Opt::TouchAttackButtonLook => s.touch.attack_button_look ^= true,
             Opt::TouchHoldAttack => s.touch.hold_attack ^= true,
             Opt::TouchBigHotbar => s.touch.big_hotbar ^= true,
+            Opt::TouchHotbarMagnifier => s.touch.hotbar_magnifier ^= true,
             Opt::TouchPlaceOneWay => s.touch.place_one_way ^= true,
             Opt::TouchHitboxServers => s.touch.hitbox_on_servers ^= true,
             Opt::TouchAttackSide => s.touch.attack_indicator_left ^= true,
@@ -4913,6 +4954,7 @@ impl OptionsUi {
                     Opt::TouchPlaceOneWay,
                     Opt::TouchBigHotbar,
                     Opt::TouchHotbarSize,
+                    Opt::TouchHotbarMagnifier,
                     Opt::TouchSensitivity,
                     Opt::TouchSensitivityHorizontal,
                     Opt::TouchSensitivityVertical,
@@ -4927,6 +4969,36 @@ impl OptionsUi {
                      and kick or ban you, and one with anti-cheat may not count those hits."
                         .into(),
                     true,
+                ));
+                // Horizon PE: "Hold Attack speed" (android_controls/pocket.rs `HOLD_RATE_RANGE`).
+                rows.push(Row::Header("Hold Attack Speed"));
+                rows.push(Row::Big(Opt::TouchHoldAttackRate));
+                rows.push(Row::Body(
+                    "For Hypixel, which doesn't use the attack cooldown of newer versions: \
+                     holding Attack hits this many times a second instead of waiting for the \
+                     bar. Casual is 5 to 7 a second, Competitive 8 to 12. Only on servers and \
+                     friends' worlds you join; in your own worlds it still waits for the bar."
+                        .into(),
+                    false,
+                ));
+                rows.push(Row::Body(
+                    "10 to 12 a second is risky: a server can treat it as an auto-clicker and \
+                     ban you."
+                        .into(),
+                    true,
+                ));
+                // Horizon PE: the Bridge button (android_controls/pocket.rs `BridgeView`).
+                rows.push(Row::Header("Bridging"));
+                rows.push(Row::Big(Opt::TouchBridgeButton));
+                rows.push(Row::Body(
+                    "Tap Bridge facing where the bridge should go (straight north, east, south \
+                     or west, the nearest): you turn to look back and a little to one side, \
+                     down at the angle bridging needs, and crouch. Pull the stick back holding \
+                     Use: you crouch-walk straight along the bridge, faster than straight back, \
+                     and each block goes on the side of the one you stand on at its edge. Swipe \
+                     to look around, or tap Bridge again, to stop."
+                        .into(),
+                    false,
                 ));
                 rows.push(Row::Header("Control Hub & Feedback"));
                 rows.extend(pairs(&[

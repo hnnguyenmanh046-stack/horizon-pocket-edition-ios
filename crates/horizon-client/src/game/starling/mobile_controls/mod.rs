@@ -40,6 +40,23 @@ pub(super) struct MobileControls {
     pub hotbar: horizon_client::android_controls::pocket::HotbarSlide,
     /// Horizon PE: the hold of the Use button that is placing blocks (`place_hold_step`).
     place_hold: horizon_client::android_controls::pocket::PlaceHold,
+    /// Horizon PE: the Bridge button's hold on the view, while it is on (`bridge_step`).
+    bridge: Option<Bridging>,
+}
+
+/// Horizon PE: the Bridge button on (`pocket::BridgeView`).
+#[derive(Clone, Copy, Debug)]
+struct Bridging {
+    /// The side of the block stood on that blocks go on.
+    face: [i32; 3],
+    /// The eighths of a turn the view is to the right of straight back along the bridge: the
+    /// movement keys turn as many to the left (`bridge_turn`).
+    turn: i32,
+    /// The view it turned the player to: another turn (a swipe, the server) ends it.
+    yaw: f32,
+    pitch: f32,
+    /// The dimension it began in: another one ends it.
+    dim: Dim,
 }
 
 /// How much of a turn is kept while a held Attack button steers over a creature.
@@ -235,11 +252,28 @@ impl Game<'_> {
         // "recharged", so a hold hit once and no more.
         let recharged = self.legacy_rules()
             || self.hand_strength.scale(0.5, self.main_hand_attack_speed()) >= 1.0;
-        let step = self.mobile.attack_hold.down(now, target, recharged);
+        let pace = self.hold_attack_pace();
+        let step = self
+            .mobile
+            .attack_hold
+            .down_paced(now, target, recharged, pace);
         if step.hit {
             self.remote_start_attack();
         }
         Some(if step.mine { 1.0 } else { 0.0 })
+    }
+    /// Horizon PE: "Hold Attack speed": the time from one hit to the next a held Attack keeps on
+    /// another's server (a multiplayer server, a friend's LAN world), where the setting is for
+    /// Hypixel, whose fights don't use the recharge. None: it waits for the recharge, as it does
+    /// in the player's own worlds (single player, a LAN world they host), whose fights use it.
+    fn hold_attack_pace(&self) -> Option<std::time::Duration> {
+        let elsewhere = self.remote.is_some() && self.integrated.is_none();
+        if !elsewhere {
+            return None;
+        }
+        horizon_client::android_controls::pocket::hold_rate_gap(
+            self.mobile.controls.settings.hold_attack_rate,
+        )
     }
     /// Horizon PE: a use of the Use mapping is about to act. `repeat`: it is the repeat of a
     /// button that is still held, not a press. A press chooses its side anew. A repeat with a
@@ -250,6 +284,15 @@ impl Game<'_> {
     /// Only for the touch controls and only for blocks: a tool swept over the ground, a mouse
     /// and a controller act as they always did.
     pub(in crate::game) fn place_hold_step(&mut self, repeat: bool) -> bool {
+        // Horizon PE: the Bridge button: a block goes on the bridge's side and nowhere else, at
+        // the press as at each repeat (never on top of the block stood on, which the crosshair
+        // is on until the player comes to its edge). What else a hand holds is left alone.
+        if let Some(bridge) = self.mobile.bridge {
+            if self.block_in_hand() && self.pick_entity_hit().is_none() {
+                return self.pick().is_some_and(|hit| hit.face == bridge.face);
+            }
+            return true;
+        }
         if !repeat {
             self.mobile.place_hold.reset();
             return true;
@@ -257,16 +300,139 @@ impl Game<'_> {
         if !self.touch_shown() || !self.mobile.controls.settings.place_one_way {
             return true;
         }
-        let block_in_hand = self
-            .held()
-            .into_iter()
-            .chain(self.offhand.as_ref())
-            .any(|s| self.items().get(&s.item).is_some_and(|i| i.block.is_some()));
-        if !block_in_hand || self.pick_entity_hit().is_some() {
+        if !self.block_in_hand() || self.pick_entity_hit().is_some() {
             return true;
         }
         self.pick()
             .is_none_or(|hit| self.mobile.place_hold.allows(hit.face))
+    }
+    /// A block in either hand.
+    fn block_in_hand(&self) -> bool {
+        self.held()
+            .into_iter()
+            .chain(self.offhand.as_ref())
+            .any(|s| self.items().get(&s.item).is_some_and(|i| i.block.is_some()))
+    }
+    /// Horizon PE: the Bridge button holds the view (for the gyroscope, and crouch).
+    pub(in crate::game) fn bridging(&self) -> bool {
+        self.mobile.bridge.is_some()
+    }
+    /// Horizon PE: while the Bridge button is on, the eighths of a turn its view is to the right
+    /// of straight back along the bridge: the movement keys turn as many to the left, so pulling
+    /// the stick back walks straight along the bridge (`sprint::Keys::turned`).
+    pub(in crate::game) fn bridge_turn(&self) -> Option<i32> {
+        self.mobile.bridge.map(|b| b.turn)
+    }
+    /// Horizon PE: the Bridge button (`pocket::BridgeView`) this frame: a tap (`tapped`) turns
+    /// it on, or off. It ends by itself when the player looks elsewhere (a swipe, the server
+    /// turning them), dies, leaves the world or its dimension, rides, flies, swims or glides.
+    /// While it is on they crouch, given back as soon as they are in play after a screen.
+    fn bridge_step(&mut self, tapped: bool) {
+        let Some(bridge) = self.mobile.bridge else {
+            if tapped {
+                self.start_bridge();
+            }
+            return;
+        };
+        use horizon_client::android_controls::pocket::turn_to;
+        let looked =
+            turn_to(bridge.yaw, self.yaw).abs() > 0.01 || (self.pitch - bridge.pitch).abs() > 0.01;
+        let stopped = self.bridge_refusal().is_some() || self.dim != bridge.dim;
+        if tapped || looked || stopped {
+            self.mobile.bridge = None;
+            self.sync_toggle(0);
+            if self.player.is_some() {
+                self.bridge_line("Bridge off");
+            }
+            return;
+        }
+        if self.screen == Screen::Playing && !self.keys.held(horizon_client::actions::Action::Sneak)
+        {
+            self.sync_toggle(0);
+        }
+    }
+    /// Why the player can't bridge now: None when they can. An empty reason is said nowhere
+    /// (no world, or dead).
+    fn bridge_refusal(&self) -> Option<&'static str> {
+        let Some(player) = self.player.as_ref() else {
+            return Some("");
+        };
+        if player.health.dead_or_dying() || self.screen == Screen::Dead {
+            return Some("");
+        }
+        if self.riding.is_some() {
+            return Some("Bridge: get out of the vehicle first");
+        }
+        if player.flying {
+            return Some("Bridge: stop flying first");
+        }
+        use horizon_client::pose::Pose;
+        if player.swimming || matches!(player.pose, Pose::Swimming | Pose::FallFlying) {
+            return Some("Bridge: not while swimming or gliding");
+        }
+        None
+    }
+    /// The Bridge button tapped while off: turn the player to bridge the way they face.
+    fn start_bridge(&mut self) {
+        if let Some(why) = self.bridge_refusal() {
+            if !why.is_empty() {
+                self.bridge_line(why);
+            }
+            return;
+        }
+        let Some(player) = self.player.as_ref() else {
+            return;
+        };
+        if !player.ground.on_ground {
+            self.bridge_line("Bridge: stand on a block first");
+            return;
+        }
+        // The crouch it holds, at the player's own size.
+        let crouched = horizon_client::pose::Pose::Crouching.dimensions(player.scale);
+        // Where across the block they stand on they are: its middle is where the crosshair
+        // keeps to. The block the game found them standing on, or the one under their middle.
+        let at = player.position;
+        let below = player
+            .ground
+            .supporting_block
+            .map_or([at.x.floor(), at.z.floor()], |b| {
+                [f64::from(b.x), f64::from(b.z)]
+            });
+        let view = horizon_client::android_controls::pocket::BridgeView::facing(
+            self.yaw,
+            f64::from(crouched.width) / 2.0,
+            f64::from(crouched.eye_height),
+            [at.x - (below[0] + 0.5), at.z - (below[1] + 0.5)],
+            self.block_reach,
+        );
+        if !view.on_side {
+            self.bridge_line("Bridge: stand on the block, not over its side");
+            return;
+        }
+        if !view.in_reach {
+            self.bridge_line("Bridge: at this size you can't reach the block's side");
+            return;
+        }
+        let turn = horizon_client::android_controls::pocket::turn_to(self.yaw, view.yaw);
+        let tilt = view.pitch - self.pitch;
+        self.turn_player(f64::from(turn) / 0.15, f64::from(tilt) / 0.15);
+        self.mobile.bridge = Some(Bridging {
+            face: view.face,
+            turn: view.turn,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            dim: self.dim,
+        });
+        self.sync_toggle(0);
+        self.bridge_line(&format!(
+            "Bridging {}: pull the stick back holding Use. Swipe or tap Bridge to stop.",
+            view.direction()
+        ));
+    }
+    /// A line of the Bridge button's above the hotbar, on this screen alone.
+    fn bridge_line(&mut self, line: &str) {
+        self.titles
+            .set_overlay(horizon_client::text::Text::literal(line), false);
     }
     /// Horizon PE: a use on the side `face` of a block did something.
     pub(in crate::game) fn place_hold_used(&mut self, face: [i32; 3]) {
@@ -364,6 +530,8 @@ impl Game<'_> {
             0.
         };
         self.android_poll_keyboard();
+        // Horizon PE: the mods hear the keys the touch controls hold (pocket/touch_mod_keys.rs).
+        self.touch_keys_for_mods_frame();
         let now = Instant::now();
         let dt = self
             .mobile
@@ -394,13 +562,30 @@ impl Game<'_> {
             .chain(self.offhand.as_ref())
             .any(|s| self.blocks_attacks(s).is_some());
         let breaking = self.touch_mining_progress();
+        // Voice chat's microphone button: there while voice chat is on, red while muted.
+        // (Red or not the moment it is tapped: what is asked for, not the device's state.)
+        let (voice_on, mic_live) = (self.voice.enabled(), self.voice.mic_on());
+        // The mods' buttons (game/pocket/mod_keys.rs): in the editor while a mod they are for is
+        // in the app, and there while one is on.
+        use super::mod_keys::{ADD_WAYPOINT, ZOOM};
+        let zoom_mod = (self.mod_button_built(&ZOOM), self.mod_button_ready(&ZOOM));
+        let waypoint_mod = (
+            self.mod_button_built(&ADD_WAYPOINT),
+            self.mod_button_ready(&ADD_WAYPOINT),
+        );
         let (hotbar_surface, hotbar_area, hotbar_gui, hotbar_per_mm) = self.big_hotbar_room(shown);
         if in_menu {
             self.mobile.hotbar.cancel();
         }
         let tc = &mut self.mobile.controls;
+        (tc.zoom_in_app, tc.zoom_available) = zoom_mod;
+        (tc.waypoints_in_app, tc.waypoints_available) = waypoint_mod;
         tc.auxiliary_only = self.settings.keypad.enabled;
         tc.shield_available = shield_available;
+        // This edition has voice chat: its microphone is one of the controls (and the editor's).
+        tc.voice_in_app = true;
+        tc.voice_available = voice_on;
+        tc.voice_muted = !mic_live;
         tc.context_use = tc.settings.contextual_interact && context_use;
         tc.goy_rendered_by_ui = true;
         tc.break_progress = breaking;
@@ -460,6 +645,12 @@ impl Game<'_> {
         let perspective = std::mem::take(&mut tc.perspective_requested);
         let debug = std::mem::take(&mut tc.debug_requested);
         let settings = std::mem::take(&mut tc.settings_requested);
+        let voice = std::mem::take(&mut tc.voice_requested);
+        let waypoints = std::mem::take(&mut tc.waypoints_requested);
+        let add_waypoint = std::mem::take(&mut tc.add_waypoint_requested);
+        let bridge_tapped = std::mem::take(&mut tc.bridge_requested);
+        // Zoomed while the button says so (tapped on, or a finger on it), in play.
+        let zoom = tc.zoom_held() && !in_menu && !editing && self.focused;
         if let Some(held_use) = tap {
             // Horizon PE: and with "Hitbox size" the creature the tap just misses.
             if self.attack_finds_entity() && self.using.is_none() && self.screen == Screen::Playing
@@ -473,6 +664,9 @@ impl Game<'_> {
             state.triggers[1] = trigger;
         }
         self.pad.set_touch_state(state);
+        // Horizon PE: the Bridge button: on or off, kept while it may be.
+        self.bridge_step(bridge_tapped && shown && !in_menu && !editing);
+        self.mobile.controls.bridge_on = self.mobile.bridge.is_some();
         // The chat and camera buttons act as their mappings, not as the D-pad buttons that held
         // them: Horizon's controller layout moved chat to D-pad up and the radial menu to right.
         for (requested, action) in [(chat, "key.chat"), (perspective, "key.togglePerspective")] {
@@ -487,6 +681,16 @@ impl Game<'_> {
         if debug {
             self.debug_key(KeyCode::F3, KeyAction::Press);
             self.debug_key(KeyCode::F3, KeyAction::Release);
+        }
+        if voice {
+            self.voice_toggle_mic();
+        }
+        self.mod_key_hold("touch", &ZOOM, zoom);
+        if waypoints && !in_menu {
+            self.mod_key_tap(&super::mod_keys::WAYPOINTS);
+        }
+        if add_waypoint && !in_menu {
+            self.mod_key_tap(&ADD_WAYPOINT);
         }
         if settings {
             self.mobile.ui.floating_menu = false;
@@ -506,6 +710,27 @@ impl Game<'_> {
         }
         self.touch_gyro();
     }
+    /// Horizon PE, iOS: the virtual mouse's pointer again, over the title's own cards, which
+    /// are drawn after it (`draw_phone_offers`): it showed under them, where it could not be
+    /// aimed at their buttons.
+    #[cfg(target_os = "ios")]
+    pub(in crate::game) fn draw_pointer_over_cards(&self, b: &mut HudBatch) {
+        if !self.mobile.ui.virtual_mouse
+            || !self.has_touch()
+            || self.ui.hide_gui
+            || !self.title_card_open()
+        {
+            return;
+        }
+        let [x, y] = self.interface_origin();
+        horizon_client::android_control_ui::draw_pointer(
+            b,
+            &self.gui.atlas,
+            (self.cursor.0 + x, self.cursor.1 + y),
+            self.mobile.controls.settings.virtual_mouse_pointer_scale,
+        );
+    }
+
     pub(in crate::game) fn mobile_draw(&self, b: &mut HudBatch) {
         use horizon_client::android_control_ui as ui;
         if !self.has_touch()
@@ -1074,6 +1299,8 @@ impl Game<'_> {
             if mapping == "key.sneak" || mapping == "key.sprint" {
                 let slot = usize::from(mapping == "key.sprint");
                 let key = [KeyCode::ShiftLeft, KeyCode::ControlLeft][slot];
+                // Horizon PE: and the mods hear it (pocket/touch_mod_keys.rs).
+                self.touch_key_for_mods(key, down);
                 if down {
                     self.mobile.custom_keys.insert(key);
                     self.physical_keys.insert(key);
@@ -1195,6 +1422,8 @@ impl Game<'_> {
             return;
         }
         self.native_panel_key_event(key, down, false);
+        // Horizon PE: and the mods made with the mod API (pocket/touch_mod_keys.rs).
+        self.touch_key_for_mods(key, down);
         if self.screen == Screen::Options {
             if down {
                 let _ = self.options_key(key, None);
@@ -1816,6 +2045,10 @@ impl Game<'_> {
                     self.mobile.controls.settings.shield_button ^= true;
                     self.mobile.controls.settings.save()?;
                 }
+                InGameMenuAction::ToggleHotbarMagnifier => {
+                    self.mobile.controls.settings.hotbar_magnifier ^= true;
+                    self.mobile.controls.settings.save()?;
+                }
                 InGameMenuAction::ToggleGyro => {
                     self.mobile.controls.settings.gyroscope =
                         !self.mobile.controls.settings.gyroscope;
@@ -2349,9 +2582,41 @@ impl Game<'_> {
         let Some(b) = self.gui_batch() else {
             return;
         };
+        // Horizon PE: a second finger beside the pointer's scrolls what the pointer is on (two
+        // fingers moved together, as on a trackpad); the virtual mouse had no way to scroll.
+        // Its steps are the direct touch's: 18 GUI pixels a wheel step.
+        let at = [t.location.x as f32 / b.scale, t.location.y as f32 / b.scale];
+        if let Some(moved) = self.mobile.ui.relative_scroll(t.id, at, t.phase) {
+            let steps = moved / 18.0;
+            if steps == 0.0 {
+                return;
+            }
+            if self.screen == Screen::Options {
+                let size = (b.width, b.height);
+                self.ui
+                    .options
+                    .scroll_at(&self.settings, size, self.cursor, steps);
+                return;
+            }
+            let sensitivity = self.settings.mouse_wheel_sensitivity.max(0.01);
+            self.handle_window_event(
+                events,
+                id,
+                WindowEvent::MouseWheel {
+                    device_id: t.device_id,
+                    delta: MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(
+                        0.,
+                        f64::from(steps * 30. / sensitivity),
+                    )),
+                    phase: TouchPhase::Moved,
+                },
+                InputOrigin::User,
+            );
+            return;
+        }
         let position = self.mobile.ui.relative_touch(
             t.id,
-            [t.location.x as f32 / b.scale, t.location.y as f32 / b.scale],
+            at,
             t.phase,
             [self.cursor.0, self.cursor.1],
             [b.width, b.height],
@@ -2369,6 +2634,11 @@ impl Game<'_> {
             InputOrigin::User,
         );
         if t.phase == TouchPhase::Ended {
+            // Horizon PE: in the chat a tap decides the keyboard with the virtual mouse too, by
+            // where the finger tapped: off the chat's line puts it away, as without the mouse.
+            if self.screen == Screen::Chat {
+                self.keyboard_after_tap(t, [t.location.x as f32, t.location.y as f32]);
+            }
             self.android_virtual_mouse_clicks(events);
         }
     }

@@ -225,6 +225,8 @@ pub struct Session {
     recorder: RecorderSlot,
     /// This connection's number, new for each one ([`Session::serial`]).
     serial: u64,
+    /// Voice chat on this connection (`voice_net`).
+    pub voice: Arc<crate::voice_net::Link>,
 }
 /// The next [`Session::serial`].
 static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -347,6 +349,7 @@ impl Session {
             far: Arc::new(crate::lod_net::Inbox::default()),
             recorder: Arc::new(Mutex::new(None)),
             serial: next_serial(),
+            voice: Arc::default(),
         }
     }
     fn start(
@@ -381,12 +384,16 @@ impl Session {
         let thread_configuring = configuring.clone();
         let far = Arc::new(crate::lod_net::Inbox::default());
         let thread_far = far.clone();
+        let voice = Arc::new(crate::voice_net::Link::default());
+        let thread_voice = voice.clone();
         let recorder = Arc::new(Mutex::new(None));
         let thread_recorder = recorder.clone();
         let (address_owned, name_owned) = (address.to_owned(), name.to_owned());
         // Payload handlers of wasm mods run on this thread (the client's network root).
         let thread = horizon_guest_stack::spawn("horizon-net".into(), move || {
             horizon_threads::favour_current();
+            // Voice chat is taken off this thread as it arrives (voice_net).
+            crate::voice_net::read_here(thread_voice);
             let result = captured_payloads.map_err(Reason::plain).and_then(|_| {
                 run(
                     local,
@@ -446,6 +453,14 @@ impl Session {
             far,
             recorder,
             serial: next_serial(),
+            voice,
+        }
+    }
+    /// Sends voice chat's messages on this connection, from any thread.
+    pub fn voice_sender(&self) -> crate::voice_net::Sender {
+        crate::voice_net::Sender {
+            writer: self.writer.clone(),
+            configuring: self.configuring.clone(),
         }
     }
     /// Validate an untrusted mod packet once, reserve its physical writer credit,
@@ -754,6 +769,31 @@ pub fn friends_relay_setting() -> Option<String> {
 pub fn save_friends_relay(relay: &str) {
     if let Ok(dir) = std::env::current_dir() {
         crate::ui_theme::set_preference(&dir, "friendsRelay", (!relay.is_empty()).then_some(relay));
+    }
+}
+
+/// How the last join of a friend's world reached it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FriendPath {
+    /// Still joining, or the join failed.
+    Unknown,
+    Direct,
+    /// Direct over UDP (QUIC): TCP found no direct way.
+    Udp,
+    /// Through the host's public tunnel.
+    Tunnel,
+    Relay,
+}
+
+/// How the last join of a friend's world reached it (a shared world tells its player when
+/// that is the public tunnel), as the resolver that joined it noted (horizon-friends' `game`).
+pub fn last_friend_path() -> FriendPath {
+    match horizon_friends::join_path() {
+        1 => FriendPath::Direct,
+        2 => FriendPath::Tunnel,
+        3 => FriendPath::Relay,
+        4 => FriendPath::Udp,
+        _ => FriendPath::Unknown,
     }
 }
 
@@ -1277,6 +1317,10 @@ fn receive_play(
             play::Clientbound::CustomPayload(p) if p.channel == crate::lod_net::CHANNEL => {
                 far.deliver(p.data);
             }
+            // A voice, straight to the engine the sound output pulls from.
+            play::Clientbound::CustomPayload(p) if p.channel == horizon_voice::wire::CHANNEL => {
+                crate::voice_net::received(&p.data);
+            }
             play::Clientbound::CustomPayload(payload) => {
                 let endpoint = crate::raw_payloads::Endpoint::client(
                     shared_writer.clone(),
@@ -1578,6 +1622,8 @@ fn receive_brand(payload: &cfg::CustomPayload, send: &ingress::Producer<Event>) 
         && let Some(offer) = crate::lod_net::Offer::decode(&payload.data)
     {
         let _ = send.send(Event::FarTerrain(offer));
+    } else if payload.channel == horizon_voice::wire::CHANNEL {
+        crate::voice_net::offered(&payload.data);
     }
 }
 
@@ -2566,6 +2612,7 @@ mod tests {
                 far: Arc::default(),
                 recorder: Arc::new(Mutex::new(None)),
                 serial: next_serial(),
+                voice: Arc::default(),
             };
             let started = std::time::Instant::now();
             if explicit_disconnect {
@@ -2675,6 +2722,7 @@ mod tests {
             far: Arc::default(),
             recorder: Arc::new(Mutex::new(None)),
             serial: next_serial(),
+            voice: Arc::default(),
         };
         let mut server = Connection::local(server);
         let payload = |size| {
@@ -2719,6 +2767,7 @@ mod tests {
             far: Arc::default(),
             recorder: Arc::new(Mutex::new(None)),
             serial: next_serial(),
+            voice: Arc::default(),
         };
         let (thread_writer, thread_configuring, thread_recorder) = (
             session.writer.clone(),
@@ -3021,6 +3070,7 @@ mod tests {
             far: Arc::default(),
             recorder: Arc::new(Mutex::new(None)),
             serial: next_serial(),
+            voice: Arc::default(),
         };
         let recorder = TestRecorder::default();
         session.start_recording(recorder.clone(), |_| {});

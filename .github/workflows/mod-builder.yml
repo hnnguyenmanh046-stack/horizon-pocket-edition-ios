@@ -55,6 +55,10 @@ on:
         description: "Trial: then build it once more as a fresh machine would, from the kept game, and compare the two"
         type: boolean
         default: false
+      source:
+        description: "Trial: build this branch or commit instead of the tag's source (the tag still names the edition); a player's build is always its tag's"
+        type: string
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -71,7 +75,8 @@ env:
   CARGO_TERM_COLOR: never
   IPHONEOS_DEPLOYMENT_TARGET: "16.0"
   HORIZON_IOS_REPO: ${{ github.repository }}
-  HORIZON_IOS_BRANCH: ${{ inputs.tag }}
+  # A trial of a branch (`source`) is that branch's: the files its app downloads are there.
+  HORIZON_IOS_BRANCH: ${{ (!inputs.serve && inputs.source != '') && inputs.source || inputs.tag }}
   HORIZON_MOD_BUILDS_URL: ${{ vars.HORIZON_MOD_BUILDS_URL }}
   # The kept game's format. Raise it when this workflow keeps or takes one differently: every
   # release's game is then compiled once more. Off main, a branch's own (a test's).
@@ -89,6 +94,7 @@ jobs:
       key: ${{ steps.request.outputs.key }}
       mods: ${{ steps.request.outputs.mods }}
       built_in: ${{ steps.request.outputs.built_in }}
+      older: ${{ steps.request.outputs.older }}
       done: ${{ steps.request.outputs.done }}
       sha: ${{ steps.request.outputs.sha }}
       base: ${{ steps.request.outputs.base }}
@@ -107,7 +113,8 @@ jobs:
             || { echo "::error::$COMPARE is not a build's artifact"; exit 1; }
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          # A trial may build a branch (its `source`); a player's build is its release's source.
+          ref: ${{ (!inputs.serve && inputs.source != '') && inputs.source || format('refs/tags/{0}', inputs.tag) }}
           persist-credentials: false
       - name: Check the request
         id: request
@@ -135,8 +142,34 @@ jobs:
             python3 "$RUNNER_TEMP/mod_build_key.py" "$TAG" "$MODS" > request.txt
           fi
           key=$(head -n 1 request.txt)
+          # The older-format mods among them (packaging/ios/older-mods.json, the release's own:
+          # those its game was prepared for), the rest the catalog's. An older mod that needs the
+          # whole game compiled is mod-build.yml's, never this workflow's.
+          python3 - request.txt <<'PY' > split.txt
+          import json, os, sys
+          listed = {}
+          if os.path.exists('packaging/ios/older-mods.json'):
+              listed = json.load(open('packaging/ios/older-mods.json', encoding='utf-8'))['mods']
+          older, catalog = [], []
+          for line in open(sys.argv[1], encoding='utf-8').read().splitlines()[1:]:
+              mod, version = line.split(' ', 1)
+              if mod in listed:
+                  if listed[mod]['version'] != version:
+                      sys.exit(f"::error::this release builds {mod} {listed[mod]['version']}, not {version}")
+                  if listed[mod]['route'] != 'fast':
+                      sys.exit(f'::error::{mod} needs the whole game compiled: mod-build.yml builds it, not this workflow')
+                  older.append(f'{mod} {version}')
+              else:
+                  catalog.append(f'{mod} {version}')
+          print('\n'.join(older))
+          print('--')
+          print('\n'.join(catalog))
+          PY
+          sed -n '/^--$/q;p' split.txt | grep . > older.txt || true
+          sed -n '/^--$/,$p' split.txt | tail -n +2 | grep . > catalog.txt || true
           # The mods as the key has them: sorted, one version an id.
-          mods=$(tail -n +2 request.txt | sed 's/ /@/' | paste -sd, -)
+          mods=$(sed 's/ /@/' catalog.txt | paste -sd, -)
+          older=$(sed 's/ /@/' older.txt | paste -sd, -)
           # The catalog has each of them, as native mods a build can take (their files are fetched
           # and read by the build itself; here only the catalog's list).
           # Horizon's registry, else this port's copy of its index (packaging/ios/registry).
@@ -152,12 +185,22 @@ jobs:
           if version not in [v.get("version") for v in projects[mod].get("versions", [])]:
               sys.exit(f"::error::the catalog has no {mod} {version}")
           PY
-          done < <(tail -n +2 request.txt)
+          done < catalog.txt
           # The mods this edition is always built with (the Mods edition's), in the old format.
           built_in=""
           if [ -f native-mods/built-in.txt ]; then
             built_in=$(grep -v '^#' native-mods/built-in.txt | tr -s ' \n' ' ' | sed 's/^ *//; s/ *$//')
           fi
+          # One of them asked for as a player's older mod is in the game already: left out, not
+          # applied twice (as mod-build.yml leaves it).
+          kept_older=""
+          for asked in ${older//,/ }; do
+            case " $built_in " in
+              *" ${asked%@*} "*) echo "::notice::${asked%@*} is built into this edition already" ;;
+              *) kept_older="${kept_older:+$kept_older,}$asked" ;;
+            esac
+          done
+          older=$kept_older
           # A trial's file is not a player's: another name, and built every time.
           artifact="mod-trial-$key"
           done=false
@@ -175,12 +218,13 @@ jobs:
             echo "key=$key"
             echo "mods=$mods"
             echo "built_in=$built_in"
+            echo "older=$older"
             echo "done=$done"
             echo "sha=$sha"
             echo "base=game-base-${sha:0:12}-${RECIPE//[^A-Za-z0-9._-]/-}"
             echo "artifact=$artifact"
           } >> "$GITHUB_OUTPUT"
-          echo "::notice::build $key of $TAG (${sha:0:12}) with $mods${built_in:+ (and $built_in)} as $artifact"
+          echo "::notice::build $key of $TAG (${sha:0:12}) with ${mods:-no catalog mod}${older:+, older mods $older}${built_in:+ (and $built_in)} as $artifact"
 
   # ios.yml's `stage`, at the release: the older-format native mods (the Mods edition's fifteen)
   # applied to the source, on Linux.
@@ -259,10 +303,231 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # The older-format mods (packaging/ios/older-mods.json), on Linux: the game prepared for every
+  # fast one of the release (tools/older_mod_base.py: a slot on only the functions they patch),
+  # the same bytes for every build of the release (its kept game is named by their digest), then
+  # the requested mods' patched functions made and wired into the program
+  # (tools/older_mod_apply.sh). The Mac takes the prepared game as its source, and the changes
+  # after the game is compiled or taken.
+  older:
+    needs: [check, stage]
+    if: ${{ !cancelled() && needs.check.outputs.older != '' && needs.check.outputs.done != 'true' && (needs.stage.result == 'success' || needs.stage.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      base: ${{ steps.prepare.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - name: Install Rust
+        run: bash tools/ci/rustup_install.sh --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/starling-native
+          key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+      - name: The kept horizon-mixins, when the cache has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' packaging/android/native_build.sh)
+          tool=$HOME/.cache/starling-native/mixins-${rev:0:12}/bin/horizon-mixins
+          if [ ! -x "$tool" ]; then
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
+              --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+            test -n "$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
+            mkdir -p "$HOME/.cache"
+            tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
+          fi
+          test -x "$tool"
+          echo "MIXINS=$tool" >> "$GITHUB_ENV"
+      # The game prepared for older mods, the bundles as the preparation adapted them and the tools
+      # are the same for every build of the release (its commit, and the Mods edition's built-in
+      # mods): the first build with older mods keeps them, and each later one takes them instead
+      # of five minutes of preparing. Only one this workflow kept, started by hand or by the
+      # service, is taken; anything that goes wrong means only: prepare it.
+      - name: The release's prepared game, if one is kept
+        id: kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.check.outputs.sha }}
+          BUILT_IN: ${{ needs.check.outputs.built_in }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$RUNNER_TEMP/builder"
+          git fetch --quiet --depth 1 origin "$GITHUB_SHA"
+          git show FETCH_HEAD:tools/ci/mod_builder.py > "$RUNNER_TEMP/builder/mod_builder.py"
+          mods=$(printf '%s' "$BUILT_IN" | sha256sum | cut -c1-8)
+          name="older-prep-${SHA:0:12}-$mods-${RECIPE//[^A-Za-z0-9._-]/-}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          kept=$RUNNER_TEMP/kept-prep
+          if python3 "$RUNNER_TEMP/builder/mod_builder.py" take "$name" "$kept" \
+               --workflow .github/workflows/mod-builder.yml --event workflow_dispatch \
+             && mkdir -p "$RUNNER_TEMP/base" "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/all" "$RUNNER_TEMP/tools/release" \
+             && tar -C "$RUNNER_TEMP/base" -xzf "$kept/older-base.tar.gz" \
+             && tar -C "$RUNNER_TEMP/prepared" -xzf "$kept/prepared.tar.gz" \
+             && tar -C "$RUNNER_TEMP/all" -xzf "$kept/bundles.tar.gz" \
+             && tar -C "$RUNNER_TEMP/tools/release" -xzf "$kept/tools.tar.gz"; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLS=$RUNNER_TEMP/tools/release" >> "$GITHUB_ENV"
+            echo "::notice::the game prepared for older mods is the release's kept one ($name)"
+          else
+            rm -rf "$RUNNER_TEMP/base" "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/all" "$RUNNER_TEMP/tools"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::no prepared game $name is kept: it is prepared, and kept"
+          fi
+      - name: The tools
+        if: ${{ steps.kept.outputs.found != 'true' }}
+        run: |
+          set -euo pipefail
+          cargo build --release --target-dir "$RUNNER_TEMP/tools" -p horizon-mod-api-gen \
+            --bin horizon-stage --bin horizon-pe-patch --bin horizon-materialize --bin horizon-pe-widen 2>&1 | tail -n 3
+          echo "TOOLS=$RUNNER_TEMP/tools/release" >> "$GITHUB_ENV"
+      - name: The bundles of every older mod the release builds fast
+        if: ${{ steps.kept.outputs.found != 'true' }}
+        run: |
+          set -euo pipefail
+          python3 - > "$RUNNER_TEMP/fast.txt" <<'PY'
+          import json
+          mods = json.load(open('packaging/ios/older-mods.json', encoding='utf-8'))['mods']
+          print(' '.join(sorted(m for m, v in mods.items() if v['route'] == 'fast')))
+          PY
+          cp packaging/ios/registry/older.json "$RUNNER_TEMP/index.json"
+          mkdir -p "$RUNNER_TEMP/all"
+          set -- $(cat "$RUNNER_TEMP/fast.txt")
+          # The fetch takes at most 32 at a time.
+          while [ "$#" -gt 0 ]; do
+            part="${*:1:30}"
+            shift $(( $# < 30 ? $# : 30 ))
+            rm -rf "$RUNNER_TEMP/part"
+            python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/part" $part > "$RUNNER_TEMP/fetch.txt" 2>&1 \
+              || { tail -n 20 "$RUNNER_TEMP/fetch.txt"; exit 1; }
+            cp -R "$RUNNER_TEMP/part/bundles/." "$RUNNER_TEMP/all/"
+          done
+          ls "$RUNNER_TEMP/all" | wc -l
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.check.outputs.built_in != '' }}
+        with:
+          name: staged-source
+          path: ${{ runner.temp }}/staged
+      - name: The game prepared for older mods
+        id: prepare
+        env:
+          BUILT_IN: ${{ needs.check.outputs.built_in }}
+          SHA: ${{ needs.check.outputs.sha }}
+          FOUND: ${{ steps.kept.outputs.found }}
+        run: |
+          set -euo pipefail
+          if [ "$FOUND" != true ]; then
+            from=()
+            if [ -n "$BUILT_IN" ]; then
+              # The Mods edition: its built-in mods applied first, as every build of it has them.
+              mkdir -p "$RUNNER_TEMP/tree"
+              tar -C "$RUNNER_TEMP/tree" -xzf "$RUNNER_TEMP/staged/staged-source.tar.gz"
+              from=(--from-tree "$RUNNER_TEMP/tree")
+            fi
+            python3 tools/older_mod_base.py "${from[@]}" . "$RUNNER_TEMP/base" "$RUNNER_TEMP/all" "$TOOLS" "$RUNNER_TEMP/prepared"
+            # Kept for the release (the step above takes it): the prepared game before any mod,
+            # what the patched functions are made from, the bundles as adapted, and the tools.
+            keep=$RUNNER_TEMP/keep-prep
+            mkdir -p "$keep"
+            tar -C "$RUNNER_TEMP/base" --exclude=./target -czf "$keep/older-base.tar.gz" .
+            tar -C "$RUNNER_TEMP/prepared" -czf "$keep/prepared.tar.gz" .
+            tar -C "$RUNNER_TEMP/all" -czf "$keep/bundles.tar.gz" .
+            tar -C "$TOOLS" -czf "$keep/tools.tar.gz" horizon-pe-patch horizon-stage horizon-materialize horizon-pe-widen
+            ls -l "$keep"
+          fi
+          # Its bytes name its kept game: a different preparation is never taken for this one.
+          digest=$(python3 - "$RUNNER_TEMP/base" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          h = hashlib.sha256()
+          for path in sorted(p for p in root.rglob('*') if p.is_file() and 'target' not in p.relative_to(root).parts):
+              h.update(path.relative_to(root).as_posix().encode() + b'\0' + hashlib.sha256(path.read_bytes()).digest())
+          print(h.hexdigest()[:12])
+          PY
+          )
+          echo "base=older-base-${SHA:0:12}-$digest-${RECIPE//[^A-Za-z0-9._-]/-}" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/out"
+          tar -C "$RUNNER_TEMP/base" --exclude=./target -czf "$RUNNER_TEMP/out/older-base.tar.gz" .
+          # The Mods edition's own mods, which the app lists as built in (game/mods.rs BUILD_INFO):
+          # its game is this prepared one, not the staged source the Mac takes the list from.
+          if [ -n "$BUILT_IN" ]; then
+            cp "$RUNNER_TEMP/staged/native-mods.json" "$RUNNER_TEMP/staged/names.txt" "$RUNNER_TEMP/out/"
+          fi
+          cp -R "$RUNNER_TEMP/base" "$RUNNER_TEMP/before"
+      - uses: actions/upload-artifact@v4
+        if: ${{ steps.kept.outputs.found != 'true' }}
+        with:
+          name: ${{ steps.kept.outputs.name }}
+          path: ${{ runner.temp }}/keep-prep/
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
+      - name: The requested mods applied
+        env:
+          OLDER: ${{ needs.check.outputs.older }}
+        run: |
+          set -uo pipefail
+          dirs=()
+          for asked in ${OLDER//,/ }; do
+            dirs+=("$RUNNER_TEMP/all/${asked%@*}")
+          done
+          # The phone's program, with the features the app builds its game with. (The step's
+          # shell stops at a failed command: its code is caught, so the logs below are shown.)
+          code=0
+          bash tools/older_mod_apply.sh "$RUNNER_TEMP/base" "$RUNNER_TEMP/prepared" crates/horizon-ios-game \
+            audio,horizon-extras "$RUNNER_TEMP/work" "${dirs[@]}" || code=$?
+          if [ "$code" != 0 ]; then
+            for log in patch mixins wire; do
+              [ -f "$RUNNER_TEMP/work/$log.log" ] && { echo "--- $log"; tail -n 30 "$RUNNER_TEMP/work/$log.log"; }
+            done
+            echo "::error::the older mods could not be applied (step $code)"
+            exit 1
+          fi
+          # What changed, alone: the Mac lays these over the game it compiled or took, so only
+          # what they touch is compiled again.
+          python3 - "$RUNNER_TEMP/before" "$RUNNER_TEMP/base" "$RUNNER_TEMP/out/changes.txt" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          before, after, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+          def files(root):
+              return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).digest()
+                      for p in root.rglob('*') if p.is_file() and 'target' not in p.relative_to(root).parts}
+          old, new = files(before), files(after)
+          gone = sorted(set(old) - set(new))
+          if gone:
+              sys.exit(f'the older mods took files away: {gone[:5]}')
+          changed = sorted(n for n in new if old.get(n) != new[n])
+          out.write_text(''.join(f'{n}\n' for n in changed), encoding='utf-8')
+          print(f'{len(changed)} files changed or added')
+          PY
+          tar -C "$RUNNER_TEMP/base" -czf "$RUNNER_TEMP/out/older-changes.tar.gz" -T "$RUNNER_TEMP/out/changes.txt"
+          # What the app says it was built with: the older mods beside the edition's own.
+          python3 - "$OLDER" > "$RUNNER_TEMP/out/older-built.json" <<'PY'
+          import json, sys
+          print(json.dumps({'mods': [{'id': m.split('@')[0], 'version': m.split('@')[1]} for m in sys.argv[1].split(',') if m]}))
+          PY
+          cp "$RUNNER_TEMP/work/patch/plan.json" "$RUNNER_TEMP/out/plan.json"
+          ls -l "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: older-source
+          path: ${{ runner.temp }}/out/
+          retention-days: 1
+          if-no-files-found: error
+
   ipa:
     name: Build the app
-    needs: [check, stage]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.done != 'true' && (needs.stage.result == 'success' || needs.stage.result == 'skipped') }}
+    needs: [check, stage, older]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.done != 'true' && (needs.stage.result == 'success' || needs.stage.result == 'skipped') && (needs.older.result == 'success' || needs.older.result == 'skipped') }}
     runs-on: macos-26
     timeout-minutes: 240
     permissions:
@@ -276,7 +541,8 @@ jobs:
       # The Microsoft sign-in app (shared/account.rs): a repository variable, else the built-in one.
       HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
       HORIZON_IOS_BUILD_COMMIT: ${{ needs.check.outputs.sha }}
-      BASE: ${{ needs.check.outputs.base }}
+      # A build with older mods takes the game prepared for them, kept apart from the plain one.
+      BASE: ${{ needs.check.outputs.older != '' && needs.older.outputs.base || needs.check.outputs.base }}
     defaults:
       run:
         shell: bash
@@ -307,12 +573,12 @@ jobs:
           rustc --version
       # The source with the older-format native mods applied, as the `stage` job left it.
       - uses: actions/download-artifact@v4
-        if: ${{ needs.check.outputs.built_in != '' }}
+        if: ${{ needs.check.outputs.built_in != '' && needs.check.outputs.older == '' }}
         with:
           name: staged-source
           path: ${{ runner.temp }}/staged
       - name: Take the source with the native mods applied
-        if: ${{ needs.check.outputs.built_in != '' }}
+        if: ${{ needs.check.outputs.built_in != '' && needs.check.outputs.older == '' }}
         run: |
           set -euo pipefail
           # Every file of the checkout goes first: the stage moves and drops some.
@@ -320,6 +586,25 @@ jobs:
           tar -xzf "$RUNNER_TEMP/staged/staged-source.tar.gz"
           cp "$RUNNER_TEMP/staged/native-mods.json" "$RUNNER_TEMP/native-mods.json"
           echo "::notice::built with $(cat "$RUNNER_TEMP/staged/names.txt")"
+      # A build with older mods: the game prepared for them (the `older` job's; for the Mods
+      # edition, with its built-in mods in it already) is the source.
+      - uses: actions/download-artifact@v4
+        if: ${{ needs.check.outputs.older != '' }}
+        with:
+          name: older-source
+          path: ${{ runner.temp }}/older
+      - name: Take the game prepared for older mods
+        if: ${{ needs.check.outputs.older != '' }}
+        run: |
+          set -euo pipefail
+          git ls-files -z | xargs -0 rm -f
+          tar -xzf "$RUNNER_TEMP/older/older-base.tar.gz"
+          echo "::notice::the game prepared for older mods: $BASE"
+          # The Mods edition's built-in mods, in its game already: the app lists them.
+          if [ -f "$RUNNER_TEMP/older/native-mods.json" ]; then
+            cp "$RUNNER_TEMP/older/native-mods.json" "$RUNNER_TEMP/native-mods.json"
+            echo "::notice::built with $(cat "$RUNNER_TEMP/older/names.txt")"
+          fi
       # The release's compiled game, if one is kept that this machine can take: made by this
       # workflow in this repository, started by hand or by the service, with this compiler, Xcode
       # and these settings. Anything that goes wrong here means only: compile it.
@@ -467,7 +752,16 @@ jobs:
           retention-days: 90
           compression-level: 0
           if-no-files-found: error
+      # The older mods' changes over the compiled game: their patched functions' crates, the
+      # program that installs them, the files they embed.
+      - name: Add the older mods to the program
+        if: ${{ needs.check.outputs.older != '' }}
+        run: |
+          set -euo pipefail
+          tar -xzf "$RUNNER_TEMP/older/older-changes.tar.gz"
+          echo "::notice::$(wc -l < "$RUNNER_TEMP/older/changes.txt") files of the older mods"
       - name: Add the catalog mods to the program
+        if: ${{ needs.check.outputs.mods != '' }}
         env:
           CATALOG_MODS: ${{ needs.check.outputs.mods }}
         run: |
@@ -490,7 +784,7 @@ jobs:
           python3 "$BUILDER" lock "$RUNNER_TEMP/game-Cargo.lock" Cargo.lock
           cargo build -v --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game 2>&1 \
             | python3 "$BUILDER" log "$RUNNER_TEMP/mods.log"
-          python3 "$BUILDER" summary "$RUNNER_TEMP/mods.log" "The game with the mods" --allow 'hmod-.*|horizon-ios-game'
+          python3 "$BUILDER" summary "$RUNNER_TEMP/mods.log" "The game with the mods" --allow 'hmod-.*|horizon_patch.*|horizon-ios-game'
       - name: Bundle it
         run: |
           set -euo pipefail
@@ -516,16 +810,25 @@ jobs:
             || { echo '::error::the app does not contain the Rust game'; exit 1; }
           # What the game says it was built with (game/mods.rs BUILD_INFO, beside its program):
           # the Mods page and crash reports name these mods.
+          # The player's older-format mods, in a list of their own: the Mods page shows them as
+          # built in, and the next build asks for them again (the edition's own are not asked for).
+          if [ -f "$RUNNER_TEMP/older/older-built.json" ]; then
+            cp "$RUNNER_TEMP/older/older-built.json" "$app/built-older-mods.json"
+          fi
           if [ -f "$RUNNER_TEMP/native-mods.json" ]; then
             cp "$RUNNER_TEMP/native-mods.json" "$app/native-mods.json"
           fi
-          # The catalog mods' packages, beside the program: the engine reads a built mod's manifest
-          # and content there (horizon-native-mods/<id>/), and refuses the mod without it.
-          test -d "$RUNNER_TEMP/catalog/horizon-native-mods" || { echo '::error::no catalog mod was added'; exit 1; }
-          cp -R "$RUNNER_TEMP/catalog/horizon-native-mods" "$app/horizon-native-mods"
-          # And their list, for the Mods page and for the next build's request.
-          cp "$RUNNER_TEMP/catalog-mods.json" "$app/catalog-mods.json"
-          echo "::notice::catalog mods: $(cat "$RUNNER_TEMP/catalog-mods.json")"
+          if [ -n "${{ needs.check.outputs.mods }}" ]; then
+            # The catalog mods' packages, beside the program: the engine reads a built mod's
+            # manifest and content there (horizon-native-mods/<id>/), and refuses the mod without it.
+            test -d "$RUNNER_TEMP/catalog/horizon-native-mods" || { echo '::error::no catalog mod was added'; exit 1; }
+            cp -R "$RUNNER_TEMP/catalog/horizon-native-mods" "$app/horizon-native-mods"
+            # And their list, for the Mods page and for the next build's request.
+            cp "$RUNNER_TEMP/catalog-mods.json" "$app/catalog-mods.json"
+            echo "::notice::catalog mods: $(cat "$RUNNER_TEMP/catalog-mods.json")"
+          else
+            echo '{"mods":[]}' > "$app/catalog-mods.json"
+          fi
           ( cd game && zip -qry ../HorizonPE-iOS-unsigned.ipa Payload )
           ls -l HorizonPE-iOS-unsigned.ipa
       - name: Preserve the Xcode log
@@ -587,8 +890,9 @@ jobs:
       # is thrown away, the source is laid out again with every file dated now (what a fresh
       # checkout is), and the build is made as the next machine would make it: from the kept
       # game. It must compile nothing of the game, and its app is compared with the first.
+      # (A build with older mods is proved by native-route-play and the trials' own checks.)
       - name: Build it again as a fresh machine would
-        if: ${{ inputs.prove && !inputs.serve }}
+        if: ${{ inputs.prove && !inputs.serve && needs.check.outputs.older == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           CATALOG_MODS: ${{ needs.check.outputs.mods }}

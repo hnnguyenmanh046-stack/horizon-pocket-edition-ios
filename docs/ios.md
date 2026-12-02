@@ -40,10 +40,12 @@ From 1.1.0 the game asks for that build itself. You need no GitHub account, no f
 2. Back on the Mods page, its top says which mods this app has, and that the ones turned on aren't
    all in it. Press **Build**.
 3. Keep playing. If someone already built the same mods for the same version of the game, the
-   build is ready at once. If not, GitHub builds it (about 30 to 60 minutes) and the game follows
-   it. When it is ready, or if it failed, a toast says so wherever you are, and the title screen
-   shows a line under the account button until you install or dismiss it; tapping it opens the
-   Mods page. If the app was closed when the build finished, it catches up the next time it starts.
+   build is ready at once. If not, GitHub builds it (about 5 minutes; when many players build at
+   once it waits its turn, and the Mods page says how many builds are ahead of it) and the game
+   follows it. When it is ready, or if it failed, a toast says so wherever you are, and the title
+   screen shows a line under the account button until you install or dismiss it; tapping it opens
+   the Mods page. If the app was closed when the build finished, it catches up the next time it
+   starts.
 4. Press **Install...**: the share sheet opens with the .ipa; pick **SideStore**, **AltStore**,
    **LiveContainer** or the app you sideload with (**Save to Files** keeps a copy instead). It
    installs over Horizon PE: the same app. Options > Mods lists the mods that are in it; each
@@ -71,7 +73,8 @@ the game and the mods picked, nothing else.
 **Which mods.** A build takes the catalog's native mods that use only the game's mod API. A mod
 that changes the game's own source (Horizon's older "mixin" format, and the newer mods with
 `[native.mixin]`, `[native.bridge]` or `[native.module]` in their manifest) is not built from the
-catalog, nor is one with a build script or a dependency that is not a public Rust crate. Of the
+catalog, nor is one with a build script or a dependency that is not a public Rust crate; the
+older-format mods a release lists in `packaging/ios/older-mods.json` are, the other way (below). Of the
 rest, the `catalog-mods-check` workflow compiles each against this version's mod API, and the
 catalog on the phone lists only the ones that compile, and the Mods page and the build service
 both refuse a mod that is not among them (`packaging/ios/catalog-buildable.json`). A content mod
@@ -104,6 +107,17 @@ release that is already out is built this way too.
 - *Which kept game is taken.* Only one this repository's own run of `mod-builder.yml` made,
   started by hand or by the service (never a pull request's), with the same compiler, Xcode and
   build settings. Without one, or with any doubt, the game is compiled from nothing and kept.
+- *Older-format mods* (`packaging/ios/older-mods.json`, the release's own list: each mod's version
+  and whether it is `fast` or needs the whole game, `full`). A build with fast ones starts from the
+  release's game prepared for all of them (`tools/older_mod_base.py`: a replaceable slot on each
+  function they patch; the Mods edition's from its source with its built-in mods applied). That is
+  prepared on Linux once and kept as `older-prep-<commit>-<built-in mods>-<recipe>`, then compiled
+  on a Mac once and kept as `older-base-...` like the plain game, both for 90 days, and taken by the
+  same rule. A build then makes only the chosen mods' patched functions (`tools/older_mod_apply.sh`)
+  and compiles those and the program. One `full` mod makes the whole build `mod-build`'s. Their
+  Catalog entries (`packaging/ios/registry/older-catalog.json`, made by `tools/older_catalog.py`)
+  each carry a page of their own, written from the mod author's README: what it does, how it is
+  used on a phone, what to know (`packaging/ios/registry/older-descriptions.json`).
 - *The one thing done differently.* `horizon-world`'s build script hashes `Cargo.lock` into the
   key of the snapshots the game keeps on the phone. Mods add their own packages to that file. When
   they change none of the game's own, the file is treated as the game's and that key stays the

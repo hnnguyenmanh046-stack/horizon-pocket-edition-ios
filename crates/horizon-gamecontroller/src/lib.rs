@@ -4,6 +4,8 @@
 //! loop, which is the one winit runs, so reading a pad is reading properties: no event queue to drain.
 //! Elsewhere the functions report no controllers.
 
+pub mod voice;
+
 /// One controller iOS has paired.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Controller {
@@ -327,6 +329,13 @@ mod uikit {
         static NSRunLoopCommonModes: *mut AnyObject;
     }
 
+    thread_local! {
+        /// The display link `request_high_frame_rate` made and the screen's highest rate:
+        /// `prefer_frame_rate` asks it for another, `display_frame_rate` reads its own.
+        static LINK: std::cell::RefCell<Option<(Retained<AnyObject>, f32)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     /// Asks Core Animation for the screen's highest frame rate, once, for the whole run: a
     /// display link whose preferred frame rate range is the screen's maximum. Without one in
     /// the app an iPhone with a 120 Hz screen shows it at 60 whatever the game draws
@@ -365,8 +374,54 @@ mod uikit {
             let run_loop: Option<Retained<AnyObject>> = msg_send![class!(NSRunLoop), mainRunLoop];
             let run_loop = run_loop?;
             let _: () = msg_send![&*link, addToRunLoop: &*run_loop, forMode: NSRunLoopCommonModes];
+            LINK.with(|slot| *slot.borrow_mut() = Some((link, rate)));
             Some(max.max(60) as i64)
         }
+    }
+
+    /// Asks the display link for `rate` frames a second instead, the screen's highest at
+    /// most: a ProMotion screen refreshes at it, or at the nearest rate above it that it has.
+    /// False before `request_high_frame_rate` made the link, or off the main thread.
+    pub fn prefer_frame_rate(rate: f32) -> bool {
+        if MainThreadMarker::new().is_none() || !rate.is_finite() {
+            return false;
+        }
+        LINK.with(|slot| {
+            let slot = slot.borrow();
+            let Some((link, max)) = slot.as_ref() else {
+                return false;
+            };
+            let rate = rate.clamp(1.0, *max);
+            // Never below the rate: the cap is a most, and a screen slower than it would be
+            // a lower cap.
+            let range = FrameRateRange {
+                minimum: rate,
+                maximum: *max,
+                preferred: rate,
+            };
+            // SAFETY: the live display link's documented setter with the struct it takes, on
+            // the main thread.
+            unsafe {
+                let _: () = msg_send![&**link, setPreferredFrameRateRange: range];
+            }
+            true
+        })
+    }
+
+    /// The display link's rate as it runs, frames a second: the time from its last refresh to
+    /// its next. `None` before it has run once, without one, or off the main thread.
+    pub fn display_frame_rate() -> Option<f64> {
+        MainThreadMarker::new()?;
+        LINK.with(|slot| {
+            let slot = slot.borrow();
+            let (link, _) = slot.as_ref()?;
+            // SAFETY: a `CFTimeInterval` property of the live display link, on the main thread.
+            let at: f64 = unsafe { msg_send![&**link, timestamp] };
+            // SAFETY: as above.
+            let next: f64 = unsafe { msg_send![&**link, targetTimestamp] };
+            let period = next - at;
+            (period > 0.001 && period < 1.0).then(|| 1.0 / period)
+        })
     }
 
     pub fn screen_scale() -> Option<f64> {
@@ -912,6 +967,28 @@ mod uikit {
 pub fn request_high_frame_rate() -> Option<i64> {
     #[cfg(target_os = "ios")]
     return uikit::request_high_frame_rate();
+    #[cfg(not(target_os = "ios"))]
+    None
+}
+
+/// Asks iOS to show the game at `rate` frames a second (the screen's highest at most), once
+/// `request_high_frame_rate` has asked for the highest: false before that, off the main thread
+/// or iOS.
+pub fn prefer_frame_rate(rate: f32) -> bool {
+    #[cfg(target_os = "ios")]
+    return uikit::prefer_frame_rate(rate);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = rate;
+        false
+    }
+}
+
+/// The rate iOS shows the game at now, frames a second: `None` before it is known, off the
+/// main thread or iOS.
+pub fn display_frame_rate() -> Option<f64> {
+    #[cfg(target_os = "ios")]
+    return uikit::display_frame_rate();
     #[cfg(not(target_os = "ios"))]
     None
 }

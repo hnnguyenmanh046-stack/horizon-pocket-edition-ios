@@ -52,9 +52,20 @@ pub enum Control {
     Perspective,
     Offhand,
     Shield,
+    /// Voice chat's microphone, on or muted (a shared world's; shown while voice chat is on).
+    Voice,
+    /// A zoom mod's key, held (shown while one is in the app and on: game/pocket/mod_keys.rs).
+    Zoom,
+    /// A waypoint mod's keys: the list of waypoints, and a new waypoint here (shown while one
+    /// is in the app and on).
+    Waypoints,
+    AddWaypoint,
+    /// Horizon PE: the Bridge button (`pocket::BridgeView`): a tap turns the view for bridging,
+    /// and back off (shown with "Bridge button" on the Touch page).
+    Bridge,
 }
 impl Control {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 19] = [
         Self::Move,
         Self::Sprint,
         Self::Jump,
@@ -69,6 +80,11 @@ impl Control {
         Self::Perspective,
         Self::Offhand,
         Self::Shield,
+        Self::Voice,
+        Self::Zoom,
+        Self::Waypoints,
+        Self::AddWaypoint,
+        Self::Bridge,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -86,6 +102,11 @@ impl Control {
             Self::Perspective => "Camera perspective (F5)",
             Self::Offhand => "Swap hands",
             Self::Shield => "Raise shield",
+            Self::Voice => "Voice chat microphone",
+            Self::Zoom => "Zoom (hold)",
+            Self::Waypoints => "Waypoints",
+            Self::AddWaypoint => "Add waypoint",
+            Self::Bridge => "Bridge",
         }
     }
 }
@@ -537,6 +558,10 @@ pub struct Settings {
     /// Horizon PE: the slot width the bigger hotbar is asked for, in millimetres
     /// (`pocket::SLOT_MM_RANGE`): "Hotbar size" on the Touch page and in the Control Hub.
     pub hotbar_mm: f32,
+    /// Horizon PE: while a finger slides along the hotbar, the slot under it is shown again above
+    /// it, bigger, with its item (`draw_hotbar_pick`): "Hotbar magnifier" on the Touch page and
+    /// "Hotbar Magnifier" in the Control Hub. Off: nothing is drawn above the hotbar for it.
+    pub hotbar_magnifier: bool,
     /// Horizon PE: a held Use button with a block in hand places only on the side its first
     /// block went on (`pocket::PlaceHold`). Off: on whatever side the crosshair is on.
     pub place_one_way: bool,
@@ -546,6 +571,13 @@ pub struct Settings {
     /// Horizon PE: and on servers that are not the player's own world too, where it can be
     /// taken for cheating. Off: only in their own worlds.
     pub hitbox_on_servers: bool,
+    /// Horizon PE: "Hold Attack speed" (`pocket::HOLD_RATE_RANGE`): on another's server a held
+    /// Attack hits this many times a second instead of waiting for the weapon to recharge (for
+    /// Hypixel, which keeps 1.8's fights). 0: it waits, "Cooldown".
+    pub hold_attack_rate: u32,
+    /// Horizon PE: "Bridge button" on the Touch page: the Bridge button is shown
+    /// (`Control::Bridge`). Off at first.
+    pub bridge_button: bool,
     pub gyroscope: bool,
     pub gyro_sensitivity: f32,
     pub attack_indicator_left: bool,
@@ -568,7 +600,7 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub avoid_cutout: bool,
     #[serde(deserialize_with = "deserialize_visibility")]
-    pub button_visibility: [u8; 14],
+    pub button_visibility: [u8; 19],
     pub horizontal_margin: f32,
     pub vertical_margin: f32,
     /// Which factory defaults this file has had (`DEFAULTS_REV`): older files get the newer
@@ -598,7 +630,7 @@ pub struct Settings {
     #[serde(default)]
     pub snap_to_grid: bool,
     #[serde(deserialize_with = "deserialize_layouts")]
-    pub layouts: [[Placement; 14]; 3],
+    pub layouts: [[Placement; 19]; 3],
 }
 /// The factory defaults' revision. 1: toggle sprint and inventory walk controls on.
 /// 3 (Horizon PE test builds only): Sneak's button was made a switch of its own, which fought
@@ -631,7 +663,7 @@ fn default_res_scale() -> u32 {
 // Append new buttons without resetting a player's existing ten-button layout.
 fn deserialize_layouts<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<[[Placement; 14]; 3], D::Error> {
+) -> Result<[[Placement; 19]; 3], D::Error> {
     let rows = Vec::<Vec<Placement>>::deserialize(deserializer)?;
     // A file with more controls than this app has (another edition's, whose own controls come
     // after these) reads too: the ones this app has are kept as they were placed.
@@ -642,19 +674,35 @@ fn deserialize_layouts<'de, D: serde::Deserializer<'de>>(
     }
     let mut layouts = Settings::default().layouts;
     for (output, input) in layouts.iter_mut().zip(rows) {
+        let bridge_factory = output[Control::Bridge as usize];
         let known = input.len().min(output.len());
         output[..known].copy_from_slice(&input[..known]);
+        // Horizon PE: the Bridge button's first place (1.1.3's first test apps), over the Attack
+        // button, was in the way of looking around: one still exactly there was never placed by
+        // the player, and takes today's, in the top row. The rest of it is kept.
+        let bridge = &mut output[Control::Bridge as usize];
+        if bridge.center == [0.80, 0.45] && bridge.size == 0.105 {
+            bridge.center = bridge_factory.center;
+            bridge.size = bridge_factory.size;
+        }
+        // The Mods edition's first builds of 1.0.0 had the zoom button a little lower under the
+        // hub, on the Coordinates HUD, and then in the top row: one still exactly at either
+        // place was never placed by the player, and takes today's.
+        let zoom = &mut output[Control::Zoom as usize];
+        if (zoom.center == [0.035, 0.17] || zoom.center == [0.34, 0.055]) && zoom.size == 0.075 {
+            zoom.center = [0.0225, 0.135];
+        }
     }
     Ok(layouts)
 }
-fn deserialize_visibility<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 14], D::Error> {
+fn deserialize_visibility<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 19], D::Error> {
     let old = Vec::<u8>::deserialize(d)?;
     if old.len() < 12 {
         return Err(serde::de::Error::custom(
             "expected 12 or more visibility values",
         ));
     }
-    let mut values = [0; 14];
+    let mut values = [0; 19];
     let known = old.len().min(values.len());
     values[..known].copy_from_slice(&old[..known]);
     Ok(values)
@@ -676,6 +724,17 @@ impl Default for Settings {
             Placement::new(0.58, 0.055, 0.075),
             Placement::new(0.80, 0.96, 0.075),
             Placement::new(0.92, 0.36, 0.12),
+            // The microphone: the leftmost of the top row, a place left of the debug button.
+            Placement::new(0.38, 0.055, 0.075),
+            // Zoom: at the left edge, its left side in line with the hub button's, close
+            // under it and above the Coordinates HUD (58 GUI pixels down).
+            Placement::new(0.0225, 0.135, 0.075),
+            // The two waypoint buttons: the top row goes on to the right with them.
+            Placement::new(0.62, 0.055, 0.075),
+            Placement::new(0.66, 0.055, 0.075),
+            // The Bridge button: the top row's last, clear of where a thumb looks around
+            // (`TouchControls::placement` stands it next after the row's last button shown).
+            Placement::new(0.70, 0.055, 0.075),
         ];
         let mut layouts = [base; 3];
         layouts[2][Control::Sneak as usize] = Placement::new(0.13, 0.76, 0.10);
@@ -716,16 +775,19 @@ impl Default for Settings {
             mouse_buttons_pos: None,
             disable_game_animations: false,
             resolution_scale_percent: default_res_scale(),
-            virtual_mouse_sensitivity: 1.0,
+            virtual_mouse_sensitivity: 1.4,
             virtual_mouse_pointer_scale: default_pointer_scale(),
             crosshair_gestures: false,
             attack_button_look: true,
             hold_attack: true,
             big_hotbar: true,
             hotbar_mm: super::pocket::SLOT_MM,
+            hotbar_magnifier: true,
             place_one_way: true,
             hitbox_scale: 1.0,
             hitbox_on_servers: false,
+            hold_attack_rate: 0,
+            bridge_button: false,
             gyroscope: false,
             gyro_sensitivity: 1.0,
             attack_indicator_left: true,
@@ -737,7 +799,7 @@ impl Default for Settings {
             ui_vibrate: false,
             show_control_hub: true,
             avoid_cutout: true,
-            button_visibility: [0; 14],
+            button_visibility: [0; 19],
             horizontal_margin: 0.0,
             vertical_margin: 0.0,
             defaults_rev: DEFAULTS_REV,
@@ -974,6 +1036,7 @@ impl Settings {
             super::pocket::SLOT_MM
         };
         self.hitbox_scale = super::wide_hits::clean(self.hitbox_scale);
+        self.hold_attack_rate = super::pocket::hold_rate(self.hold_attack_rate);
         self.dynamic_area_x = if self.dynamic_area_x.is_finite() {
             self.dynamic_area_x.clamp(0.0, 1.0)
         } else {
@@ -1945,7 +2008,7 @@ impl Settings {
         self.control_style = style;
         match style {
             ControlStyle::Mcpe => {
-                self.button_visibility = [0; 14];
+                self.button_visibility = [0; 19];
                 self.custom_buttons.retain(|b| !b.layouts[0].use_goy_style);
             }
             ControlStyle::GoyControl => {
@@ -2089,12 +2152,23 @@ impl Settings {
         }
         match c {
             Control::Offhand => self.offhand_button,
+            Control::Bridge => self.bridge_button,
             Control::Shield => self.shield_button && !self.visible(Control::Use),
             Control::Attack | Control::Use => self.crosshair(),
             Control::Sprint => {
                 self.sprint_button && self.mode != Mode::Dpad && !self.sprint_with_joystick
             }
             _ => true,
+        }
+    }
+    /// Horizon PE: the Bridge button is wanted, by "Bridge button" on the Touch page or the
+    /// layout editor's list (which [`visible`](Self::visible) also hides under a style that
+    /// draws none of the built-in buttons).
+    pub fn bridge_wanted(&self) -> bool {
+        match self.button_visibility[Control::Bridge as usize] {
+            1 => true,
+            2 => false,
+            _ => self.bridge_button,
         }
     }
     pub fn slot(&self, c: Control) -> usize {

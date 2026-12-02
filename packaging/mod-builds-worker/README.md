@@ -42,8 +42,15 @@ itself starts. An app built before it shows no Build button and says it has no b
 
 ## Good to know
 
-- A build takes about half an hour and is kept 90 days. Asking for the same mods again within
-  that time gives the same build at once, to anyone.
+- A build takes about 5 minutes with the mod builder (below) and about half an hour without it.
+  One that waits for a machine is told how many builds are ahead of it, and the app says so.
+- A build is kept 90 days. Asking for the same mods again within that time gives the same build
+  at once, to anyone.
+- The player who started a build can stop it while nobody else waits for the same build
+  (`POST /v1/build/<key>/cancel`). The app asks until the answer is final: a build GitHub does
+  not list yet answers `again`, asking twice is safe, one GitHub has not stopped half a minute
+  after is stopped by force, one stopped is never started again, and the same mods asked for
+  again at once are a new build.
 - The service builds at a release's tag, so it works for apps of a published release (1.1.0 or
   newer), not for test builds made from a branch.
 - Limits: 6 new builds a day for one device, 300 a day for everyone, 24 mods in a build. They are
@@ -92,10 +99,22 @@ Which one builds a release is the repository's own word: the file
 ```
 
 - `ref`: the branch `mod-builder.yml` is run on. `tags`: the releases it builds.
+- `from_tag` (if there is one): those of `tags` whose builds run `mod-builder.yml` from the
+  release's own tag instead of `ref`, for a release newer than the branch's builder (the next
+  version, tried before it is on main). Each must be in `tags`, or the file does not read.
 - No file, a file that does not read, or a release it does not name: `mod-build.yml`, as before.
 - The service reads the file at most every two minutes. Take a tag out (or delete the file) and
   the builder is off for it within minutes; builds already under way finish.
 - If GitHub will not start the builder, the service starts `mod-build.yml` for that build.
+
+### Older-format mods
+
+A release's own `packaging/ios/older-mods.json` (read at its tag, at most every ten minutes) lists the
+older-format mods it builds, each in one version, and how: `fast` (the builder, about 5 minutes)
+or `full` (the whole game compiled). The service takes those mods beside the catalog's
+(`packaging/ios/catalog-buildable.json`), refuses one asked for in another version, and sends a
+build with any `full` mod to `mod-build.yml` at the release's tag, whatever `mod-builder.json`
+says: one such mod makes the whole build the long one.
 - A build has the same key and the same file name whichever workflow made it, so a build one of
   them finished is the other's too.
 

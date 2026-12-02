@@ -51,6 +51,44 @@ pub fn local() -> bool {
 
 static LOADED: Mutex<Option<(Instant, Arc<Index>)>> = Mutex::new(None);
 
+/// Horizon PE: projects the index is read with besides the registry's (an index's own format):
+/// the phone's older-format mods, which the registry lists no more (mod_builds::older_catalog).
+static EXTRA: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+
+/// Adds the projects of the index `text` to every index read from now on. Only the first call
+/// counts; an index read before it is read again.
+pub fn add_projects(text: &str) {
+    let Ok(extra) = serde_json::from_str::<serde_json::Value>(text) else {
+        return;
+    };
+    if EXTRA.set(extra).is_ok() {
+        *LOADED.lock().unwrap() = None;
+    }
+}
+
+/// `text`, an index, with [`EXTRA`]'s projects it does not list already.
+fn with_extra(text: String) -> String {
+    let Some(add) = EXTRA.get().and_then(|extra| extra["projects"].as_array()) else {
+        return text;
+    };
+    let Ok(mut index) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return text;
+    };
+    let Some(projects) = index["projects"].as_array_mut() else {
+        return text;
+    };
+    let have: std::collections::HashSet<String> = projects
+        .iter()
+        .filter_map(|p| p["id"].as_str().map(str::to_owned))
+        .collect();
+    projects.extend(
+        add.iter()
+            .filter(|p| p["id"].as_str().is_some_and(|id| !have.contains(id)))
+            .cloned(),
+    );
+    index.to_string()
+}
+
 /// The index read last in this run, without asking the network: for what must not wait.
 pub fn known_index() -> Option<Arc<Index>> {
     LOADED
@@ -95,7 +133,7 @@ pub fn index() -> Result<Arc<Index>, String> {
             index
         }
         Err(e) => {
-            let kept = fs::read_to_string(&cache).map_err(|_| e.clone())?;
+            let kept = with_extra(fs::read_to_string(&cache).map_err(|_| e.clone())?);
             match local() {
                 true => Index::parse_local(&kept),
                 false => Index::parse(&kept),
@@ -148,9 +186,11 @@ fn fetch_index_at(at: &str) -> Result<(Index, String), String> {
     } else {
         fs::read_to_string(at).map_err(|e| format!("{at}: {e}"))?
     };
+    // The registry's own text is what is kept; the index read is it with the extra projects.
+    let read = with_extra(text.clone());
     let index = match local() {
-        true => Index::parse_local(&text)?,
-        false => Index::parse(&text)?,
+        true => Index::parse_local(&read)?,
+        false => Index::parse(&read)?,
     };
     Ok((index, text))
 }

@@ -122,8 +122,12 @@ impl Game<'_> {
             let pauses = self.settings.file.bool("pauseOnLostFocus");
             if *focused {
                 self.saved_for_background = false;
+                self.shared_back_in_front();
                 self.audio.resume_output();
             } else {
+                // Whether or not a save can start now: a host's lease says it is away at once
+                // (its frames may stop from here on).
+                self.shared_away();
                 self.save_for_background();
                 if pauses {
                     self.audio.suspend_output();
@@ -145,7 +149,9 @@ impl Game<'_> {
             && self.integrated_starting.is_none()
             && self.pending_entry.is_none()
         {
-            if let Some(server) = &self.integrated {
+            if self.shared_checkpoint_for_background() {
+                log::info!("Horizon: a shared world's checkpoint, the game left the screen");
+            } else if let Some(server) = &self.integrated {
                 log::info!("Horizon: saving the world, the game left the screen");
                 // Out of sight the world waits as saved; the next frame pauses it or not again.
                 if !self.is_published() {

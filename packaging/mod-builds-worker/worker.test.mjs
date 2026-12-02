@@ -7,6 +7,7 @@ import {
   builderPlans,
   buildKey,
   handle,
+  olderLists,
   readMods,
   WORKFLOW,
 } from "./worker.js";
@@ -47,6 +48,8 @@ function github({
   builder = null,
   builderRuns = null,
   builderDispatch = 204,
+  stop = 202,
+  olderMods = null,
 } = {}) {
   const asked = [];
   const lists = [];
@@ -60,6 +63,16 @@ function github({
         if (builder === null) return new Response("not found", { status: 404 });
         if (builder === "down") return new Response("try later", { status: 503 });
         return typeof builder === "string" ? new Response(builder) : Response.json(builder);
+      }
+      // The release's own list of the older-format mods it builds (none: no such file).
+      if (pathname.endsWith("/packaging/ios/older-mods.json")) {
+        // Only this test's release has one; another release's is not there, as before 1.1.2.
+        if (pathname !== `/${REPO}/${TAG}/packaging/ios/older-mods.json`) {
+          return new Response("not found", { status: 404 });
+        }
+        if (olderMods === null) return new Response("not found", { status: 404 });
+        if (olderMods === "down") return new Response("unavailable", { status: 503 });
+        return Response.json({ engine: "starling-0.9.0", mods: olderMods });
       }
       assert.equal(pathname, `/${REPO}/main/packaging/ios/catalog-buildable.json`);
       if (buildable === null) return new Response("not found", { status: 404 });
@@ -91,6 +104,14 @@ function github({
       assert.equal(init.method, "POST");
       return new Response(null, { status: rerun });
     }
+    if (/\/runs\/\d+\/force-cancel$/.test(pathname)) {
+      assert.equal(init.method, "POST");
+      return new Response(null, { status: stop });
+    }
+    if (/\/runs\/\d+\/cancel$/.test(pathname)) {
+      assert.equal(init.method, "POST");
+      return new Response(null, { status: stop });
+    }
     const job = /\/runs\/(\d+)\/jobs$/.exec(pathname);
     if (job) return Response.json({ jobs: jobs[job[1]] ?? [] });
     const zip = /\/artifacts\/(\d+)\/zip$/.exec(pathname);
@@ -109,6 +130,7 @@ function github({
 /// A fresh service each time: what it read of the repository's files is forgotten.
 const env = (more = {}) => {
   builderPlans.clear();
+  olderLists.clear();
   return { REPO, GITHUB_TOKEN: "token", LIMITS: store(), ...more };
 };
 
@@ -178,7 +200,7 @@ test("a new build is started once, at the release's own tag", async () => {
   // Counted for the device and for the day, and remembered for the moment GitHub takes to list it.
   assert.equal(e.LIMITS.map.get(`d:2026-11-24:${DEVICE}`), "1");
   assert.equal(e.LIMITS.map.get("g:2026-11-24"), "1");
-  assert.equal(e.LIMITS.map.get(`k:${key}`), "1");
+  assert.equal(e.LIMITS.map.get(`k:${key}`), String(NOW));
   // Asked again a moment later (GitHub lists no run yet): the same build, not a second one.
   const again = await handle(asking(["waymap@1.2.0", "appleskin@3.0.1"]), e, fetcher, NOW + 5000);
   assert.deepEqual(await again.json(), { key, state: "queued" });
@@ -381,7 +403,7 @@ test("a mod no build takes is refused before a build is started or counted", asy
   const gone = github();
   const still = await handle(asking(["voice_chat@1.0.3"]), env(), gone.fetcher, later);
   assert.equal(still.status, 400);
-  assert.equal(gone.lists.length, 1);
+  assert.equal(gone.lists.filter((path) => path.endsWith("/catalog-buildable.json")).length, 1);
   // No list at all (a fork without the file, GitHub's files down, not a list): nothing is refused.
   for (const buildable of [null, "<html>", "{}", '{"mods":{}}', '{"mods":[]}']) {
     buildableLists.clear();
@@ -425,6 +447,90 @@ test("without the builder's word every build is the release's own, as before", a
   }
 });
 
+test("an older-format mod the release builds is taken, in its version, and goes the builder's way", async () => {
+  buildableLists.clear();
+  const olderMods = {
+    zoom: { version: "2.0.0", sha256: "native-mods", route: "fast" },
+    viahorizon: { version: "0.8.8-dev", sha256: "x", route: "full" },
+  };
+  // Fast: the builder, like any build of a release it builds; the catalog's list names only
+  // the catalog mod.
+  {
+    const { fetcher, asked } = github({
+      builder: { ref: "main", tags: [TAG] },
+      builderRuns: [],
+      buildable: { appleskin: "3.0.1" },
+      olderMods,
+    });
+    const e = env();
+    const response = await handle(asking(["appleskin@3.0.1", "zoom@2.0.0"]), e, fetcher, NOW);
+    assert.equal(response.status, 202);
+    const { key } = await response.json();
+    const started = posts(asked);
+    assert.equal(started.length, 1);
+    assert.ok(started[0].pathname.endsWith(`/workflows/${BUILDER}/dispatches`));
+    assert.equal(JSON.parse(started[0].body).inputs.mods, "appleskin@3.0.1,zoom@2.0.0");
+    assert.equal(e.LIMITS.map.get(`w:${key}`), "b");
+    // The key is the build's as ever: the same mods are the same build.
+    assert.equal(key, await buildKey(TAG, ["appleskin@3.0.1", "zoom@2.0.0"]));
+  }
+  // One that needs the whole game: the release's own workflow, though the builder builds it.
+  {
+    const { fetcher, asked } = github({
+      builder: { ref: "main", tags: [TAG] },
+      builderRuns: [],
+      buildable: { appleskin: "3.0.1" },
+      olderMods,
+    });
+    buildableLists.clear();
+    const e = env();
+    const response = await handle(asking(["viahorizon@0.8.8-dev", "zoom@2.0.0"]), e, fetcher, NOW);
+    assert.equal(response.status, 202);
+    const { key } = await response.json();
+    const started = posts(asked);
+    assert.equal(started.length, 1);
+    assert.ok(started[0].pathname.endsWith(`/workflows/${WORKFLOW}/dispatches`));
+    assert.deepEqual(JSON.parse(started[0].body), {
+      ref: TAG,
+      inputs: { mods: "viahorizon@0.8.8-dev,zoom@2.0.0", key },
+    });
+    assert.equal(e.LIMITS.map.get(`w:${key}`), "o");
+  }
+  // Another version than the release builds, and a mod neither list has: refused, nothing started.
+  for (const [mods, says] of [
+    [["zoom@1.0.0"], /zoom 1\.0\.0 is not the version this app's release builds \(2\.0\.0\)/],
+    [["nothere@1.0.0"], /nothere can't be built/],
+  ]) {
+    const { fetcher, asked } = github({ buildable: { appleskin: "3.0.1" }, olderMods });
+    const response = await handle(asking(mods), env(), fetcher, NOW);
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, says);
+    assert.equal(posts(asked).length, 0);
+    buildableLists.clear();
+  }
+  buildableLists.clear();
+});
+
+test("a release's older-mods list that can't be read now asks again for a mod that may be on it", async () => {
+  // A mod the catalog's list doesn't have: older or not, and how built, isn't known now.
+  buildableLists.clear();
+  {
+    const { fetcher, asked } = github({ buildable: { appleskin: "3.0.1" }, olderMods: "down" });
+    const response = await handle(asking(["zoom@2.0.0"]), env(), fetcher, NOW);
+    assert.equal(response.status, 503);
+    assert.match((await response.json()).error, /^GitHub did not give this release's list/);
+    assert.equal(posts(asked).length, 0);
+  }
+  // Only catalog mods: nothing waits on that list.
+  {
+    const { fetcher, asked } = github({ buildable: { appleskin: "3.0.1" }, olderMods: "down" });
+    const response = await handle(asking(["appleskin@3.0.1"]), env(), fetcher, NOW);
+    assert.equal(response.status, 202);
+    assert.equal(posts(asked).length, 1);
+  }
+  buildableLists.clear();
+});
+
 test("a release the builder builds is started with it, on its branch, as a player's build", async () => {
   const { fetcher, asked, lists } = github({
     builder: { ref: "main", tags: ["v1.1.1", TAG] },
@@ -463,6 +569,52 @@ test("a release the builder builds is started with it, on its branch, as a playe
   const last = posts(asked).at(-1);
   assert.ok(last.pathname.endsWith(`/workflows/${WORKFLOW}/dispatches`));
   assert.equal(JSON.parse(last.body).ref, "v1.0.0");
+});
+
+test("a release newer than the branch's builder is built by the builder at its own tag", async () => {
+  const { fetcher, asked } = github({
+    builder: { ref: "main", tags: ["v1.1.1", TAG], from_tag: [TAG] },
+    builderRuns: [],
+  });
+  const e = env();
+  const response = await handle(asking(), e, fetcher, NOW);
+  assert.equal(response.status, 202);
+  const { key } = await response.json();
+  const started = posts(asked);
+  assert.equal(started.length, 1);
+  assert.ok(started[0].pathname.endsWith(`/workflows/${BUILDER}/dispatches`));
+  assert.deepEqual(JSON.parse(started[0].body), {
+    ref: TAG,
+    inputs: { tag: TAG, mods: MODS.join(","), key, serve: "true" },
+  });
+  assert.equal(e.LIMITS.map.get(`w:${key}`), "b");
+  // A release the builder builds on its branch: there, as before.
+  const other = await handle(
+    post({ tag: "v1.1.1", mods: MODS, device: DEVICE }),
+    e,
+    fetcher,
+    NOW + 6000,
+  );
+  assert.equal(other.status, 202);
+  const last = posts(asked).at(-1);
+  assert.ok(last.pathname.endsWith(`/workflows/${BUILDER}/dispatches`));
+  assert.equal(JSON.parse(last.body).ref, "main");
+});
+
+test("a builder's word naming a release it does not build, or no list, is not taken", async () => {
+  for (const builder of [
+    { ref: "main", tags: ["v1.1.1"], from_tag: [TAG] },
+    { ref: "main", tags: [TAG], from_tag: TAG },
+  ]) {
+    const { fetcher, asked } = github({ builder, builderRuns: [] });
+    const response = await handle(asking(), env(), fetcher, NOW);
+    assert.equal(response.status, 202);
+    // As without the builder's word: the release's own workflow, at its tag.
+    const started = posts(asked);
+    assert.equal(started.length, 1);
+    assert.ok(started[0].pathname.endsWith(`/workflows/${WORKFLOW}/dispatches`));
+    assert.equal(JSON.parse(started[0].body).ref, TAG);
+  }
 });
 
 test("the builder's word is read again after a while, and kept when it can't be read", async () => {
@@ -560,6 +712,270 @@ test("a build the builder is making is found by its key, and only where it was s
   assert.equal((await still.json()).state, "failed");
 });
 
+test("a waiting build says how many builds are ahead of it", async () => {
+  const key = await buildKey(TAG, MODS);
+  const other = (id, status, created_at, more = {}) => ({
+    id,
+    display_title: `mod-build ${String(id).padStart(24, "0")}`,
+    status,
+    created_at,
+    ...more,
+  });
+  const mine = {
+    id: 20,
+    display_title: `mod-build ${key}`,
+    status: "queued",
+    created_at: "2026-11-24T11:50:00Z",
+  };
+  // GitHub lists the newest first.
+  const builderRuns = [
+    // Asked for after it: behind it.
+    other(22, "queued", "2026-11-24T11:55:00Z"),
+    other(21, "in_progress", "2026-11-24T11:52:00Z"),
+    mine,
+    // Asked for before it and not finished: waiting, or being made.
+    other(19, "queued", "2026-11-24T11:49:00Z"),
+    other(18, "in_progress", "2026-11-24T11:40:00Z"),
+    other(17, "queued", "2026-11-24T11:30:00Z"),
+    // Finished: no longer in the way.
+    other(16, "completed", "2026-11-24T11:00:00Z", { conclusion: "success" }),
+    // Not a player's build (a trial of the builder): not counted.
+    {
+      id: 15,
+      display_title: "mod-builder trial · v1.1.1 · zoom@1.0.0",
+      status: "queued",
+      created_at: "2026-11-24T10:00:00Z",
+    },
+  ];
+  const line = github({ builder: { ref: "main", tags: [TAG] }, builderRuns });
+  const e = env();
+  e.LIMITS.map.set(`w:${key}`, "b");
+  const waiting = await handle(get(`/v1/build/${key}`), e, line.fetcher, NOW);
+  assert.deepEqual(await waiting.json(), {
+    key,
+    state: "queued",
+    since: "2026-11-24T11:50:00Z",
+    ahead: 3,
+  });
+  // The same build asked for again is found waiting, with the same word.
+  const again = await handle(asking(MODS), e, line.fetcher, NOW);
+  assert.equal((await again.json()).ahead, 3);
+  assert.equal(posts(line.asked).length, 0);
+  // The first in line has none ahead; one being made says nothing of a line.
+  const first = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [mine] });
+  const next = await handle(get(`/v1/build/${key}`), e, first.fetcher, NOW);
+  assert.equal((await next.json()).ahead, 0);
+  const made = github({
+    builder: { ref: "main", tags: [TAG] },
+    builderRuns: [{ ...mine, status: "in_progress" }, other(19, "queued", "2026-11-24T11:49:00Z")],
+  });
+  const during = await handle(get(`/v1/build/${key}`), e, made.fetcher, NOW);
+  assert.deepEqual(await during.json(), {
+    key,
+    state: "building",
+    since: "2026-11-24T11:50:00Z",
+  });
+  // The release's own workflow counts its own line the same way.
+  const own = github({ runs: [mine, other(19, "queued", "2026-11-24T11:49:00Z")] });
+  const old = await handle(get(`/v1/build/${key}`), env(), own.fetcher, NOW);
+  assert.equal((await old.json()).ahead, 1);
+});
+
+test("the player who started a build can stop it, while nobody else waits for it", async () => {
+  const key = await buildKey(TAG, MODS);
+  const OTHER = "fedcba9876543210fedcba9876543210";
+  const stopping = (device = DEVICE) =>
+    new Request(`https://builds.example/v1/build/${key}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ device }),
+    });
+  const waiting = {
+    id: 30,
+    display_title: `mod-build ${key}`,
+    status: "queued",
+    // Made as it was asked for (GitHub makes a run when it is asked to).
+    created_at: "2026-11-24T12:00:01Z",
+  };
+  const stops = (g) => g.asked.filter((a) => a.pathname.endsWith("/cancel"));
+  // Asked for by this device: the builder is started, and who started it is remembered.
+  const e = env();
+  const fresh = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [] });
+  assert.equal((await handle(asking(MODS), e, fresh.fetcher, NOW)).status, 202);
+  assert.equal(e.LIMITS.map.get(`o:${key}`), DEVICE);
+  // Another device may not stop it, nor one that names no device.
+  const line = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [waiting] });
+  const theirs = await handle(stopping(OTHER), e, line.fetcher, NOW);
+  assert.equal((await theirs.json()).stopped, false);
+  assert.equal((await handle(stopping("me"), e, line.fetcher, NOW)).status, 400);
+  assert.equal(stops(line).length, 0);
+  // The one who started it may: GitHub is asked to cancel that run, once.
+  const mine = await handle(stopping(), e, line.fetcher, NOW);
+  assert.deepEqual(await mine.json(), { key, stopped: true });
+  assert.equal(stops(line).length, 1);
+  assert.ok(stops(line)[0].pathname.endsWith("/runs/30/cancel"));
+  // Stopped, it is as if never asked for: the same mods can be built again at once.
+  const stopped = { ...waiting, status: "completed", conclusion: "cancelled" };
+  const after = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [stopped] });
+  const gone = await handle(get(`/v1/build/${key}`), e, after.fetcher, NOW);
+  assert.deepEqual(await gone.json(), { key, state: "none" });
+  const again = await handle(asking(MODS), e, after.fetcher, NOW);
+  assert.equal(again.status, 202);
+  assert.equal(posts(after.asked).filter((a) => a.pathname.endsWith("/dispatches")).length, 1);
+  // A run someone else cancelled (by hand, on GitHub) still says it failed.
+  const byHand = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [stopped] });
+  const failed = await handle(get(`/v1/build/${key}`), env(), byHand.fetcher, NOW);
+  assert.equal((await failed.json()).state, "failed");
+
+  // Once another player asks for the same build, it is theirs too: nobody stops it.
+  const two = env();
+  const begun = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [] });
+  await handle(asking(MODS), two, begun.fetcher, NOW);
+  const shared = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [waiting] });
+  const second = await handle(asking(MODS, { device: OTHER }), two, shared.fetcher, NOW);
+  assert.equal((await second.json()).state, "queued");
+  const kept = await handle(stopping(), two, shared.fetcher, NOW);
+  assert.equal((await kept.json()).stopped, false);
+  assert.equal(stops(shared).length, 0);
+  // The one who started it asking again does not make it shared.
+  const one = env();
+  await handle(asking(MODS), one, begun.fetcher, NOW);
+  await handle(asking(MODS), one, shared.fetcher, NOW);
+  assert.equal((await (await handle(stopping(), one, shared.fetcher, NOW)).json()).stopped, true);
+
+  // A build that has been made, or that nobody here started, is left alone; so is a wrong method.
+  const done = { ...waiting, status: "completed", conclusion: "success" };
+  const over = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [done] });
+  const late = env();
+  await handle(asking(MODS), late, begun.fetcher, NOW);
+  assert.equal((await (await handle(stopping(), late, over.fetcher, NOW)).json()).stopped, false);
+  assert.equal((await (await handle(stopping(), env(), line.fetcher, NOW)).json()).stopped, false);
+  assert.equal((await handle(get(`/v1/build/${key}/cancel`), e, line.fetcher, NOW)).status, 405);
+  assert.equal(stops(over).length, 0);
+});
+
+test("a stop is never lost: too early, asked twice, slow to take, or a build no machine took", async () => {
+  const key = await buildKey(TAG, MODS);
+  const stopping = () =>
+    new Request(`https://builds.example/v1/build/${key}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ device: DEVICE }),
+    });
+  const builder = { ref: "main", tags: [TAG] };
+  const waiting = {
+    id: 31,
+    display_title: `mod-build ${key}`,
+    status: "queued",
+    created_at: "2026-11-24T12:00:01Z",
+  };
+  const paths = (g) => posts(g.asked).map((a) => a.pathname.split("/").slice(-2).join("/"));
+  // Tapped as the build was asked for, before the request reached the service: asked again,
+  // and once a minute has gone with no request, nothing was started.
+  const unknown = env();
+  const none = github({ builder, builderRuns: [] });
+  for (const at of [NOW, NOW + 30_000]) {
+    const early = await (await handle(stopping(), unknown, none.fetcher, at)).json();
+    assert.deepEqual([early.stopped, early.again], [false, true]);
+  }
+  const nothing = await handle(stopping(), unknown, none.fetcher, NOW + 61_000);
+  assert.deepEqual(await nothing.json(), { key, stopped: true });
+  assert.equal(posts(none.asked).length, 0);
+  const e = env();
+  const begun = github({ builder, builderRuns: [] });
+  assert.equal((await handle(asking(MODS), e, begun.fetcher, NOW)).status, 202);
+  // Asked to stop before GitHub lists the run: nothing is stopped yet, and the app asks again.
+  const early = await handle(stopping(), e, begun.fetcher, NOW + 1000);
+  assert.deepEqual(await early.json(), {
+    key,
+    stopped: false,
+    again: true,
+    why: "The build is just starting.",
+  });
+  // Listed now: GitHub is asked to stop it.
+  const line = github({ builder, builderRuns: [waiting] });
+  const first = await handle(stopping(), e, line.fetcher, NOW + 3000);
+  assert.deepEqual(await first.json(), { key, stopped: true });
+  assert.deepEqual(paths(line).slice(-1), ["31/cancel"]);
+  // Asked again while GitHub is stopping it: stopped, and GitHub is not asked twice.
+  const twice = await handle(stopping(), e, line.fetcher, NOW + 10_000);
+  assert.deepEqual(await twice.json(), { key, stopped: true });
+  assert.equal(paths(line).filter((p) => p.endsWith("cancel")).length, 1);
+  // Still going half a minute on: stopped by force.
+  const slow = await handle(stopping(), e, line.fetcher, NOW + 40_000);
+  assert.deepEqual(await slow.json(), { key, stopped: true });
+  assert.deepEqual(paths(line).slice(-1), ["31/force-cancel"]);
+  // Over, stopped: said stopped however often it is asked, and the build is as never asked for.
+  const ended = { ...waiting, status: "completed", conclusion: "cancelled" };
+  const after = github({ builder, builderRuns: [ended] });
+  assert.deepEqual(await (await handle(stopping(), e, after.fetcher, NOW + 60_000)).json(), {
+    key,
+    stopped: true,
+  });
+  assert.equal(posts(after.asked).length, 0);
+  const gone = await handle(get(`/v1/build/${key}`), e, after.fetcher, NOW + 61_000);
+  assert.deepEqual(await gone.json(), { key, state: "none" });
+
+  // One no machine took (GitHub gave it up), stopped by its player: never started again.
+  const two = env();
+  await handle(asking(MODS), two, begun.fetcher, NOW);
+  const untaken = { ...waiting, id: 32, status: "completed", conclusion: "failure" };
+  const lost = github({
+    builder,
+    builderRuns: [untaken],
+    jobs: { 32: [{ conclusion: "cancelled", steps: [] }] },
+  });
+  assert.deepEqual(await (await handle(stopping(), two, lost.fetcher, NOW + 5000)).json(), {
+    key,
+    stopped: true,
+  });
+  const left = await handle(get(`/v1/build/${key}`), two, lost.fetcher, NOW + 6000);
+  assert.deepEqual(await left.json(), { key, state: "none" });
+  assert.equal(paths(lost).filter((p) => p.includes("rerun")).length, 0);
+});
+
+test("a build stopped and asked for again at once is a new build, not the one being stopped", async () => {
+  const key = await buildKey(TAG, MODS);
+  const stopping = () =>
+    new Request(`https://builds.example/v1/build/${key}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ device: DEVICE }),
+    });
+  const builder = { ref: "main", tags: [TAG] };
+  const old = {
+    id: 40,
+    display_title: `mod-build ${key}`,
+    status: "in_progress",
+    created_at: "2026-11-24T11:50:00Z",
+  };
+  const e = env();
+  await handle(asking(MODS), e, github({ builder, builderRuns: [] }).fetcher, NOW - 600_000);
+  const line = github({ builder, builderRuns: [old] });
+  assert.deepEqual(await (await handle(stopping(), e, line.fetcher, NOW)).json(), {
+    key,
+    stopped: true,
+  });
+  // Asked for again while GitHub is still stopping it: a new build is started, not joined.
+  const again = await handle(asking(MODS), e, line.fetcher, NOW + 2000);
+  assert.equal(again.status, 202);
+  assert.deepEqual(await again.json(), { key, state: "queued" });
+  assert.equal(posts(line.asked).filter((a) => a.pathname.endsWith("/dispatches")).length, 1);
+  // The stopped run ends before GitHub lists the new one: the build waits, it has not failed.
+  const ended = { ...old, status: "completed", conclusion: "cancelled" };
+  const between = github({ builder, builderRuns: [ended] });
+  const waiting = await handle(get(`/v1/build/${key}`), e, between.fetcher, NOW + 4000);
+  assert.deepEqual(await waiting.json(), { key, state: "queued" });
+  // Listed: the new one is the build.
+  const fresh = { ...old, id: 41, status: "queued", created_at: "2026-11-24T12:00:03Z" };
+  const listed = github({ builder, builderRuns: [fresh, ended] });
+  const now = await handle(get(`/v1/build/${key}`), e, listed.fetcher, NOW + 6000);
+  assert.equal((await now.json()).state, "queued");
+  // And it can be stopped in its turn.
+  assert.deepEqual(await (await handle(stopping(), e, listed.fetcher, NOW + 8000)).json(), {
+    key,
+    stopped: true,
+  });
+  assert.ok(posts(listed.asked).at(-1).pathname.endsWith("/runs/41/cancel"));
+});
+
 test("a build GitHub had no machine for is started again in the builder too", async () => {
   const key = await buildKey(TAG, MODS);
   const { fetcher, asked } = github({
@@ -633,7 +1049,10 @@ test("a build nobody made, a wrong address and a service not set up say so", asy
   const missing = github({ dispatch: 422 });
   const refused = await handle(asking(), env(), missing.fetcher, NOW);
   assert.equal(refused.status, 400);
-  // GitHub down: said, not hidden.
+  // GitHub down: said, not hidden, as an answer the app asks again after (the release's own
+  // list of older mods is the first thing read).
   const down = async () => new Response("no", { status: 500 });
-  assert.equal((await handle(asking(), env(), down, NOW)).status, 502);
+  const unread = await handle(asking(), env(), down, NOW);
+  assert.equal(unread.status, 503);
+  assert.match((await unread.json()).error, /^GitHub did not/);
 });

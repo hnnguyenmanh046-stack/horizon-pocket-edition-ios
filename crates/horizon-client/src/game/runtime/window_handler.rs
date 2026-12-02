@@ -278,6 +278,8 @@ impl Game<'_> {
         }
         horizon_client::spans::time("server_packs", || self.tick_server_packs());
         horizon_client::spans::time("control", || self.poll_control(event_loop));
+        self.tick_shared();
+        self.tick_voice();
         if self.pending_save.is_some() {
             return;
         }
@@ -371,6 +373,7 @@ impl ApplicationHandler for Game<'_> {
             window.request_redraw();
             // The next time it goes, it saves again.
             self.saved_for_background = false;
+            self.shared_back_in_front();
             return;
         }
         debug_keys::warm_debug_cpu();
@@ -522,6 +525,8 @@ impl ApplicationHandler for Game<'_> {
         }
         self.audio.suspend_output();
         self.touch_release_all();
+        // Out of sight, nobody is listened to: voice chat's microphone goes off.
+        self.voice_backgrounded();
         self.save_for_background();
     }
     /// The application is ending. On macOS, Quit (Cmd+Q) ends it through

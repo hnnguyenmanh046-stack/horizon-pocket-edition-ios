@@ -207,6 +207,12 @@ pub fn only_native_mods(ids: impl IntoIterator<Item = String>) {
     let _ = ONLY_NATIVE_MODS.set(ids.into_iter().collect());
 }
 
+/// Horizon PE: the projects of the index `text` join the registry's on the Mods shelf (the
+/// phone's older-format mods). Only the first call counts.
+pub fn add_projects(text: &str) {
+    browser::horizon::add_projects(text);
+}
+
 fn hidden_native_mod(project: &Project) -> bool {
     (HIDDEN_NATIVE_MODS
         .get()

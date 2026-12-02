@@ -135,6 +135,11 @@ pub(super) fn save_custom_buttons(buttons: Vec<horizon_client::settings::CustomB
     }
 }
 
+/// Horizon PE, iOS: the finger a mouse's left button is to the title's cards
+/// (`title_cards_pointer`), apart from any real finger's.
+#[cfg(target_os = "ios")]
+const POINTER_FINGER: u64 = u64::MAX - 7;
+
 #[derive(Default)]
 pub(super) struct Touch {
     controls: TouchControls,
@@ -745,6 +750,10 @@ impl Game<'_> {
             let Some([x, y, rotation]) = crate::android::take_gyro() else {
                 return;
             };
+            // Horizon PE: the Bridge button holds the view: the phone's turns are let go.
+            if self.bridging() {
+                return;
+            }
             let [yaw, pitch] = touch::gyro_turn([x, y], rotation as i32)
                 .map(|v| v * self.mobile.controls.settings.gyro_sensitivity);
             if yaw == 0.0 && pitch == 0.0 {
@@ -781,6 +790,64 @@ impl Game<'_> {
         }
     }
 
+    /// Horizon PE, iOS: the title's own cards (a newer release's, the catalog, What's New) and
+    /// its Catalog and What's New buttons, in the order they take a finger.
+    #[cfg(target_os = "ios")]
+    fn title_cards_touch(&mut self, t: &winit::event::Touch) -> bool {
+        self.update_offer_touch(t)
+            || self.catalog_touch(t)
+            || self.whats_new_touch(t)
+            || self.title_catalog_touch(t)
+            || self.title_whats_new_touch(t)
+    }
+
+    /// Horizon PE, iOS: one of the title's own cards is open over it.
+    #[cfg(target_os = "ios")]
+    pub(super) fn title_card_open(&self) -> bool {
+        self.update_offer_open() || self.catalog_open() || self.whats_new_open()
+    }
+
+    /// Horizon PE, iOS: those cards and buttons read fingers alone, so a mouse could not press
+    /// them: the virtual mouse's taps (its finger only moves the pointer) and a real mouse's
+    /// clicks went to the title under them (the owner's iPhone, 1.1.2's tests). A left button
+    /// is a finger where the pointer is to them, and a wheel (the virtual mouse's two fingers)
+    /// scrolls the card on top. Under an open card nothing else is clicked or scrolled. True
+    /// when they took it.
+    #[cfg(target_os = "ios")]
+    fn title_cards_pointer(&mut self, event: &WindowEvent) -> bool {
+        let open = self.title_card_open();
+        match event {
+            WindowEvent::MouseInput { state, button, .. } => {
+                if *button != winit::event::MouseButton::Left {
+                    return open;
+                }
+                let b = self.interface_batch(self.touch_size());
+                let phase = if *state == ElementState::Pressed {
+                    TouchPhase::Started
+                } else {
+                    TouchPhase::Ended
+                };
+                let tap = winit::event::Touch {
+                    device_id: winit::event::DeviceId::dummy(),
+                    phase,
+                    location: self.interface_window_point(self.cursor, b.scale),
+                    force: None,
+                    id: POINTER_FINGER,
+                };
+                self.title_cards_touch(&tap) || open
+            }
+            WindowEvent::MouseWheel { delta, .. } if open => {
+                // The card on top: the catalog, then a newer release's (which has nothing to
+                // scroll), then What's New.
+                if !self.catalog_wheel(delta) && !self.update_offer_open() {
+                    self.whats_new_wheel(delta);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The on-screen keyboard was asked for (and so is the one typing: game/input_mode.rs).
     #[cfg(target_os = "ios")]
     pub(super) fn touch_keyboard_asked(&self) -> bool {
@@ -794,6 +861,10 @@ impl Game<'_> {
         id: WindowId,
         event: &WindowEvent,
     ) -> bool {
+        #[cfg(target_os = "ios")]
+        if self.title_cards_pointer(event) {
+            return true;
+        }
         let WindowEvent::Touch(t) = event else {
             return false;
         };
@@ -807,14 +878,10 @@ impl Game<'_> {
         self.last_input = Instant::now();
         // The offer of the Starling folder, over the title, takes the touches while it shows.
         // iOS: the prompt of a newer release and the catalog (its folder needs no offer, and
-        // its native builds are the Mods page's).
+        // its native builds are the Mods page's). Horizon PE: not the virtual mouse's fingers,
+        // which move its pointer: its taps come to them as clicks (`title_cards_pointer`).
         #[cfg(target_os = "ios")]
-        if self.update_offer_touch(t)
-            || self.catalog_touch(t)
-            || self.whats_new_touch(t)
-            || self.title_catalog_touch(t)
-            || self.title_whats_new_touch(t)
-        {
+        if !self.mobile.ui.virtual_mouse && self.title_cards_touch(t) {
             return true;
         }
         #[cfg(target_os = "android")]
@@ -1254,6 +1321,9 @@ impl Game<'_> {
         } else if self.screen == Screen::WorldOptions && self.world_options_typing() {
             // The open world's game rules and the LAN port: boxes of digits.
             Some("world")
+        } else if self.mod_screen_typing() {
+            // A text field of a mod's own screen (game/mod_keys.rs): the mod says when.
+            Some("mod")
         } else if self.text_field_focused() {
             // TextMirror supports richer selection sync for known fields.
             // All other fields supported by the normal IME path use the
@@ -1280,6 +1350,8 @@ impl Game<'_> {
             // The tap's click focused the box under it, or none.
             "world" => Some(self.world_options_typing()),
             "dialog" => Some(self.dialog_typing()),
+            // The mod says so only while the last tap was on one of its fields.
+            "mod" => Some(true),
             "native-field" => Some(match self.touch.focused_field {
                 Some(rect) => inside(rect),
                 None => self.text_field_focused(),
@@ -1337,7 +1409,8 @@ impl Game<'_> {
             let (ox, oy) = Self::creative_origin(&batch);
             return self.creative_screen.inside_scrollbar(x - ox, y - oy);
         }
-        false
+        // A volume slider of voice chat's page is dragged, not scrolled past.
+        self.screen == Screen::Friends && self.voice_slider_under((x, y))
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1507,7 +1580,9 @@ impl Game<'_> {
                     .mobile
                     .controls
                     .state()
-                    .held(horizon_client::gamepad::Button::RightStick);
+                    .held(horizon_client::gamepad::Button::RightStick)
+                // Horizon PE: the Bridge button crouches while it is on.
+                || self.bridging();
         }
         self.touch.sneaking
     }

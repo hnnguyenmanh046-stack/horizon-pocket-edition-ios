@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 const HOLD_DELAY: Duration = Duration::from_millis(350);
+/// The zoom button let go sooner than this was tapped: the zoom stays on until the next tap.
+/// Held longer, it zooms only for as long.
+const ZOOM_TAP: Duration = Duration::from_millis(300);
 
 static LAST_HUD_OPACITY_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
@@ -189,12 +192,41 @@ enum Role {
     Button(Button),
 }
 
+/// The factory top row from left to right, each control with its place (a fraction of the
+/// screen's width): the microphone, the five that were always there, and the two waypoint
+/// buttons.
+const TOP_ROW: [(Control, f32); 9] = [
+    (Control::Voice, 0.38),
+    (Control::Debug, 0.42),
+    (Control::Chat, 0.46),
+    (Control::Pause, 0.50),
+    (Control::Settings, 0.54),
+    (Control::Perspective, 0.58),
+    (Control::Waypoints, 0.62),
+    (Control::AddWaypoint, 0.66),
+    // Horizon PE: the Bridge button, the row's last (`TouchControls::placement`).
+    (Control::Bridge, 0.70),
+];
+
 pub struct TouchControls {
     pub settings: Settings,
     pub hud_opacity_scale: f32,
     pub force_crosshair: bool,
     pub projectile_crosshair: bool,
     pub shield_available: bool,
+    /// Voice chat is on (a shared world's): its microphone button shows, red while muted.
+    pub voice_available: bool,
+    pub voice_muted: bool,
+    /// A zoom mod is in this app and turned on: the zoom button shows. And a waypoint mod, for
+    /// the two waypoint buttons (game/pocket/mod_keys.rs).
+    pub zoom_available: bool,
+    pub waypoints_available: bool,
+    /// Horizon PE: what this app has of the controls not every app has: voice chat (the
+    /// Shared Worlds editions), a zoom mod and a waypoint mod (game/pocket/mod_keys.rs). A
+    /// control of what it lacks is neither shown nor listed in the editor (`in_app`).
+    pub voice_in_app: bool,
+    pub zoom_in_app: bool,
+    pub waypoints_in_app: bool,
     /// Physical keypad profiles keep utility controls without a movement overlay.
     pub auxiliary_only: bool,
     /// Inventory utility buttons emit real modifier/mouse events, never movement.
@@ -211,7 +243,7 @@ pub struct TouchControls {
     passthrough_fingers: BTreeSet<u64>,
     custom_fingers: BTreeMap<u64, String>,
     latched_custom: BTreeSet<String>,
-    latched_controls: u16,
+    latched_controls: u32,
     custom_events: Vec<(String, bool)>,
     pending: PadState,
     pub aim: Option<[f32; 2]>,
@@ -224,6 +256,20 @@ pub struct TouchControls {
     pub settings_requested: bool,
     pub debug_requested: bool,
     pub perspective_requested: bool,
+    /// The microphone button was tapped: on, or muted again.
+    pub voice_requested: bool,
+    /// A waypoint button was tapped: the list of waypoints, a new waypoint here.
+    pub waypoints_requested: bool,
+    pub add_waypoint_requested: bool,
+    /// Horizon PE: the Bridge button was tapped: on, or off again (the game's `bridge_step`).
+    pub bridge_requested: bool,
+    /// Horizon PE: the game holds the view for bridging: the button shows it on, and a thumb
+    /// steering from Use or Attack turns nothing (a swipe to look still does, and ends it).
+    pub bridge_on: bool,
+    /// The finger on the zoom button: zoomed in for as long as it stays down.
+    zoom_finger: Option<(u64, Instant)>,
+    /// Zoom left on by a tap of its button, until the next.
+    zoom_latched: bool,
     pub clicked: bool,
     pub context_use: bool,
     pub vertical_movement: bool,
@@ -255,6 +301,13 @@ impl Default for TouchControls {
             force_crosshair: false,
             projectile_crosshair: false,
             shield_available: false,
+            voice_available: false,
+            voice_muted: true,
+            zoom_available: false,
+            waypoints_available: false,
+            voice_in_app: false,
+            zoom_in_app: false,
+            waypoints_in_app: false,
             auxiliary_only: false,
             inventory_mode: false,
             inventory_shift: false,
@@ -278,6 +331,13 @@ impl Default for TouchControls {
             settings_requested: false,
             debug_requested: false,
             perspective_requested: false,
+            voice_requested: false,
+            waypoints_requested: false,
+            add_waypoint_requested: false,
+            bridge_requested: false,
+            bridge_on: false,
+            zoom_finger: None,
+            zoom_latched: false,
             clicked: false,
             context_use: false,
             vertical_movement: false,
@@ -302,7 +362,7 @@ impl TouchControls {
     /// Flight uses hold-to-descend, even with a saved toggleable layout.
     pub fn set_vertical_movement(&mut self, flying: bool) {
         if flying && !self.vertical_movement {
-            self.latched_controls &= !(1 << (Control::Sneak as u16));
+            self.latched_controls &= !(1 << (Control::Sneak as u32));
             self.last_sneak_tap = None;
         }
         self.vertical_movement = flying;
@@ -384,6 +444,10 @@ impl TouchControls {
                 | Control::Pause
                 | Control::Settings
                 | Control::Perspective
+                | Control::Voice
+                | Control::Zoom
+                | Control::Waypoints
+                | Control::AddWaypoint
         )
     }
     pub fn auxiliary_at(&self, point: [f32; 2]) -> bool {
@@ -455,6 +519,7 @@ impl TouchControls {
         {
             if ended {
                 self.fingers.remove(&id);
+                self.zoom_release(id);
             }
             return true;
         }
@@ -500,8 +565,35 @@ impl TouchControls {
             p.visible_in_game
         }
     }
+    /// Horizon PE: whether this app has what control `c` is for (`voice_in_app`): every app
+    /// has the others. One it lacks is never shown, in the editor neither.
+    pub fn in_app(&self, c: Control) -> bool {
+        match c {
+            Control::Voice => self.voice_in_app,
+            Control::Zoom => self.zoom_in_app,
+            Control::Waypoints | Control::AddWaypoint => self.waypoints_in_app,
+            _ => true,
+        }
+    }
     pub fn visible(&self, c: Control) -> bool {
+        if !self.in_app(c) {
+            return false;
+        }
         if c == Control::Shield && !self.shield_available && self.editor.is_none() {
+            return false;
+        }
+        // The microphone is there while voice chat is on (and always in the editor, to place).
+        if c == Control::Voice && !self.voice_available && self.editor.is_none() {
+            return false;
+        }
+        // A mod's buttons are there while the mod is in the app and on (and in the editor).
+        if c == Control::Zoom && !self.zoom_available && self.editor.is_none() {
+            return false;
+        }
+        if matches!(c, Control::Waypoints | Control::AddWaypoint)
+            && !self.waypoints_available
+            && self.editor.is_none()
+        {
             return false;
         }
         if c == Control::Shield
@@ -549,15 +641,30 @@ impl TouchControls {
         // Keep factory top buttons separate on tall surfaces. Custom positions
         // and every landscape layout remain exactly as the player saved them.
         if self.aspect() < 1.0 && p.center[1] == 0.055 && p.size == 0.075 {
-            let top = match c {
-                Control::Debug => Some((0.42, 0.18)),
-                Control::Chat => Some((0.46, 0.34)),
-                Control::Pause => Some((0.50, 0.50)),
-                Control::Settings => Some((0.54, 0.66)),
-                Control::Perspective => Some((0.58, 0.82)),
-                _ => None,
-            };
-            if let Some((old, new)) = top {
+            // The row from left to right, each with its factory place: the five there always
+            // were, and the ones that show only at times (the microphone, a mod's buttons, the
+            // Bridge button).
+            let row: Vec<(Control, f32)> = TOP_ROW
+                .into_iter()
+                .filter(|(control, _)| {
+                    !matches!(
+                        control,
+                        Control::Voice
+                            | Control::Waypoints
+                            | Control::AddWaypoint
+                            | Control::Bridge
+                    ) || self.visible(*control)
+                })
+                .collect();
+            if let Some(index) = row.iter().position(|(control, _)| *control == c) {
+                let (old, count) = (row[index].1, row.len());
+                // Five across, as ever; six from edge to edge; more share that width.
+                let step = 0.825 / (count.max(2) - 1) as f32;
+                let new = match count {
+                    5 => [0.18, 0.34, 0.50, 0.66, 0.82][index],
+                    6 => [0.085, 0.25, 0.415, 0.58, 0.745, 0.91][index],
+                    _ => 0.085 + step * index as f32,
+                };
                 let old = if self.settings.left_handed {
                     1.0 - old
                 } else {
@@ -570,7 +677,30 @@ impl TouchControls {
                         new
                     };
                     p.size = p.size.min(self.aspect() * 0.12);
+                    if count > 6 {
+                        // Seven or eight: each a little smaller, so none touches the next.
+                        p.size = p.size.min(self.aspect() * step * 0.92);
+                    }
                 }
+            }
+        }
+        // Horizon PE: the Bridge button at its factory place is the top row's last: next after
+        // the last of the row shown (the microphone and a mod's two show only at times), with no
+        // gap before it and none of them under it. Upright, the row above places it with the
+        // rest. With none of the row shown it stays at its own place.
+        if c == Control::Bridge && self.aspect() >= 1.0 && self.bridge_is_factory() {
+            let last = TOP_ROW
+                .iter()
+                .filter(|(control, _)| *control != Control::Bridge && self.visible(*control))
+                .map(|(_, place)| *place)
+                .reduce(f32::max);
+            if let Some(last) = last {
+                let x = last + 0.04;
+                p.center[0] = if self.settings.left_handed {
+                    1.0 - x
+                } else {
+                    x
+                };
             }
         }
         // On a screen nearer square than a phone's (an iPad) the factory top row's buttons are
@@ -579,14 +709,7 @@ impl TouchControls {
         if self.aspect() >= 1.0
             && p.center[1] == 0.055
             && p.size == 0.075
-            && matches!(
-                c,
-                Control::Debug
-                    | Control::Chat
-                    | Control::Pause
-                    | Control::Settings
-                    | Control::Perspective
-            )
+            && TOP_ROW.iter().any(|(control, _)| *control == c)
         {
             let wide = p.size / self.aspect();
             let x = p.center[0];
@@ -595,14 +718,24 @@ impl TouchControls {
             } else {
                 x
             };
-            let placed = [0.42, 0.46, 0.50, 0.54, 0.58]
+            let placed = TOP_ROW
                 .iter()
-                .any(|f: &f32| (factory - f).abs() < 0.0001);
+                .any(|(_, place)| (factory - place).abs() < 0.0001);
             if wide > 0.045 && placed {
                 p.center[0] = 0.5 + (x - 0.5) * (wide * 1.05 / 0.04);
             }
         }
-        let mut p = self.fit_placement(p);
+        // Horizon PE: the zoom button at its factory place stands under the hub's
+        // button, which the camera cutout does not move. Moved out of the cutout's strip, it
+        // stood under the hub with the phone one way up and beside it the other way (the
+        // owner's report of 2026-11-27). It is fitted to the screen and left there: the corner
+        // it stands in is clear of the housing, which is at the middle of the edge. One the
+        // player placed keeps out of the strip like any control.
+        let mut p = if c == Control::Zoom && self.zoom_is_factory() {
+            self.fit_on_screen(p)
+        } else {
+            self.fit_placement(p)
+        };
         // Horizon PE: the factory's Inventory button stands at the end of a hotbar that grew
         // over its place (`fit_big_hotbar`). One the player moved stays where they put it.
         if c == Control::Inventory
@@ -623,6 +756,16 @@ impl TouchControls {
             p = self.keep_clear(p);
         }
         p
+    }
+    /// Horizon PE: the Zoom button is where the factory put it, under the hub's button.
+    fn zoom_is_factory(&self) -> bool {
+        let saved = self.settings.layouts[self.settings.mode.index()][Control::Zoom as usize];
+        saved.center == [0.0225, 0.135] && saved.size == 0.075
+    }
+    /// Horizon PE: the Bridge button is where the factory put it, the top row's last.
+    fn bridge_is_factory(&self) -> bool {
+        let saved = self.settings.layouts[self.settings.mode.index()][Control::Bridge as usize];
+        saved.center == [0.70, 0.055] && saved.size == 0.075
     }
     /// Horizon PE: the Inventory button is where the factory put it, at the hotbar's right end
     /// (the left one for a left hand).
@@ -744,7 +887,7 @@ impl TouchControls {
                 let [nx, ny, nw, nh] = p.rect(self.aspect());
                 let rect = [nx * w, ny * h, nw * w, nh * h];
                 let held = Self::button(control).is_some_and(|bt| state.held(bt));
-                let toggled = (self.latched_controls & (1 << (control as u16))) != 0;
+                let toggled = (self.latched_controls & (1 << (control as u32))) != 0;
                 draw_goy_static_button(b, a, rect, &p, control.name(), held, toggled, opacity);
                 continue;
             }
@@ -877,6 +1020,8 @@ impl TouchControls {
                     Control::Settings => Some("settings"),
                     Control::Debug => Some("debug"),
                     Control::Perspective => Some("perspective"),
+                    Control::Voice if self.voice_muted => Some("mic_muted"),
+                    Control::Voice => Some("mic"),
                     _ => None,
                 };
                 if themed.is_some_and(|name| {
@@ -898,7 +1043,14 @@ impl TouchControls {
                     Control::Jump => "ui/jump",
                     Control::Sneak => "ui/sneak",
                     Control::Pause => "ui/pause_icon",
-                    Control::Chat | Control::Debug | Control::Perspective => "gui",
+                    Control::Chat
+                    | Control::Debug
+                    | Control::Perspective
+                    | Control::Voice
+                    | Control::Zoom
+                    | Control::Waypoints
+                    | Control::AddWaypoint
+                    | Control::Bridge => "gui",
                     Control::Inventory => "ui/more-dots",
                     Control::Settings => "ui/gear",
                     Control::Offhand | Control::Shield => "ui/joystick_knob",
@@ -910,6 +1062,17 @@ impl TouchControls {
                     Control::Debug => region(b, a, "gui", [236.0, 82.0, 18.0, 18.0], bounds, color),
                     Control::Perspective => {
                         region(b, a, "gui", [236.0, 46.0, 18.0, 18.0], bounds, color)
+                    }
+                    Control::Voice => mic_button(b, a, bounds, self.voice_muted, color),
+                    Control::Zoom => {
+                        let on = self.zoom_held() && self.editor.is_none();
+                        zoom_button(b, a, bounds, on, color);
+                    }
+                    Control::Waypoints => waypoint_button(b, a, bounds, false, color),
+                    Control::AddWaypoint => waypoint_button(b, a, bounds, true, color),
+                    Control::Bridge => {
+                        let on = (pressed || self.bridge_on) && self.editor.is_none();
+                        bridge_button(b, a, bounds, on, color);
                     }
                     Control::Offhand | Control::Shield => {
                         let label = if control == Control::Offhand {
@@ -1038,6 +1201,7 @@ impl TouchControls {
         }
         if ended {
             self.passthrough_fingers.remove(&id);
+            self.zoom_release(id);
             if let Some((
                 Role::Look {
                     start,
@@ -1063,6 +1227,12 @@ impl TouchControls {
             return [0.0; 2];
         }
         if started {
+            // A new finger is never the one that was on the zoom button: the system gives a
+            // finger's number to the next one, and an end that wasn't heard would leave the
+            // zoom on under a finger that walks or looks.
+            if self.zoom_finger.is_some_and(|(finger, _)| finger == id) {
+                self.zoom_finger = None;
+            }
             let mut control = self.control_at(point);
             let has_move = self
                 .fingers
@@ -1145,6 +1315,31 @@ impl TouchControls {
                     self.perspective_requested = true;
                     Role::Ignore
                 }
+                Some(Control::Voice) => {
+                    self.voice_requested = true;
+                    Role::Ignore
+                }
+                Some(Control::Zoom) => {
+                    if self.zoom_latched {
+                        // Left on by a tap: this one turns it off.
+                        self.zoom_latched = false;
+                    } else {
+                        self.zoom_finger = Some((id, Instant::now()));
+                    }
+                    Role::Ignore
+                }
+                Some(Control::Waypoints) => {
+                    self.waypoints_requested = true;
+                    Role::Ignore
+                }
+                Some(Control::AddWaypoint) => {
+                    self.add_waypoint_requested = true;
+                    Role::Ignore
+                }
+                Some(Control::Bridge) => {
+                    self.bridge_requested = true;
+                    Role::Ignore
+                }
                 Some(Control::Sneak)
                     if self.settings.mode == Mode::Dpad
                         && self.toggle_crouch
@@ -1180,7 +1375,7 @@ impl TouchControls {
                         && !(c == Control::Sneak
                             && (self.toggle_crouch || self.pad_toggle_sneak)) =>
                 {
-                    self.latched_controls ^= 1 << (c as u16);
+                    self.latched_controls ^= 1 << (c as u32);
                     Role::Ignore
                 }
                 Some(c) => {
@@ -1214,6 +1409,7 @@ impl TouchControls {
                 .is_some_and(|c| self.placement(c).passthrough);
         let attack_look =
             self.settings.attack_button_look && self.crosshair() && !self.inventory_mode;
+        let view_held = self.bridge_on;
         if let Some((role, previous)) = self.fingers.get_mut(&id) {
             let delta = if let Role::Look {
                 start,
@@ -1248,7 +1444,9 @@ impl TouchControls {
             {
                 let d = [point[0] - previous[0], point[1] - previous[1]];
                 *previous = point;
-                d
+                // Horizon PE: the Bridge button holds the view: a thumb steering from Use or
+                // Attack turns nothing while it is on.
+                if view_held { [0.0; 2] } else { d }
             } else {
                 *previous = point;
                 [0.0; 2]
@@ -1277,6 +1475,30 @@ impl TouchControls {
         self.settings_requested = false;
         self.debug_requested = false;
         self.perspective_requested = false;
+        self.voice_requested = false;
+        self.waypoints_requested = false;
+        self.add_waypoint_requested = false;
+        self.bridge_requested = false;
+        self.zoom_finger = None;
+        self.zoom_latched = false;
+    }
+    /// Finger `id` came up: if it was the one on the zoom button, a tap leaves the zoom on
+    /// (the next tap turns it off) and a longer hold ends it.
+    fn zoom_release(&mut self, id: u64) {
+        if let Some((finger, since)) = self.zoom_finger
+            && finger == id
+        {
+            self.zoom_finger = None;
+            self.zoom_latched = since.elapsed() < ZOOM_TAP;
+        }
+    }
+    /// Zoomed by the button: left on by a tap, or a finger still on it. The zoom mods' keys
+    /// are down for as long.
+    pub fn zoom_held(&self) -> bool {
+        self.zoom_latched
+            || self
+                .zoom_finger
+                .is_some_and(|(finger, _)| self.fingers.contains_key(&finger))
     }
     /// A short world tap never holds a mouse button into the next tick.
     /// Its item-use intent is resolved against the current entity target.
@@ -1345,7 +1567,7 @@ impl TouchControls {
         }
         if self.latched_controls != 0 {
             for c in Control::ALL {
-                if (self.latched_controls & (1 << (c as u16))) != 0
+                if (self.latched_controls & (1 << (c as u32))) != 0
                     && let Some(bt) = Self::button(c)
                 {
                     match bt {
@@ -1645,6 +1867,164 @@ fn shift_glyph(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], down: boo
     }
 }
 
+/// Voice chat's microphone button: the plate of its neighbours (Chat's frame) with a
+/// microphone on it. Muted, the plate and the microphone are red and a bar crosses it; live,
+/// both are as the other buttons are.
+fn mic_button(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], muted: bool, color: u32) {
+    const MIC: [&str; 12] = [
+        "....####....",
+        "...######...",
+        "...######...",
+        "...######...",
+        "...######...",
+        ".#.######.#.",
+        ".#.######.#.",
+        ".#..####..#.",
+        "..#......#..",
+        "...######...",
+        ".....##.....",
+        "...######...",
+    ];
+    const BAR: [&str; 12] = [
+        "##..........",
+        ".##.........",
+        "..##........",
+        "...##.......",
+        "....##......",
+        ".....##.....",
+        "......##....",
+        ".......##...",
+        "........##..",
+        ".........##.",
+        "..........##",
+        "...........#",
+    ];
+    // The same opacity as the plate was asked for, in red when muted.
+    let alpha = color & 0xFF00_0000;
+    let red = (rgba(255, 70, 70, 255) & 0x00FF_FFFF) | alpha;
+    menu_frame(b, a, [x, y, w, h], if muted { red } else { color });
+    let inner = [x + w * 0.2, y + h * 0.2, w * 0.6, h * 0.6];
+    pixel_glyph(b, a, inner, &MIC, if muted { red } else { color });
+    if muted {
+        pixel_glyph(b, a, inner, &BAR, color);
+    }
+}
+
+/// The zoom button: the plate of its neighbours with a magnifying glass on it, gold
+/// while it zooms. A tap turns the zoom on until the next tap; held, it zooms for as long.
+fn zoom_button(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], on: bool, color: u32) {
+    const GLASS: [&str; 12] = [
+        "...####.....",
+        "..#....#....",
+        ".#......#...",
+        ".#......#...",
+        ".#......#...",
+        ".#......#...",
+        "..#....#....",
+        "...####.#...",
+        "........##..",
+        ".........##.",
+        "..........##",
+        "...........#",
+    ];
+    // The same opacity as the plate was asked for; the glass in gold while zoomed.
+    let alpha = color & 0xFF00_0000;
+    let gold = (rgba(255, 208, 64, 255) & 0x00FF_FFFF) | alpha;
+    menu_frame(b, a, [x, y, w, h], color);
+    let inner = [x + w * 0.2, y + h * 0.2, w * 0.6, h * 0.6];
+    pixel_glyph(b, a, inner, &GLASS, if on { gold } else { color });
+}
+
+/// Horizon PE: the Bridge button: the plate of its neighbours in the top row with a row of
+/// blocks and an arrow the way it grows on it, gold while bridging (as the zoom's glass while
+/// zoomed).
+fn bridge_button(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], on: bool, color: u32) {
+    const BRIDGE: [&str; 12] = [
+        "............",
+        "............",
+        ".......#....",
+        ".......##...",
+        "##########..",
+        ".......##...",
+        ".......#....",
+        "............",
+        "###.###.###.",
+        "###.###.###.",
+        "###.###.###.",
+        "............",
+    ];
+    // The same opacity as the plate was asked for; the glyph in gold while bridging.
+    let alpha = color & 0xFF00_0000;
+    let gold = (rgba(255, 208, 64, 255) & 0x00FF_FFFF) | alpha;
+    menu_frame(b, a, [x, y, w, h], color);
+    let inner = [x + w * 0.2, y + h * 0.2, w * 0.6, h * 0.6];
+    pixel_glyph(b, a, inner, &BRIDGE, if on { gold } else { color });
+}
+
+/// The two waypoint buttons: the plate of their neighbours with a map pin on it, and a mark in
+/// its lower right corner that tells them apart. The list of waypoints has three short lines,
+/// fainter than the pin; a new waypoint has a plus.
+fn waypoint_button(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], add: bool, color: u32) {
+    const PIN: [&str; 12] = [
+        "....####....",
+        "...######...",
+        "..###..###..",
+        "..##....##..",
+        "..##....##..",
+        "..###..###..",
+        "...######...",
+        "...######...",
+        "....####....",
+        "....####....",
+        ".....##.....",
+        ".....##.....",
+    ];
+    const LINES: [&str; 5] = ["#####", ".....", "#####", ".....", "#####"];
+    const PLUS: [&str; 5] = ["..#..", "..#..", "#####", "..#..", "..#.."];
+    menu_frame(b, a, [x, y, w, h], color);
+    // The pin a little left of the middle, the mark beside its point.
+    let pin = [x + w * 0.14, y + h * 0.2, w * 0.56, h * 0.56];
+    pixel_glyph(b, a, pin, &PIN, color);
+    let mark = [x + w * 0.60, y + h * 0.52, w * 0.24, h * 0.24];
+    if add {
+        pixel_glyph(b, a, mark, &PLUS, color);
+    } else {
+        // Two thirds of the plate's own opacity: there, without drawing the eye.
+        let alpha = (color >> 24) * 2 / 3;
+        pixel_glyph(b, a, mark, &LINES, (color & 0x00FF_FFFF) | (alpha << 24));
+    }
+}
+
+/// A glyph drawn from rows of cells (`#` filled), each run of cells in a row as one quad,
+/// square and centred in the rectangle.
+fn pixel_glyph(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], rows: &[&str], color: u32) {
+    let size = rows.len().max(1) as f32;
+    let cell = w.min(h) / size;
+    let (left, top) = (x + (w - cell * size) / 2.0, y + (h - cell * size) / 2.0);
+    for (row, line) in rows.iter().enumerate() {
+        let cells = line.as_bytes();
+        let mut col = 0;
+        while col < cells.len() {
+            if cells[col] != b'#' {
+                col += 1;
+                continue;
+            }
+            let start = col;
+            while col < cells.len() && cells[col] == b'#' {
+                col += 1;
+            }
+            b.fill(
+                a,
+                left + start as f32 * cell,
+                top + row as f32 * cell,
+                (col - start) as f32 * cell,
+                cell,
+                color,
+            );
+        }
+    }
+}
+
 /// Reuse Chat's complete 18x18 border, including its bottommost pixel row.
 fn menu_frame(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], color: u32) {
     if !a.sprites.contains_key("gui/bedrock/gui") {
@@ -1853,6 +2233,11 @@ pub fn draw_single_mcpe_control(
         Control::Offhand => "ui/offhand_icon",
         Control::Shield => "ui/shield_icon",
         Control::Move => "ui/joystick_frame",
+        Control::Voice => "ui/mic_icon",
+        Control::Zoom => "ui/zoom_icon",
+        Control::Waypoints => "ui/waypoints_icon",
+        Control::AddWaypoint => "ui/add_waypoint_icon",
+        Control::Bridge => "ui/bridge_icon",
     };
     match control {
         Control::Chat if a.sprites.contains_key("gui/bedrock/gui") => {
@@ -1864,6 +2249,11 @@ pub fn draw_single_mcpe_control(
         Control::Perspective if a.sprites.contains_key("gui/bedrock/gui") => {
             region(b, a, "gui", [236.0, 46.0, 18.0, 18.0], bounds, color)
         }
+        Control::Voice => mic_button(b, a, bounds, tc.voice_muted, color),
+        Control::Zoom => zoom_button(b, a, bounds, false, color),
+        Control::Waypoints => waypoint_button(b, a, bounds, false, color),
+        Control::AddWaypoint => waypoint_button(b, a, bounds, true, color),
+        Control::Bridge => bridge_button(b, a, bounds, pressed, color),
         Control::Offhand | Control::Shield => {
             let label = if control == Control::Offhand {
                 "Swap"
@@ -2448,6 +2838,8 @@ mod tests {
         let restored: Settings = serde_json::from_value(old).unwrap();
         assert_eq!(restored.layouts[0][0].center, [0.2, 0.7]);
         assert!(!restored.offhand_button);
+        // Horizon PE: a file from before the hotbar magnifier's switch: it stays on.
+        assert!(restored.hotbar_magnifier);
         let mut t = TouchControls::default();
         assert!(!t.visible(Control::Offhand));
         t.settings.offhand_button = true;
@@ -2761,6 +3153,306 @@ mod tests {
         assert!(touch.debug_requested && touch.perspective_requested);
         touch.clear();
         assert!(!touch.debug_requested && !touch.perspective_requested);
+    }
+    /// Horizon PE: the Bridge button: hidden until "Bridge button" is on, then the top row's
+    /// last (out of the way of a thumb looking around) and clear of every other button, a tap
+    /// asks for it and is nothing else's, a thumb steering from Use turns nothing while bridging
+    /// (a swipe to look still does), and layouts saved before it load whole, with it hidden at
+    /// its place; one saved at its first place moves to the top row.
+    #[test]
+    fn the_bridge_button_is_hidden_until_wanted_and_holds_the_view_while_on() {
+        let mut touch = TouchControls::default();
+        touch.viewport(2532, 1170);
+        assert!(!touch.visible(Control::Bridge));
+        let point = touch.placement(Control::Bridge).center;
+        touch.update(1, point, true, false);
+        touch.update(1, point, false, true);
+        assert!(!touch.bridge_requested, "a hidden button takes no tap");
+        touch.clear();
+        touch.settings.bridge_button = true;
+        assert!(touch.visible(Control::Bridge));
+        // On a phone, an iPad and a phone held upright, either hand, with and without the
+        // buttons that show only at times (the microphone, a zoom and a waypoint mod's), in each
+        // mode: in the top strip, the row's last, and clear of every other button shown.
+        for (width, height) in [(2532, 1170), (2048, 1536), (1170, 2532)] {
+            touch.viewport(width, height);
+            for left_handed in [false, true] {
+                touch.settings.left_handed = left_handed;
+                for extras in [false, true] {
+                    touch.voice_in_app = extras;
+                    touch.voice_available = extras;
+                    touch.zoom_in_app = extras;
+                    touch.zoom_available = extras;
+                    touch.waypoints_in_app = extras;
+                    touch.waypoints_available = extras;
+                    for mode in [Mode::Crosshair, Mode::Tap, Mode::Dpad] {
+                        touch.settings.mode = mode;
+                        let what = format!(
+                            "{width}x{height}, left-handed {left_handed}, extras {extras}, {mode:?}"
+                        );
+                        let bridge = touch.placement(Control::Bridge).rect(touch.aspect());
+                        assert!(
+                            bridge[0] >= 0.0
+                                && bridge[0] + bridge[2] <= 1.0
+                                && bridge[1] >= 0.0
+                                && bridge[1] + bridge[3] <= 0.1,
+                            "{what}: {bridge:?}"
+                        );
+                        for c in Control::ALL {
+                            if c == Control::Bridge || c == Control::Move || !touch.visible(c) {
+                                continue;
+                            }
+                            let r = touch.placement(c).rect(touch.aspect());
+                            let apart = bridge[0] + bridge[2] <= r[0]
+                                || r[0] + r[2] <= bridge[0]
+                                || bridge[1] + bridge[3] <= r[1]
+                                || r[1] + r[3] <= bridge[1];
+                            assert!(apart, "{what}: {c:?} {r:?} and the Bridge {bridge:?}");
+                            if TOP_ROW.iter().any(|(row, _)| *row == c) {
+                                let last = if left_handed {
+                                    bridge[0] + bridge[2] <= r[0]
+                                } else {
+                                    r[0] + r[2] <= bridge[0]
+                                };
+                                assert!(last, "{what}: {c:?} {r:?} after the Bridge {bridge:?}");
+                            }
+                        }
+                    }
+                    touch.settings.mode = Mode::Crosshair;
+                    // On a phone, the row's own step from the last button shown before it.
+                    if (width, height) == (2532, 1170) {
+                        let before = if extras {
+                            Control::AddWaypoint
+                        } else {
+                            Control::Perspective
+                        };
+                        let gap = touch.placement(Control::Bridge).center[0]
+                            - touch.placement(before).center[0];
+                        let step = if left_handed { -0.04 } else { 0.04 };
+                        assert!((gap - step).abs() < 1e-5, "{width}x{height}: {gap}");
+                    }
+                }
+            }
+        }
+        touch.viewport(2532, 1170);
+        touch.settings.left_handed = false;
+        (touch.voice_in_app, touch.voice_available) = (false, false);
+        (touch.zoom_in_app, touch.zoom_available) = (false, false);
+        (touch.waypoints_in_app, touch.waypoints_available) = (false, false);
+        // A place the player gave it is kept.
+        touch.settings.layouts[0][Control::Bridge as usize].center = [0.3, 0.3];
+        assert_eq!(touch.placement(Control::Bridge).center, [0.3, 0.3]);
+        touch.settings.layouts[0][Control::Bridge as usize].center = [0.70, 0.055];
+        let point = touch.placement(Control::Bridge).center;
+        assert_eq!(point[1], 0.055);
+        // A tap asks for it and is nothing else's.
+        touch.update(1, point, true, false);
+        assert!(matches!(touch.fingers[&1].0, Role::Ignore));
+        touch.update(1, point, false, true);
+        assert!(touch.bridge_requested);
+        assert_eq!(touch.poll_state().triggers, [0.0; 2]);
+        touch.clear();
+        assert!(!touch.bridge_requested);
+        // Bridging: a thumb sliding on Use turns nothing; a swipe to look turns as ever.
+        touch.settings.attack_button_look = true;
+        let use_at = touch.placement(Control::Use).center;
+        let look_at = [0.55, 0.4];
+        for bridging in [false, true] {
+            touch.bridge_on = bridging;
+            touch.update(2, use_at, true, false);
+            let slid = touch.update(2, [use_at[0] - 0.05, use_at[1]], false, false);
+            assert_eq!(slid == [0.0; 2], bridging, "{bridging}: {slid:?}");
+            touch.update(2, [use_at[0] - 0.05, use_at[1]], false, true);
+            touch.update(3, look_at, true, false);
+            let swiped = touch.update(3, [look_at[0] + 0.05, look_at[1]], false, false);
+            assert_ne!(swiped, [0.0; 2], "{bridging}");
+            touch.update(3, [look_at[0] + 0.05, look_at[1]], false, true);
+            touch.clear();
+        }
+        // A file saved with the eighteen before it: all kept, it hidden at its own place.
+        let settings = Settings::default();
+        let mut old = serde_json::to_value(&settings).unwrap();
+        for row in old["layouts"].as_array_mut().unwrap() {
+            row.as_array_mut().unwrap().truncate(18);
+        }
+        old["button_visibility"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(18);
+        old.as_object_mut().unwrap().remove("bridge_button");
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.layouts, settings.layouts);
+        assert!(!restored.bridge_button);
+        assert!(!restored.visible(Control::Bridge));
+        // A file from 1.1.3's first test apps, the Bridge button at its first place over the
+        // Attack button: it moves to the top row, the rest of it as saved; one the player
+        // placed elsewhere stays.
+        let mut first = Settings::default();
+        for row in &mut first.layouts {
+            row[Control::Bridge as usize].center = [0.80, 0.45];
+            row[Control::Bridge as usize].size = 0.105;
+            row[Control::Bridge as usize].opacity = 0.4;
+        }
+        first.layouts[1][Control::Bridge as usize].center = [0.33, 0.5];
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&first).unwrap()).unwrap();
+        for row in [0, 2] {
+            let bridge = restored.layouts[row][Control::Bridge as usize];
+            assert_eq!(bridge.center, [0.70, 0.055]);
+            assert_eq!(bridge.size, 0.075);
+            assert_eq!(bridge.opacity, 0.4);
+        }
+        assert_eq!(
+            restored.layouts[1][Control::Bridge as usize].center,
+            [0.33, 0.5]
+        );
+    }
+    /// Voice chat's microphone: the leftmost of the top row, there only while voice chat is on
+    /// (and in the editor), a tap asks for the microphone, and layouts saved before it load
+    /// whole with it at its place.
+    #[test]
+    fn the_microphone_button_is_leftmost_shown_with_voice_chat_and_added_to_old_layouts() {
+        let mut touch = TouchControls::default();
+        // An app with voice chat (the Shared Worlds editions').
+        touch.voice_in_app = true;
+        touch.viewport(2532, 1170);
+        let top = [
+            Control::Voice,
+            Control::Debug,
+            Control::Chat,
+            Control::Pause,
+            Control::Settings,
+            Control::Perspective,
+        ];
+        // Off: not there, and a tap where it would be isn't its.
+        assert!(!touch.visible(Control::Voice) && touch.voice_muted);
+        let point = touch.settings.placement(Control::Voice).center;
+        touch.update(1, point, true, false);
+        touch.update(1, point, false, true);
+        assert!(!touch.voice_requested);
+        touch.clear();
+        // On: there, left of all the others of its row, the same size, and none overlap.
+        touch.voice_available = true;
+        assert!(touch.visible(Control::Voice));
+        let rects: Vec<_> = top
+            .iter()
+            .map(|c| touch.placement(*c).rect(touch.aspect()))
+            .collect();
+        for pair in rects.windows(2) {
+            assert!(pair[0][0] + pair[0][2] <= pair[1][0] + 0.0001, "{rects:?}");
+            assert_eq!(pair[0][1], pair[1][1]);
+            assert_eq!(pair[0][3], pair[1][3]);
+        }
+        assert!(rects[0][0] >= 0.0);
+        // A tap asks for the microphone and is nothing else's.
+        touch.update(1, point, true, false);
+        assert!(matches!(touch.fingers[&1].0, Role::Ignore));
+        touch.update(1, point, false, true);
+        assert!(touch.voice_requested);
+        assert_eq!(touch.poll_state().triggers, [0.0; 2]);
+        touch.clear();
+        assert!(!touch.voice_requested);
+        // Hidden by the player in the editor's list: hidden, voice chat or not.
+        touch.settings.button_visibility[Control::Voice as usize] = 2;
+        assert!(!touch.visible(Control::Voice));
+        touch.settings.button_visibility[Control::Voice as usize] = 0;
+        // With a keypad's profile it stays, as the other shortcuts do.
+        touch.auxiliary_only = true;
+        assert!(touch.visible(Control::Voice) && !touch.visible(Control::Jump));
+        touch.auxiliary_only = false;
+        // The editor shows it to be placed whether voice chat is on or not.
+        touch.voice_available = false;
+        touch.open_editor();
+        assert!(touch.visible(Control::Voice));
+        assert!(touch.palette().contains(&Control::Voice));
+        // An app without voice chat has no microphone, in the editor neither: on or not.
+        touch.voice_in_app = false;
+        touch.voice_available = true;
+        assert!(!touch.visible(Control::Voice));
+        assert!(!touch.palette().contains(&Control::Voice));
+        touch.cancel_editor();
+        assert!(!touch.visible(Control::Voice));
+        // A phone held upright: six across, none overlapping, all on the screen; without the
+        // microphone the five are where they were.
+        let mut tall = TouchControls::default();
+        tall.voice_in_app = true;
+        tall.viewport(480, 854);
+        let five: Vec<_> = top[1..]
+            .iter()
+            .map(|c| tall.placement(*c).center[0])
+            .collect();
+        assert_eq!(five, [0.18, 0.34, 0.50, 0.66, 0.82]);
+        tall.voice_available = true;
+        let rects: Vec<_> = top
+            .iter()
+            .map(|c| tall.placement(*c).rect(tall.aspect()))
+            .collect();
+        for pair in rects.windows(2) {
+            assert!(pair[0][0] + pair[0][2] < pair[1][0], "{rects:?}");
+        }
+        assert!(
+            rects[0][0] >= 0.0 && rects[5][0] + rects[5][2] <= 1.0,
+            "{rects:?}"
+        );
+        // An iPad, nearer square: the row spreads from its middle, apart and on the screen;
+        // a 16:9 screen's row is where it always was.
+        let mut pad = TouchControls::default();
+        pad.voice_in_app = true;
+        pad.viewport(2048, 1536);
+        pad.voice_available = true;
+        let rects: Vec<_> = top
+            .iter()
+            .map(|c| pad.placement(*c).rect(pad.aspect()))
+            .collect();
+        for pair in rects.windows(2) {
+            assert!(pair[0][0] + pair[0][2] < pair[1][0], "{rects:?}");
+        }
+        assert!(
+            rects[0][0] >= 0.0 && rects[5][0] + rects[5][2] <= 1.0,
+            "{rects:?}"
+        );
+        assert_eq!(pad.placement(Control::Pause).center[0], 0.5);
+        let mut wide = TouchControls::default();
+        wide.viewport(1920, 1080);
+        assert_eq!(wide.placement(Control::Debug).center[0], 0.42);
+        assert_eq!(wide.placement(Control::Perspective).center[0], 0.58);
+        // A layout saved with fourteen controls: every one of them kept, the microphone
+        // added at its place, shown by default.
+        let settings = Settings::default();
+        let mut old = serde_json::to_value(&settings).unwrap();
+        for row in old["layouts"].as_array_mut().unwrap() {
+            assert_eq!(row.as_array().unwrap().len(), 19);
+            row.as_array_mut().unwrap().truncate(14);
+        }
+        old["button_visibility"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(14);
+        old["layouts"][0][Control::Chat as usize]["center"] = serde_json::json!([0.3, 0.4]);
+        old["button_visibility"][Control::Debug as usize] = serde_json::json!(2);
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            restored.layouts[0][Control::Chat as usize].center,
+            [0.3, 0.4]
+        );
+        assert_eq!(restored.button_visibility[Control::Debug as usize], 2);
+        for mode in 0..3 {
+            assert_eq!(
+                restored.layouts[mode][Control::Voice as usize],
+                settings.layouts[mode][Control::Voice as usize]
+            );
+        }
+        assert_eq!(restored.button_visibility[Control::Voice as usize], 0);
+        assert_eq!(
+            settings.layouts[0][Control::Voice as usize].center,
+            [0.38, 0.055]
+        );
+        // And one saved now reads back as it is.
+        let again: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert_eq!(again.layouts, settings.layouts);
+        assert_eq!(Control::ALL.len(), 19);
+        assert_eq!(Control::ALL[Control::Voice as usize], Control::Voice);
     }
     #[test]
     fn mining_indicator_grows_outwards_with_bounded_radius() {
@@ -3346,5 +4038,293 @@ mod tests {
         assert_eq!(read.button_visibility[Control::Chat as usize], 2);
         assert_eq!(read.virtual_mouse_sensitivity, 1.5);
         assert_eq!(read.layouts[0], settings.layouts[0]);
+    }
+
+    /// The Zoom button stays under the hub's button whichever way up the phone is held: the
+    /// camera cutout's strip, on the left one way and on the right the other, does not move it
+    /// (it used to push it out from under the hub when the housing was on its side). Every
+    /// other control at that edge still keeps out of the strip, and so does a Zoom button the
+    /// player placed.
+    #[test]
+    fn the_zoom_button_stays_under_the_hub_whichever_way_the_phone_is_turned() {
+        let mut touch = TouchControls::default();
+        touch.viewport(2532, 1170);
+        touch.zoom_in_app = true;
+        touch.zoom_available = true;
+        let place = |t: &TouchControls| t.placement(Control::Zoom).rect(t.aspect());
+        let flat = place(&touch);
+        assert!(flat[0] >= 0.0 && flat[0] < 0.01, "{flat:?}");
+        // The housing on the left, then the phone turned over: on the right. The home bar's
+        // strip is at the bottom either way.
+        for insets in [[177, 0, 0, 63], [0, 0, 177, 63]] {
+            touch.safe_insets(2532, 1170, insets);
+            assert_eq!(place(&touch), flat, "{insets:?}");
+        }
+        let strip = 177.0 / 2532.0;
+        touch.safe_insets(2532, 1170, [177, 0, 0, 63]);
+        let joystick = touch.placement(Control::Move).rect(touch.aspect());
+        assert!(joystick[0] >= strip - 1e-5, "{joystick:?}");
+        let mode = touch.settings.mode.index();
+        touch.settings.layouts[mode][Control::Zoom as usize].center = [0.03, 0.5];
+        let moved = place(&touch);
+        assert!(moved[0] >= strip - 1e-5, "{moved:?}");
+    }
+
+    /// The mods' buttons: Zoom's under the hub at the left edge, a tap for on and a tap for
+    /// off (or held); the two waypoint buttons right of the top row, taps. Each is there only
+    /// while a mod it is for is in the app and on (and in the editor while one is in the app),
+    /// and a layout saved before them loads whole with them at their places.
+    #[test]
+    fn the_zoom_and_waypoint_buttons_show_with_their_mods_and_join_old_layouts() {
+        let mut touch = TouchControls::default();
+        touch.viewport(2532, 1170);
+        let mods = [Control::Zoom, Control::Waypoints, Control::AddWaypoint];
+        // An app without the mods: none is there, nor in the editor, whatever else is said.
+        touch.zoom_available = true;
+        touch.waypoints_available = true;
+        for control in mods {
+            assert!(!touch.visible(control), "{control:?}");
+        }
+        touch.open_editor();
+        for control in mods {
+            assert!(!touch.visible(control), "{control:?}");
+            assert!(!touch.palette().contains(&control), "{control:?}");
+        }
+        touch.cancel_editor();
+        touch.zoom_available = false;
+        touch.waypoints_available = false;
+        // The mods in the app, turned off: none is there, and a touch where one would be isn't
+        // its.
+        touch.zoom_in_app = true;
+        touch.waypoints_in_app = true;
+        for control in mods {
+            assert!(!touch.visible(control), "{control:?}");
+        }
+        let zoom = touch.settings.placement(Control::Zoom).center;
+        touch.update(1, zoom, true, false);
+        assert!(!touch.zoom_held());
+        touch.update(1, zoom, false, true);
+        touch.clear();
+        // With them: there, the same size as the top row's, apart from each other and from it.
+        touch.zoom_available = true;
+        touch.waypoints_available = true;
+        let row = [
+            Control::Debug,
+            Control::Chat,
+            Control::Pause,
+            Control::Settings,
+            Control::Perspective,
+            Control::Waypoints,
+            Control::AddWaypoint,
+        ];
+        let rects: Vec<_> = row
+            .iter()
+            .map(|c| touch.placement(*c).rect(touch.aspect()))
+            .collect();
+        for pair in rects.windows(2) {
+            assert!(pair[0][0] + pair[0][2] <= pair[1][0] + 0.0001, "{rects:?}");
+            assert_eq!(pair[0][1], pair[1][1]);
+            assert_eq!(pair[0][3], pair[1][3]);
+        }
+        assert!(rects[6][0] + rects[6][2] <= 1.0);
+        // The zoom button: at the left edge, close under the hub's button (which ends 0.09
+        // down a phone's screen) and above where the Coordinates HUD starts (58 GUI pixels
+        // down: 0.198 of a phone's height), on the screen, the row's size.
+        let glass = touch.placement(Control::Zoom).rect(touch.aspect());
+        assert!(glass[0] >= 0.0 && glass[0] < 0.01, "{glass:?}");
+        assert!(
+            glass[1] > 0.09 && glass[1] < 0.11 && glass[1] + glass[3] < 0.19,
+            "{glass:?}"
+        );
+        assert_eq!(glass[3], rects[0][3]);
+        // A tap: zoomed until the next tap, and nothing else pressed.
+        touch.update(1, zoom, true, false);
+        assert!(touch.zoom_held());
+        assert!(matches!(touch.fingers[&1].0, Role::Ignore));
+        assert_eq!(touch.poll_state().triggers, [0.0; 2]);
+        touch.update(1, [zoom[0] + 0.01, zoom[1]], false, false);
+        assert!(touch.zoom_held());
+        touch.update(1, zoom, false, true);
+        assert!(touch.zoom_held());
+        // The next finger gets the same number: looking around with it isn't the button.
+        touch.update(1, [0.5, 0.5], true, false);
+        touch.update(1, [0.5, 0.5], false, true);
+        touch.poll_state();
+        assert!(touch.zoom_held());
+        touch.update(2, zoom, true, false);
+        assert!(!touch.zoom_held());
+        touch.update(2, zoom, false, true);
+        assert!(!touch.zoom_held());
+        // Held longer than a tap: zoomed for as long as the finger is down.
+        touch.update(3, zoom, true, false);
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+        touch.zoom_finger = Some((3, long_ago));
+        assert!(touch.zoom_held());
+        touch.update(3, zoom, false, true);
+        assert!(!touch.zoom_held());
+        // And the finger that walks or looks next, with that number, doesn't zoom.
+        touch.update(3, [0.5, 0.5], true, false);
+        assert!(!touch.zoom_held());
+        touch.update(3, [0.5, 0.5], false, true);
+        touch.poll_state();
+        // An end that was never heard: the number's next finger still isn't the button.
+        touch.update(4, zoom, true, false);
+        touch.fingers.remove(&4);
+        touch.update(4, [0.5, 0.5], true, false);
+        assert!(!touch.zoom_held());
+        touch.update(4, [0.5, 0.5], false, true);
+        touch.poll_state();
+        assert!(!touch.zoom_held());
+        // A finger left down when the controls are cleared (a screen opened) lets go.
+        touch.update(2, zoom, true, false);
+        assert!(touch.zoom_held());
+        touch.clear();
+        assert!(!touch.zoom_held());
+        // Taps: the list, a new waypoint.
+        for (control, list) in [(Control::Waypoints, true), (Control::AddWaypoint, false)] {
+            let point = touch.settings.placement(control).center;
+            touch.update(3, point, true, false);
+            touch.update(3, point, false, true);
+            assert_eq!(touch.waypoints_requested, list);
+            assert_eq!(touch.add_waypoint_requested, !list);
+            touch.clear();
+            assert!(!touch.waypoints_requested && !touch.add_waypoint_requested);
+        }
+        // Hidden by the player in the editor's list: hidden, the mod or not.
+        touch.settings.button_visibility[Control::Zoom as usize] = 2;
+        assert!(!touch.visible(Control::Zoom));
+        touch.settings.button_visibility[Control::Zoom as usize] = 0;
+        // The editor shows all three to be placed, the mods on or not.
+        touch.zoom_available = false;
+        touch.waypoints_available = false;
+        touch.open_editor();
+        for control in mods {
+            assert!(touch.visible(control), "{control:?}");
+            assert!(touch.palette().contains(&control), "{control:?}");
+        }
+        // The editor's list: every control of this app, in order, each in a place of its own
+        // on the screen (the nineteen of an app with all of them too).
+        for voice in [false, true] {
+            touch.voice_in_app = voice;
+            let listed = touch.palette();
+            assert_eq!(listed.len(), if voice { 19 } else { 18 });
+            let places: Vec<_> = (0..listed.len()).map(editor::palette_rect).collect();
+            for (i, a) in places.iter().enumerate() {
+                assert!(
+                    a[0] >= 0.0 && a[0] + a[2] <= 1.0 && a[1] + a[3] <= 1.0,
+                    "{a:?}"
+                );
+                for b in &places[i + 1..] {
+                    let apart = a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0];
+                    assert!(
+                        apart || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1],
+                        "{a:?} {b:?}"
+                    );
+                }
+            }
+        }
+        touch.voice_in_app = false;
+        // A phone held upright: the row's seven, and its eight with the microphone, none
+        // touching the next, all on the screen; without the mods the five are where they were.
+        let mut tall = TouchControls::default();
+        (tall.voice_in_app, tall.waypoints_in_app) = (true, true);
+        tall.viewport(480, 854);
+        let five: Vec<_> = row[..5]
+            .iter()
+            .map(|c| tall.placement(*c).center[0])
+            .collect();
+        assert_eq!(five, [0.18, 0.34, 0.50, 0.66, 0.82]);
+        tall.waypoints_available = true;
+        for voice in [false, true] {
+            tall.voice_available = voice;
+            let shown: Vec<Control> = std::iter::once(Control::Voice)
+                .filter(|_| voice)
+                .chain(row)
+                .collect();
+            let rects: Vec<_> = shown
+                .iter()
+                .map(|c| tall.placement(*c).rect(tall.aspect()))
+                .collect();
+            for pair in rects.windows(2) {
+                assert!(pair[0][0] + pair[0][2] < pair[1][0], "{voice} {rects:?}");
+            }
+            let last = rects[rects.len() - 1];
+            assert!(
+                rects[0][0] >= 0.0 && last[0] + last[2] <= 1.0,
+                "{voice} {rects:?}"
+            );
+        }
+        // An iPad: the row with every button stands apart, on the screen.
+        let mut pad = TouchControls::default();
+        (pad.voice_in_app, pad.waypoints_in_app) = (true, true);
+        pad.viewport(2048, 1536);
+        pad.voice_available = true;
+        pad.waypoints_available = true;
+        let rects: Vec<_> = std::iter::once(Control::Voice)
+            .chain(row)
+            .map(|c| pad.placement(c).rect(pad.aspect()))
+            .collect();
+        for pair in rects.windows(2) {
+            assert!(pair[0][0] + pair[0][2] < pair[1][0], "{rects:?}");
+        }
+        assert!(
+            rects[0][0] >= 0.0 && rects[7][0] + rects[7][2] <= 1.0,
+            "{rects:?}"
+        );
+        // A layout saved with fifteen controls (Shared Worlds'): every one kept, the three
+        // added at their places, shown by default.
+        let settings = Settings::default();
+        let mut old = serde_json::to_value(&settings).unwrap();
+        for row in old["layouts"].as_array_mut().unwrap() {
+            row.as_array_mut().unwrap().truncate(15);
+        }
+        old["button_visibility"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(15);
+        old["layouts"][0][Control::Voice as usize]["center"] = serde_json::json!([0.3, 0.4]);
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(
+            restored.layouts[0][Control::Voice as usize].center,
+            [0.3, 0.4]
+        );
+        for control in mods {
+            for mode in 0..3 {
+                assert_eq!(
+                    restored.layouts[mode][control as usize],
+                    settings.layouts[mode][control as usize]
+                );
+            }
+            assert_eq!(restored.button_visibility[control as usize], 0);
+        }
+        assert_eq!(
+            settings.layouts[0][Control::Waypoints as usize].center,
+            [0.62, 0.055]
+        );
+        assert_eq!(
+            settings.layouts[0][Control::AddWaypoint as usize].center,
+            [0.66, 0.055]
+        );
+        assert_eq!(
+            settings.layouts[0][Control::Zoom as usize].center,
+            [0.0225, 0.135]
+        );
+        // A layout saved by an earlier 1.0.0, whose zoom button was a little lower under the
+        // hub, or in the top row, and never moved: it takes its place. One the player placed
+        // stays.
+        let mut first = serde_json::to_value(&settings).unwrap();
+        first["layouts"][0][Control::Zoom as usize]["center"] = serde_json::json!([0.035, 0.17]);
+        first["layouts"][1][Control::Zoom as usize]["center"] = serde_json::json!([0.2, 0.3]);
+        first["layouts"][2][Control::Zoom as usize]["center"] = serde_json::json!([0.34, 0.055]);
+        let moved: Settings = serde_json::from_value(first).unwrap();
+        assert_eq!(
+            moved.layouts[0][Control::Zoom as usize].center,
+            [0.0225, 0.135]
+        );
+        assert_eq!(moved.layouts[1][Control::Zoom as usize].center, [0.2, 0.3]);
+        assert_eq!(
+            moved.layouts[2][Control::Zoom as usize].center,
+            [0.0225, 0.135]
+        );
     }
 }
