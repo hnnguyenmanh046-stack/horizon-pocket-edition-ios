@@ -27,15 +27,16 @@ fn abp_tick(game: &mut crate::game::Game<'_>) {
             pos: t.pos,
             face: t.face,
             point: t.point,
+            inside: false,
         };
         if game.remote_block_reacts(&hit, held.as_ref()).0.consumes_action() {
             continue;
         }
         let at = t.placement();
         let before = game.world.block(at[0], at[1], at[2]);
-        let kept = std::mem::replace(&mut game.tick_hit, Some(Some(hit)));
-        game.remote_use();
-        game.tick_hit = kept;
+        let kept = game.tick_hit.replace(Some(Some(hit)));
+        game.remote_use(mod_api::InteractionAttempt::Press);
+        game.tick_hit.set(kept);
         if game.world.block(at[0], at[1], at[2]) != before {
             m::placed(&t, at, player);
         }

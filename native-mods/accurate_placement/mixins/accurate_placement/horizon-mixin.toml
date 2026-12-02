@@ -1,6 +1,6 @@
 [mod]
 id = "accurate_placement"
-version = "1.0.3"
+version = "1.0.7"
 priority = 100
 
 [compatibility]
@@ -27,7 +27,7 @@ bindings = [
 [[injection]]
 id = "tick"
 kind = "HEAD"
-target = "horizon_client::game::remote::Game<'_>::remote_send_carried"
+target = "horizon_client::game::remote::Game<'_>::remote_tick_using"
 helper = "tick.rs"
 bindings = [
   { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },

@@ -10,16 +10,22 @@ fn abp_frame(game: &mut crate::game::Game<'_>) {
         m::reset();
         return;
     };
-    // Only in your own worlds: on a remote server the game's own placing rate applies.
-    let allowed = settings.enabled && game.native_on(m::ID) && game.integrated.is_some();
-    let held = match game.held() {
-        Some(stack) => Some(stack.clone()),
-        None => game.offhand.clone(),
+    // A building aid: on in your own worlds and on servers, off from Options > Mods.
+    let allowed = settings.enabled && game.native_on(m::ID);
+    // The block to place: the main hand's when it is a block, else the off hand's
+    // (so a block in the left hand works while the right holds something else).
+    let is_block = |game: &crate::game::Game<'_>, s: &Option<crate::game::ItemStack>| {
+        s.as_ref()
+            .and_then(|s| game.items().get(&s.item))
+            .is_some_and(|i| i.block.is_some())
     };
-    let block_item = held
-        .as_ref()
-        .and_then(|s| game.items().get(&s.item))
-        .is_some_and(|i| i.block.is_some());
+    let main = game.held().cloned();
+    let held = if is_block(game, &main) {
+        main
+    } else {
+        game.offhand.clone()
+    };
+    let block_item = is_block(game, &held);
     let mut down = allowed
         && block_item
         && game.right
