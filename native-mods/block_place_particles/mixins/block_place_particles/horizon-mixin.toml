@@ -1,6 +1,6 @@
 [mod]
 id = "block_place_particles"
-version = "0.1.1"
+version = "0.1.2"
 priority = 100
 
 # The commit it was tested on.

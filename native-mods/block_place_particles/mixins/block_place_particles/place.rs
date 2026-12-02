@@ -49,7 +49,7 @@ fn block_place_particles_place(
             state: Some(state),
             at,
             spread: velocity,
-            speed: 1.0,
+            speed: [1.0; 3],
             count: 0,
             randomization: 0,
         });
