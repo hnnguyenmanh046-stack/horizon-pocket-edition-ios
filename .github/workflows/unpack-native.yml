@@ -1,0 +1,29 @@
+name: unpack-native-mods
+on:
+  push:
+    branches: [bikini]
+    paths: ['26.2_hung_2.zip']
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/u && mkdir /tmp/u
+          unzip -q 26.2_hung_2.zip -d /tmp/u
+          src="/tmp/u/26.2 hung"
+          for pair in accurate_placement-1.0.3:accurate_placement fair_freecam:fair_freecam freelook-0.3.1:freelook item_physic_lite-0.1.0:item_physic_lite jei:jei minimap-2.0.0:minimap; do
+            from="${pair%%:*}"; to="${pair##*:}"
+            rm -rf "native-mods/$to"
+            cp -r "$src/$from" "native-mods/$to"
+          done
+          git rm -q 26.2_hung_2.zip
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add native-mods
+          git commit -m "Unpack native mods"
+          git push
