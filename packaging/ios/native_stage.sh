@@ -15,7 +15,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-MIXINS_GIT=https://github.com/horizon-rust/horizon-mixins
+MIXINS_GIT=https://github.com/arismoko/horizon-mixins
 # Starling's (packaging/android/native_build.sh MIXINS_REV), which is Horizon's launcher's.
 MIXINS_REV=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' "$here/../android/native_build.sh")
 
