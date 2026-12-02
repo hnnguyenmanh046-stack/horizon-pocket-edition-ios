@@ -102,7 +102,7 @@ jobs:
           set -euo pipefail
           rev=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' packaging/android/native_build.sh)
           tools=$HOME/.cache/starling-native/mixins-${rev:0:12}
-          [ -x "$tools/bin/horizon-mixins" ] || cargo install --locked --git https://github.com/arismoko/horizon-mixins
+          [ -x "$tools/bin/horizon-mixins" ] || cargo install --locked --git https://github.com/arismoko/horizon-mixins --rev "$rev" --root "$tools" horizon-mixins-cli
           cargo check -p horizon-client --lib
 
   check:
