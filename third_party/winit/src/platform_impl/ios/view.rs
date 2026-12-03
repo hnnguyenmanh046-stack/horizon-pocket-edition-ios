@@ -9,9 +9,10 @@ use objc2_foundation::{CGFloat, CGPoint, CGRect, MainThreadMarker, NSObject, NSS
 use objc2_ui_kit::{
     UICoordinateSpace, UIDevice, UIEvent, UIForceTouchCapability, UIGestureRecognizer,
     UIGestureRecognizerDelegate, UIGestureRecognizerState, UIHoverGestureRecognizer, UIKeyInput,
-    UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIResponder,
-    UIRotationGestureRecognizer, UITapGestureRecognizer, UITextInputTraits, UITouch, UITouchPhase,
-    UITouchType, UITraitEnvironment, UIUserInterfaceIdiom, UIView,
+    UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPointerInteraction,
+    UIPointerInteractionDelegate, UIPointerRegion, UIPointerStyle, UIPress, UIPressesEvent,
+    UIResponder, UIRotationGestureRecognizer, UITapGestureRecognizer, UITextInputTraits, UITouch,
+    UITouchPhase, UITouchType, UITraitEnvironment, UIUserInterfaceIdiom, UIView,
 };
 
 use super::app_state::{self, EventWrapper};
@@ -390,6 +391,30 @@ declare_class!(
     unsafe impl UITextInputTraits for WinitView {
     }
 
+    unsafe impl UIPointerInteractionDelegate for WinitView {
+        /// Horizon PE: while the game holds the mouse (`mouse.captured`, the capture the app
+        /// asks for when the mouse plays), the system's pointer hides over this view
+        /// (`hiddenPointerStyle`, public since iOS 13.4, so it works on iOS 16, 18, 27 and
+        /// in between); when the mouse is free the pointer comes back, for the menus.
+        /// Boardwalk's launchers (Hynis) and SDL do the same on their game views. This joins
+        /// `prefersPointerLocked` (view_controller.rs), which UIKit honors where it can;
+        /// where it does not (a lock the OS does not give, an iOS before it exists), this is
+        /// what hides the pointer.
+        #[allow(non_snake_case)]
+        #[method_id(pointerInteraction:styleForRegion:)]
+        unsafe fn pointerInteraction_styleForRegion(
+            &self,
+            _interaction: &UIPointerInteraction,
+            _region: &UIPointerRegion,
+        ) -> Option<Retained<UIPointerStyle>> {
+            if self.ivars().mouse.captured() {
+                Some(unsafe { UIPointerStyle::hiddenPointerStyle(MainThreadMarker::from(self)) })
+            } else {
+                None
+            }
+        }
+    }
+
     unsafe impl UIKeyInput for WinitView {
         #[method(hasText)]
         fn has_text(&self) -> bool {
@@ -439,6 +464,19 @@ impl WinitView {
             )
         };
         this.addGestureRecognizer(&hover);
+
+        // Horizon PE: this view is the pointer interaction's delegate, so the system's
+        // pointer hides here while the mouse is captured (`UIPointerStyle::hiddenPointerStyle`
+        // in `pointerInteraction:styleForRegion:` above) and returns when it is not. The view
+        // keeps the interaction alive; the interaction keeps the delegate weakly, so the view
+        // and the interaction do not hold each other. iOS 13.4 and later.
+        let pointer_interaction = unsafe {
+            UIPointerInteraction::initWithDelegate(
+                mtm.alloc(),
+                Some(ProtocolObject::from_ref(&*this)),
+            )
+        };
+        unsafe { this.addInteraction(ProtocolObject::from_ref(&*pointer_interaction)) };
 
         if let Some(scale_factor) = window_attributes.platform_specific.scale_factor {
             this.setContentScaleFactor(scale_factor as _);
