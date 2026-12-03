@@ -28,6 +28,24 @@ The app requires iOS 16; pointer lock/GCMouse require iPadOS 14 and UIKey requir
 UIKit ultimately decides whether to honor lock requests. Touch/controller input remains the
 fallback when no supported mouse is present. No cursor warping or private API is used.
 
+## Hidden system pointer
+
+The system's pointer (the arrow a mouse or trackpad brings over the app on iPad, and any
+pointer a newer iOS draws on a phone) hides over the game view while the mouse is captured,
+and comes back when the app lets go, so the mouse can still reach the menus. A
+`UIPointerInteraction` on the view (public since iOS 13.4, so it covers iOS 16 through 27
+and beyond) answers `pointerInteraction:styleForRegion:` with
+`UIPointerStyle.hiddenPointerStyle` while captured and `nil` otherwise; the view is the
+delegate. This is what Boardwalk-based launchers (Hynis) and SDL do on their game views, and
+it joins `prefersPointerLocked`: where UIKit grants the lock (and hides the pointer itself)
+nothing changes, and where it does not (an iOS that refuses it, or one before the API) the
+hidden style is what hides the pointer. Phone idiom runs no pointer machinery, and a phone
+has no system pointer of its own anyway: `hardware_mouse.rs` keeps the app's own pointer
+there (the app draws it, `drawn_pointer`). Boardwalk's `UIPointerInteraction
+_updateInteractionIsEnabled` swizzle (from TrollPad, private API) is deliberately not
+ported, so this patch still uses no private API. Fingers are unaffected: a pointer
+interaction only engages indirect pointer events.
+
 Remove this patch when the project's chosen upstream winit version implements equivalent
 UIKit hardware keyboard and relative mouse/pointer-lock behavior, after physical-device tests.
 
