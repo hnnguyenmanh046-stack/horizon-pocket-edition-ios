@@ -1,0 +1,69 @@
+name: migrate-to-new-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Upstream release tag to move to"
+        default: "v1.1.4-shared-worlds-mods"
+      from_branch:
+        description: "Your branch with your mods"
+        default: "bikini"
+      new_branch:
+        description: "New branch to create"
+        default: "v114"
+
+permissions:
+  contents: write
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      OLD: ${{ inputs.from_branch }}
+      NEW: ${{ inputs.new_branch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.from_branch }}
+          fetch-depth: 0
+
+      - name: Build the new branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git remote add upstream https://github.com/shopifygav222/horizon-pocket-edition-ios.git
+          git fetch --depth=1 upstream "refs/tags/${TAG}:refs/tags/up-${TAG}"
+
+          rm -rf /tmp/mine && mkdir /tmp/mine
+          cp -R native-mods /tmp/mine/native-mods
+
+          git checkout -q -B "$NEW"
+          # everything from the new release...
+          git rm -rq --ignore-unmatch .
+          git checkout -q "up-${TAG}" -- .
+          # ...but keep your own workflows (a workflow file can't be changed from here)
+          rm -rf .github/workflows
+          git checkout -q "$OLD" -- .github/workflows
+
+          # your mods: every folder of yours the release does not have
+          for d in /tmp/mine/native-mods/*/; do
+            n=$(basename "$d")
+            if [ ! -e "native-mods/$n" ]; then
+              cp -R "$d" "native-mods/$n"
+              echo "kept your mod: $n"
+            fi
+          done
+
+          # horizon-mixins: the public mirror instead of the private repository
+          sed -i 's#https://github.com/horizon-rust/horizon-mixins#https://github.com/arismoko/horizon-mixins#' \
+            packaging/android/native_build.sh packaging/ios/native_stage.sh
+          grep -n "MIXINS_GIT=" packaging/android/native_build.sh packaging/ios/native_stage.sh
+
+          git add -A
+          git commit -q -m "Move to ${TAG}, keep my mods"
+          git push origin "$NEW"
+          echo "Done: branch $NEW"
