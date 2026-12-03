@@ -8,7 +8,7 @@ use std::sync::Mutex;
 /// The mod's id: its row in Options > Mods.
 pub const ID: &str = "litematica_lite";
 pub const NAME: &str = "Litematica Lite";
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.1.1";
 pub const DESCRIPTION: &str =
     "Shows a .litematic schematic as boxes: blue = missing, red = wrong block. /schem";
 
@@ -422,6 +422,8 @@ pub struct State {
     pub origin: [i32; 3],
     pub radius: i32,
     pub shown: bool,
+    /// What the last materials check found, for the settings page.
+    pub summary: String,
 }
 
 pub static STATE: Mutex<State> = Mutex::new(State {
@@ -429,6 +431,7 @@ pub static STATE: Mutex<State> = Mutex::new(State {
     origin: [0; 3],
     radius: 16,
     shown: true,
+    summary: String::new(),
 });
 
 pub const MIN_RADIUS: i32 = 4;
@@ -557,6 +560,97 @@ pub fn tally(
     out
 }
 
+/// The folder the schematics are read from.
+#[cfg(not(test))]
+pub fn folder() -> std::path::PathBuf {
+    std::env::current_dir().unwrap_or_default().join("schematics")
+}
+
+/// The names (without `.litematic`) of the files in `folder`, sorted.
+#[cfg(not(test))]
+pub fn names(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_suffix(".litematic").map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The block under a camera at `position`.
+pub fn feet(position: [f64; 3]) -> [i32; 3] {
+    [position[0].floor() as i32, position[1].floor() as i32, position[2].floor() as i32]
+}
+
+/// The name after `current` in `names`, wrapping; the first when `current` is not there.
+pub fn next_name(names: &[String], current: Option<&str>) -> Option<String> {
+    let at = current.and_then(|c| names.iter().position(|n| n == c));
+    let next = match at {
+        Some(i) => (i + 1) % names.len().max(1),
+        None => 0,
+    };
+    names.get(next).cloned()
+}
+
+/// Makes `schematic` the loaded one with its lowest corner at `at`; the line to tell the player.
+pub fn install(schematic: Schematic, at: [i32; 3]) -> String {
+    let message = format!(
+        "Loaded {}: {} blocks, {}x{}x{}, placed at your feet.",
+        schematic.name,
+        schematic.blocks.len(),
+        schematic.size[0],
+        schematic.size[1],
+        schematic.size[2]
+    );
+    let mut st = state();
+    st.origin = [at[0] - schematic.min[0], at[1] - schematic.min[1], at[2] - schematic.min[2]];
+    st.placed = Some(Placed::new(schematic));
+    st.shown = true;
+    st.summary.clear();
+    message
+}
+
+pub const RADII: [i32; 5] = [8, 16, 24, 32, 48];
+
+/// The settings buttons, in the order `click` numbers them.
+pub fn labels() -> Vec<String> {
+    let st = state();
+    let on = |v: bool| if v { "ON" } else { "OFF" };
+    let loaded = st.placed.as_ref().map(|p| p.schematic.name.as_str());
+    vec![
+        format!("Boxes: {}", on(st.shown)),
+        format!("Radius: {}", st.radius),
+        format!("Schematic (tap = next file): {}", loaded.unwrap_or("none")),
+        "Move schematic to my feet".to_owned(),
+        if st.summary.is_empty() {
+            "Check materials".to_owned()
+        } else {
+            format!("Check materials: {}", st.summary)
+        },
+        "Unload schematic".to_owned(),
+    ]
+}
+
+/// The radius after `radius` in `RADII`, wrapping.
+pub fn next_radius(radius: i32) -> i32 {
+    RADII.iter().copied().find(|r| *r > radius).unwrap_or(RADII[0])
+}
+
+/// One line for the settings page from `tally` rows.
+pub fn summary(rows: &[(String, u32, u32)]) -> String {
+    let missing: u32 = rows.iter().map(|r| r.2).sum();
+    if missing == 0 {
+        return "nothing missing".to_owned();
+    }
+    let top: Vec<String> = rows.iter().filter(|r| r.2 > 0).take(3).map(|r| format!("{} {}", r.2, r.0)).collect();
+    format!("{missing} missing ({})", top.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,6 +671,21 @@ mod tests {
         assert_eq!(safe_name("a/b"), None);
         assert_eq!(safe_name("..x"), None);
         assert_eq!(safe_name("house.litematic"), Some("house".into()));
+    }
+
+    #[test]
+    fn settings_helpers() {
+        let n = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(next_name(&n, None), Some("a".into()));
+        assert_eq!(next_name(&n, Some("a")), Some("b".into()));
+        assert_eq!(next_name(&n, Some("b")), Some("a".into()));
+        assert_eq!(next_name(&[], None), None);
+        assert_eq!(next_radius(16), 24);
+        assert_eq!(next_radius(48), 8);
+        assert_eq!(feet([1.5, -0.2, 3.0]), [1, -1, 3]);
+        assert_eq!(labels().len(), 6);
+        assert_eq!(summary(&[("stone".into(), 5, 0)]), "nothing missing");
+        assert_eq!(summary(&[("stone".into(), 5, 3), ("dirt".into(), 2, 1)]), "4 missing (3 stone, 1 dirt)");
     }
 
     #[test]

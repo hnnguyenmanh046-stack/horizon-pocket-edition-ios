@@ -6,9 +6,7 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
         return;
     }
     *ran = true;
-    let folder = std::env::current_dir()
-        .unwrap_or_default()
-        .join("schematics");
+    let folder = m::folder();
     let cmd = match m::parse_command(&words[1..]) {
         Ok(cmd) => cmd,
         Err(e) => {
@@ -16,15 +14,7 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
             return;
         }
     };
-    let feet = || {
-        game.camera().map(|c| {
-            [
-                c.position[0].floor() as i32,
-                c.position[1].floor() as i32,
-                c.position[2].floor() as i32,
-            ]
-        })
-    };
+    let feet = || game.camera().map(|c| m::feet(c.position));
     let mut say: Vec<String> = Vec::new();
     match cmd {
         m::Command::Help => say.extend(m::HELP.iter().map(|s| s.to_string())),
