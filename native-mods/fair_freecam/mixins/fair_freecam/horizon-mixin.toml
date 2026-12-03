@@ -1,6 +1,6 @@
 [mod]
 id = "fair_freecam"
-version = "1.2.0"
+version = "1.2.3"
 priority = 100
 
 # The commit it was tested on. Besides Horizon's native hook points it hooks
@@ -14,6 +14,15 @@ id = "runtime"
 file = "crates/horizon-client/src/game.rs"
 name = "fair_freecam"
 source = "runtime.rs"
+
+# The freeze gate lives with the motion tick, which the game's state cannot
+# reach: the game's tick writes it, the motion tick reads it.
+[[module]]
+id = "gate"
+file = "crates/horizon-client/src/motion.rs"
+name = "fair_freecam_gate"
+source = "gate.rs"
+visibility = "pub"
 
 # --- Horizon's native hook points ---
 
@@ -119,6 +128,15 @@ helper = "hand.rs"
 bindings = []
 
 # --- The player stays put: no movement, no clicks ---
+
+# The player's whole simulation tick is skipped while the camera flies, so the
+# touch stick and the pad cannot walk the body.
+[[injection]]
+id = "freeze"
+kind = "HEAD"
+cancellable = true
+target = "horizon_client::motion::MotionWorld<'_,'_,'_>::controlled_simulation_tick_with_sprint_window"
+helper = "freeze.rs"
 
 [[injection]]
 id = "tick"

@@ -25,9 +25,9 @@ fn freecam_camera(
         back: held(K::KeyS),
         left: held(K::KeyA),
         right: held(K::KeyD),
-        up: held(K::Space),
-        down: held(K::ShiftLeft),
-        fast: held(K::ControlLeft),
+        up: held(K::Space) && fc::seen_held(0),
+        down: held(K::ShiftLeft) && fc::seen_held(1),
+        fast: held(K::ControlLeft) && fc::seen_held(2),
     };
     let settings = {
         let game = &*game;

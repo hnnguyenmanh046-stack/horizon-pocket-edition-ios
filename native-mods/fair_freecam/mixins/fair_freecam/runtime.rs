@@ -1,4 +1,4 @@
-// Fair Freecam for Horizon: press the key (F4 by default) to leave your body and
+// Fair Freecam for Horizon: press the key (I by default) to leave your body and
 // fly the camera freely while your player stays where it is. Press it again
 // to snap back. WASD moves, Space goes up, Shift down, Ctrl flies faster,
 // and the mouse wheel changes the speed while flying. In fair play mode the
@@ -12,12 +12,12 @@ use std::time::Instant;
 
 /// The mod's id: its settings folder and its key's line.
 pub const ID: &str = "fair_freecam";
-pub const VERSION: &str = "1.2.0";
+pub const VERSION: &str = "1.2.2";
 pub const DESCRIPTION: &str =
     "Press a key to fly the camera freely while your player stays put, with an optional fair play mode.";
 /// The key's name, and its default.
 pub const KEY: &str = "toggle";
-pub const DEFAULT_KEY: &str = "key.keyboard.f4";
+pub const DEFAULT_KEY: &str = "key.keyboard.i";
 /// Said in chat when the key is pressed on a server with the setting off.
 pub const SERVER_OFF: &str =
     "Fair Freecam is off on servers. Turn it on in Options > Mods > Fair Freecam > Settings.";
@@ -146,6 +146,9 @@ struct State {
     /// The movement keys taken from the player for the current tick, one bit
     /// each, to give back after it.
     stash: u8,
+    /// Space, Shift and Ctrl as the key events said: Some(false) once let go.
+    /// A touch button can leave the held-key set stuck, the events cannot.
+    seen: [Option<bool>; 3],
 }
 
 thread_local! {
@@ -183,7 +186,28 @@ pub fn start(position: [f64; 3], yaw: f32, pitch: f32) {
 
 /// Back to the player.
 pub fn stop() {
-    STATE.with_borrow_mut(|s| s.cam = None);
+    STATE.with_borrow_mut(|s| {
+        s.cam = None;
+        s.seen = [None; 3];
+    });
+}
+
+/// A key event (name as the game's mappings spell it): Space, left Shift and
+/// left Ctrl are remembered as pressed or let go of.
+pub fn note_key(name: &str, pressed: bool) {
+    let slot = match name {
+        "key.keyboard.space" => 0,
+        "key.keyboard.left.shift" => 1,
+        "key.keyboard.left.control" => 2,
+        _ => return,
+    };
+    STATE.with_borrow_mut(|s| s.seen[slot] = Some(pressed));
+}
+
+/// Whether the key events leave Space (0), Shift (1) or Ctrl (2) held: true
+/// while no event was seen, so a keyboard that sends none still works.
+pub fn seen_held(slot: usize) -> bool {
+    STATE.with_borrow(|s| s.seen[slot].unwrap_or(true))
 }
 
 /// A mouse turn (`Entity.turn`'s deltas): true when the free camera took it,

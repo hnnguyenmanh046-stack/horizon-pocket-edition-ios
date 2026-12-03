@@ -13,7 +13,10 @@ fn freecam_tick(game: &mut crate::game::Game<'_>) {
         K::ShiftLeft,
         K::ControlLeft,
     ];
-    if !crate::game::fair_freecam::active() {
+    let active = crate::game::fair_freecam::active();
+    // Written every tick, so a lost exit clears itself within a tick.
+    horizon_client::motion::fair_freecam_gate::set_freeze(active);
+    if !active {
         return;
     }
     let mut taken = 0u8;
