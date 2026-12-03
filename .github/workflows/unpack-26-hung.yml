@@ -1,0 +1,51 @@
+name: unpack-26-hung
+
+on:
+  push:
+    branches: [bikini]
+    paths: ['26_hung.zip']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+
+      - name: Unpack 26_hung.zip into native-mods
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/u && mkdir /tmp/u
+          unzip -q 26_hung.zip -d /tmp/u
+          rm -rf /tmp/u/__MACOSX
+          n=0
+          while IFS= read -r f; do
+            d=$(dirname "$f")
+            id=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "$f")
+            echo "mod $id <- ${d#/tmp/u/}"
+            rm -rf "native-mods/$id"
+            mkdir -p "native-mods/$id"
+            cp -R "$d"/. "native-mods/$id"/
+            n=$((n+1))
+          done < <(find /tmp/u -name horizon-native.json)
+          if [ "$n" -eq 0 ]; then echo "No horizon-native.json found in the zip"; exit 1; fi
+          echo "Unpacked $n mod(s)"
+
+      - name: Commit
+        shell: bash
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add native-mods
+          if git diff --cached --quiet; then
+            echo "Nothing changed"
+          else
+            git commit -m "Unpack 26_hung.zip into native-mods"
+            git push
+          fi
