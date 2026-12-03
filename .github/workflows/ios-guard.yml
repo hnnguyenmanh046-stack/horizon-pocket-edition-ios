@@ -97,6 +97,7 @@ jobs:
           cargo clippy --keep-going -p horizon-client -p horizon-gamecontroller --lib --bins -- -D warnings
           cargo clippy --keep-going -p horizon-ios-game --bins -- -D warnings
           cargo clippy --keep-going -p horizon-ios-prepare --all-targets -- -D warnings
+          cargo clippy --keep-going -p horizon-friends -p horizon-relay -p horizon-voice --all-targets -- -D warnings
 
   desktop-gpu:
     runs-on: ubuntu-latest
@@ -143,19 +144,41 @@ jobs:
         run: |
           cargo test -p horizon-ios-prepare
           cargo test -p horizon-gamecontroller
+          # This edition's controller buttons (the mods', drop on B, no opener for the radial menu).
+          cargo test -p horizon-client-input --lib -- gamepad::
           # The frame cap on an iPhone's screen: the screen asked for the cap's rate paces it.
-          cargo test -p horizon-client-input --lib -- display_pacing::
+          cargo test -p horizon-client-input --lib -- display_pacing:: cap_pacing::
           # A phone's shader packs: terrain's depth pass and its two parts in one program
           # (Starling's fix after 0.9.0, which drew terrain without the pack).
           cargo test -p horizon-shaders --lib -- the_prepass_output_goes_past_the_varyings
-          cargo test -p horizon-client-render --lib -- auth:: android_controls keypad:: a_finger_scrolls_from_a_cycle_button_and_drags_a_slider an_ios_screen_reports_its_white_and_headroom hotbar_touch_is_generous_and_slides the_mods_pages_top_is_drawn_in_titled_parts the_native_game_page_says_which_game_runs the_compact_layout_is_kept_where_its_records_are_read
+          cargo test -p horizon-client-render --lib -- auth:: android_controls keypad:: a_finger_scrolls_from_a_cycle_button_and_drags_a_slider an_ios_screen_reports_its_white_and_headroom hotbar_touch_is_generous_and_slides the_mods_pages_top_is_drawn_in_titled_parts the_native_game_page_says_which_game_runs the_compact_layout_is_kept_where_its_records_are_read downloaded_controls_
+          # A server's pack loaded keeps the downloaded touch controls (read loose through the
+          # merged list of packs).
+          cargo test -p horizon-assets --lib -- a_loose_file_is_read_through_a_merged_list_as_from_its_folder
           # Every older mod's file may be downloaded by the Catalog, from wherever its entry says.
           cargo test -p starling-catalog --test catalog -- every_older_mod_file_the_ios_catalog_lists_may_be_downloaded
           # Every older mod's file, its authors' fetched, through the Catalog's install check.
           python3 tools/older_files.py "$RUNNER_TEMP/older-files"
-          HORIZON_OLDER_FILES="$RUNNER_TEMP/older-files" cargo test -p horizon-client-lib --lib -- ios_releases:: starling_releases:: preparer:: mod_builds:: catalog_page:: whats_new:: typed_text:: touch_mod_keys:: old_mod_settings:: virtual_mouse_ a_finger_scrolls_the_offers_both_ways the_fallback_index_parses the_buttons_tab_rows_are_hit_under_the_hotbar_magnifier the_layout_editor_has_only_the_controls_of_what_the_app_has
+          HORIZON_OLDER_FILES="$RUNNER_TEMP/older-files" cargo test -p horizon-client-lib --lib -- ios_releases:: starling_releases:: preparer:: mod_builds:: catalog_page:: whats_new:: typed_text:: touch_mod_keys:: stick_tests:: old_mod_settings:: virtual_mouse_ a_finger_scrolls_the_offers_both_ways the_fallback_index_parses the_buttons_tab_rows_are_hit_under_the_hotbar_magnifier the_layout_editor_has_only_the_controls_of_what_the_app_has
           # The older mods' patch generator: a function the Mods edition's own mods changed can be changed again.
           cargo test -p horizon-mod-api-gen --lib -- patch::applied_returns::
+      # Shared worlds: the crate itself (shared-worlds.yml also runs it against an S3 server), the
+      # title's screens, the in-game screen, the list, the host's login identity, the save's write
+      # count, and the friends tunnel and router guesses.
+      - name: Test shared worlds
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p horizon-shared-worlds
+          cargo test -p horizon-friends
+          cargo test -p horizon-relay --test tunnel --test udp
+          cargo test -p horizon-client-lib --lib -- title:: shared_screen:: friends_screen:: shared_worlds:: lan::conn:: save::write_count::
+      # Voice chat: its crate (voice.yml also builds it for the phones), the host's relay, the
+      # client's link, the screens and the microphone button.
+      - name: Test voice chat
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p horizon-voice
+          cargo test -p horizon-client-lib --lib -- lan::voice:: voice_net:: voice_screen:: game::voice::
 
   android:
     runs-on: ubuntu-latest

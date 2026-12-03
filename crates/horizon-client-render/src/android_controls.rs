@@ -195,7 +195,7 @@ enum Role {
 /// The factory top row from left to right, each control with its place (a fraction of the
 /// screen's width): the microphone, the five that were always there, and the two waypoint
 /// buttons.
-const TOP_ROW: [(Control, f32); 8] = [
+const TOP_ROW: [(Control, f32); 9] = [
     (Control::Voice, 0.38),
     (Control::Debug, 0.42),
     (Control::Chat, 0.46),
@@ -204,6 +204,8 @@ const TOP_ROW: [(Control, f32); 8] = [
     (Control::Perspective, 0.58),
     (Control::Waypoints, 0.62),
     (Control::AddWaypoint, 0.66),
+    // Horizon PE: the Bridge button, the row's last (`TouchControls::placement`).
+    (Control::Bridge, 0.70),
 ];
 
 pub struct TouchControls {
@@ -259,6 +261,11 @@ pub struct TouchControls {
     /// A waypoint button was tapped: the list of waypoints, a new waypoint here.
     pub waypoints_requested: bool,
     pub add_waypoint_requested: bool,
+    /// Horizon PE: the Bridge button was tapped: on, or off again (the game's `bridge_step`).
+    pub bridge_requested: bool,
+    /// Horizon PE: the game holds the view for bridging: the button shows it on, and a thumb
+    /// steering from Use or Attack turns nothing (a swipe to look still does, and ends it).
+    pub bridge_on: bool,
     /// The finger on the zoom button: zoomed in for as long as it stays down.
     zoom_finger: Option<(u64, Instant)>,
     /// Zoom left on by a tap of its button, until the next.
@@ -327,6 +334,8 @@ impl Default for TouchControls {
             voice_requested: false,
             waypoints_requested: false,
             add_waypoint_requested: false,
+            bridge_requested: false,
+            bridge_on: false,
             zoom_finger: None,
             zoom_latched: false,
             clicked: false,
@@ -633,13 +642,17 @@ impl TouchControls {
         // and every landscape layout remain exactly as the player saved them.
         if self.aspect() < 1.0 && p.center[1] == 0.055 && p.size == 0.075 {
             // The row from left to right, each with its factory place: the five there always
-            // were, and the ones that show only at times (the microphone, a mod's buttons).
+            // were, and the ones that show only at times (the microphone, a mod's buttons, the
+            // Bridge button).
             let row: Vec<(Control, f32)> = TOP_ROW
                 .into_iter()
                 .filter(|(control, _)| {
                     !matches!(
                         control,
-                        Control::Voice | Control::Waypoints | Control::AddWaypoint
+                        Control::Voice
+                            | Control::Waypoints
+                            | Control::AddWaypoint
+                            | Control::Bridge
                     ) || self.visible(*control)
                 })
                 .collect();
@@ -669,6 +682,25 @@ impl TouchControls {
                         p.size = p.size.min(self.aspect() * step * 0.92);
                     }
                 }
+            }
+        }
+        // Horizon PE: the Bridge button at its factory place is the top row's last: next after
+        // the last of the row shown (the microphone and a mod's two show only at times), with no
+        // gap before it and none of them under it. Upright, the row above places it with the
+        // rest. With none of the row shown it stays at its own place.
+        if c == Control::Bridge && self.aspect() >= 1.0 && self.bridge_is_factory() {
+            let last = TOP_ROW
+                .iter()
+                .filter(|(control, _)| *control != Control::Bridge && self.visible(*control))
+                .map(|(_, place)| *place)
+                .reduce(f32::max);
+            if let Some(last) = last {
+                let x = last + 0.04;
+                p.center[0] = if self.settings.left_handed {
+                    1.0 - x
+                } else {
+                    x
+                };
             }
         }
         // On a screen nearer square than a phone's (an iPad) the factory top row's buttons are
@@ -729,6 +761,11 @@ impl TouchControls {
     fn zoom_is_factory(&self) -> bool {
         let saved = self.settings.layouts[self.settings.mode.index()][Control::Zoom as usize];
         saved.center == [0.0225, 0.135] && saved.size == 0.075
+    }
+    /// Horizon PE: the Bridge button is where the factory put it, the top row's last.
+    fn bridge_is_factory(&self) -> bool {
+        let saved = self.settings.layouts[self.settings.mode.index()][Control::Bridge as usize];
+        saved.center == [0.70, 0.055] && saved.size == 0.075
     }
     /// Horizon PE: the Inventory button is where the factory put it, at the hotbar's right end
     /// (the left one for a left hand).
@@ -1012,7 +1049,8 @@ impl TouchControls {
                     | Control::Voice
                     | Control::Zoom
                     | Control::Waypoints
-                    | Control::AddWaypoint => "gui",
+                    | Control::AddWaypoint
+                    | Control::Bridge => "gui",
                     Control::Inventory => "ui/more-dots",
                     Control::Settings => "ui/gear",
                     Control::Offhand | Control::Shield => "ui/joystick_knob",
@@ -1032,6 +1070,10 @@ impl TouchControls {
                     }
                     Control::Waypoints => waypoint_button(b, a, bounds, false, color),
                     Control::AddWaypoint => waypoint_button(b, a, bounds, true, color),
+                    Control::Bridge => {
+                        let on = (pressed || self.bridge_on) && self.editor.is_none();
+                        bridge_button(b, a, bounds, on, color);
+                    }
                     Control::Offhand | Control::Shield => {
                         let label = if control == Control::Offhand {
                             "Swap"
@@ -1294,6 +1336,10 @@ impl TouchControls {
                     self.add_waypoint_requested = true;
                     Role::Ignore
                 }
+                Some(Control::Bridge) => {
+                    self.bridge_requested = true;
+                    Role::Ignore
+                }
                 Some(Control::Sneak)
                     if self.settings.mode == Mode::Dpad
                         && self.toggle_crouch
@@ -1363,6 +1409,7 @@ impl TouchControls {
                 .is_some_and(|c| self.placement(c).passthrough);
         let attack_look =
             self.settings.attack_button_look && self.crosshair() && !self.inventory_mode;
+        let view_held = self.bridge_on;
         if let Some((role, previous)) = self.fingers.get_mut(&id) {
             let delta = if let Role::Look {
                 start,
@@ -1397,7 +1444,9 @@ impl TouchControls {
             {
                 let d = [point[0] - previous[0], point[1] - previous[1]];
                 *previous = point;
-                d
+                // Horizon PE: the Bridge button holds the view: a thumb steering from Use or
+                // Attack turns nothing while it is on.
+                if view_held { [0.0; 2] } else { d }
             } else {
                 *previous = point;
                 [0.0; 2]
@@ -1429,6 +1478,7 @@ impl TouchControls {
         self.voice_requested = false;
         self.waypoints_requested = false;
         self.add_waypoint_requested = false;
+        self.bridge_requested = false;
         self.zoom_finger = None;
         self.zoom_latched = false;
     }
@@ -1885,6 +1935,32 @@ fn zoom_button(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], on: bool,
     pixel_glyph(b, a, inner, &GLASS, if on { gold } else { color });
 }
 
+/// Horizon PE: the Bridge button: the plate of its neighbours in the top row with a row of
+/// blocks and an arrow the way it grows on it, gold while bridging (as the zoom's glass while
+/// zoomed).
+fn bridge_button(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], on: bool, color: u32) {
+    const BRIDGE: [&str; 12] = [
+        "............",
+        "............",
+        ".......#....",
+        ".......##...",
+        "##########..",
+        ".......##...",
+        ".......#....",
+        "............",
+        "###.###.###.",
+        "###.###.###.",
+        "###.###.###.",
+        "............",
+    ];
+    // The same opacity as the plate was asked for; the glyph in gold while bridging.
+    let alpha = color & 0xFF00_0000;
+    let gold = (rgba(255, 208, 64, 255) & 0x00FF_FFFF) | alpha;
+    menu_frame(b, a, [x, y, w, h], color);
+    let inner = [x + w * 0.2, y + h * 0.2, w * 0.6, h * 0.6];
+    pixel_glyph(b, a, inner, &BRIDGE, if on { gold } else { color });
+}
+
 /// The two waypoint buttons: the plate of their neighbours with a map pin on it, and a mark in
 /// its lower right corner that tells them apart. The list of waypoints has three short lines,
 /// fainter than the pin; a new waypoint has a plus.
@@ -2161,6 +2237,7 @@ pub fn draw_single_mcpe_control(
         Control::Zoom => "ui/zoom_icon",
         Control::Waypoints => "ui/waypoints_icon",
         Control::AddWaypoint => "ui/add_waypoint_icon",
+        Control::Bridge => "ui/bridge_icon",
     };
     match control {
         Control::Chat if a.sprites.contains_key("gui/bedrock/gui") => {
@@ -2176,6 +2253,7 @@ pub fn draw_single_mcpe_control(
         Control::Zoom => zoom_button(b, a, bounds, false, color),
         Control::Waypoints => waypoint_button(b, a, bounds, false, color),
         Control::AddWaypoint => waypoint_button(b, a, bounds, true, color),
+        Control::Bridge => bridge_button(b, a, bounds, pressed, color),
         Control::Offhand | Control::Shield => {
             let label = if control == Control::Offhand {
                 "Swap"
@@ -3076,6 +3154,159 @@ mod tests {
         touch.clear();
         assert!(!touch.debug_requested && !touch.perspective_requested);
     }
+    /// Horizon PE: the Bridge button: hidden until "Bridge button" is on, then the top row's
+    /// last (out of the way of a thumb looking around) and clear of every other button, a tap
+    /// asks for it and is nothing else's, a thumb steering from Use turns nothing while bridging
+    /// (a swipe to look still does), and layouts saved before it load whole, with it hidden at
+    /// its place; one saved at its first place moves to the top row.
+    #[test]
+    fn the_bridge_button_is_hidden_until_wanted_and_holds_the_view_while_on() {
+        let mut touch = TouchControls::default();
+        touch.viewport(2532, 1170);
+        assert!(!touch.visible(Control::Bridge));
+        let point = touch.placement(Control::Bridge).center;
+        touch.update(1, point, true, false);
+        touch.update(1, point, false, true);
+        assert!(!touch.bridge_requested, "a hidden button takes no tap");
+        touch.clear();
+        touch.settings.bridge_button = true;
+        assert!(touch.visible(Control::Bridge));
+        // On a phone, an iPad and a phone held upright, either hand, with and without the
+        // buttons that show only at times (the microphone, a zoom and a waypoint mod's), in each
+        // mode: in the top strip, the row's last, and clear of every other button shown.
+        for (width, height) in [(2532, 1170), (2048, 1536), (1170, 2532)] {
+            touch.viewport(width, height);
+            for left_handed in [false, true] {
+                touch.settings.left_handed = left_handed;
+                for extras in [false, true] {
+                    touch.voice_in_app = extras;
+                    touch.voice_available = extras;
+                    touch.zoom_in_app = extras;
+                    touch.zoom_available = extras;
+                    touch.waypoints_in_app = extras;
+                    touch.waypoints_available = extras;
+                    for mode in [Mode::Crosshair, Mode::Tap, Mode::Dpad] {
+                        touch.settings.mode = mode;
+                        let what = format!(
+                            "{width}x{height}, left-handed {left_handed}, extras {extras}, {mode:?}"
+                        );
+                        let bridge = touch.placement(Control::Bridge).rect(touch.aspect());
+                        assert!(
+                            bridge[0] >= 0.0
+                                && bridge[0] + bridge[2] <= 1.0
+                                && bridge[1] >= 0.0
+                                && bridge[1] + bridge[3] <= 0.1,
+                            "{what}: {bridge:?}"
+                        );
+                        for c in Control::ALL {
+                            if c == Control::Bridge || c == Control::Move || !touch.visible(c) {
+                                continue;
+                            }
+                            let r = touch.placement(c).rect(touch.aspect());
+                            let apart = bridge[0] + bridge[2] <= r[0]
+                                || r[0] + r[2] <= bridge[0]
+                                || bridge[1] + bridge[3] <= r[1]
+                                || r[1] + r[3] <= bridge[1];
+                            assert!(apart, "{what}: {c:?} {r:?} and the Bridge {bridge:?}");
+                            if TOP_ROW.iter().any(|(row, _)| *row == c) {
+                                let last = if left_handed {
+                                    bridge[0] + bridge[2] <= r[0]
+                                } else {
+                                    r[0] + r[2] <= bridge[0]
+                                };
+                                assert!(last, "{what}: {c:?} {r:?} after the Bridge {bridge:?}");
+                            }
+                        }
+                    }
+                    touch.settings.mode = Mode::Crosshair;
+                    // On a phone, the row's own step from the last button shown before it.
+                    if (width, height) == (2532, 1170) {
+                        let before = if extras {
+                            Control::AddWaypoint
+                        } else {
+                            Control::Perspective
+                        };
+                        let gap = touch.placement(Control::Bridge).center[0]
+                            - touch.placement(before).center[0];
+                        let step = if left_handed { -0.04 } else { 0.04 };
+                        assert!((gap - step).abs() < 1e-5, "{width}x{height}: {gap}");
+                    }
+                }
+            }
+        }
+        touch.viewport(2532, 1170);
+        touch.settings.left_handed = false;
+        (touch.voice_in_app, touch.voice_available) = (false, false);
+        (touch.zoom_in_app, touch.zoom_available) = (false, false);
+        (touch.waypoints_in_app, touch.waypoints_available) = (false, false);
+        // A place the player gave it is kept.
+        touch.settings.layouts[0][Control::Bridge as usize].center = [0.3, 0.3];
+        assert_eq!(touch.placement(Control::Bridge).center, [0.3, 0.3]);
+        touch.settings.layouts[0][Control::Bridge as usize].center = [0.70, 0.055];
+        let point = touch.placement(Control::Bridge).center;
+        assert_eq!(point[1], 0.055);
+        // A tap asks for it and is nothing else's.
+        touch.update(1, point, true, false);
+        assert!(matches!(touch.fingers[&1].0, Role::Ignore));
+        touch.update(1, point, false, true);
+        assert!(touch.bridge_requested);
+        assert_eq!(touch.poll_state().triggers, [0.0; 2]);
+        touch.clear();
+        assert!(!touch.bridge_requested);
+        // Bridging: a thumb sliding on Use turns nothing; a swipe to look turns as ever.
+        touch.settings.attack_button_look = true;
+        let use_at = touch.placement(Control::Use).center;
+        let look_at = [0.55, 0.4];
+        for bridging in [false, true] {
+            touch.bridge_on = bridging;
+            touch.update(2, use_at, true, false);
+            let slid = touch.update(2, [use_at[0] - 0.05, use_at[1]], false, false);
+            assert_eq!(slid == [0.0; 2], bridging, "{bridging}: {slid:?}");
+            touch.update(2, [use_at[0] - 0.05, use_at[1]], false, true);
+            touch.update(3, look_at, true, false);
+            let swiped = touch.update(3, [look_at[0] + 0.05, look_at[1]], false, false);
+            assert_ne!(swiped, [0.0; 2], "{bridging}");
+            touch.update(3, [look_at[0] + 0.05, look_at[1]], false, true);
+            touch.clear();
+        }
+        // A file saved with the eighteen before it: all kept, it hidden at its own place.
+        let settings = Settings::default();
+        let mut old = serde_json::to_value(&settings).unwrap();
+        for row in old["layouts"].as_array_mut().unwrap() {
+            row.as_array_mut().unwrap().truncate(18);
+        }
+        old["button_visibility"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(18);
+        old.as_object_mut().unwrap().remove("bridge_button");
+        let restored: Settings = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.layouts, settings.layouts);
+        assert!(!restored.bridge_button);
+        assert!(!restored.visible(Control::Bridge));
+        // A file from 1.1.3's first test apps, the Bridge button at its first place over the
+        // Attack button: it moves to the top row, the rest of it as saved; one the player
+        // placed elsewhere stays.
+        let mut first = Settings::default();
+        for row in &mut first.layouts {
+            row[Control::Bridge as usize].center = [0.80, 0.45];
+            row[Control::Bridge as usize].size = 0.105;
+            row[Control::Bridge as usize].opacity = 0.4;
+        }
+        first.layouts[1][Control::Bridge as usize].center = [0.33, 0.5];
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(&first).unwrap()).unwrap();
+        for row in [0, 2] {
+            let bridge = restored.layouts[row][Control::Bridge as usize];
+            assert_eq!(bridge.center, [0.70, 0.055]);
+            assert_eq!(bridge.size, 0.075);
+            assert_eq!(bridge.opacity, 0.4);
+        }
+        assert_eq!(
+            restored.layouts[1][Control::Bridge as usize].center,
+            [0.33, 0.5]
+        );
+    }
     /// Voice chat's microphone: the leftmost of the top row, there only while voice chat is on
     /// (and in the editor), a tap asks for the microphone, and layouts saved before it load
     /// whole with it at its place.
@@ -3190,7 +3421,7 @@ mod tests {
         let settings = Settings::default();
         let mut old = serde_json::to_value(&settings).unwrap();
         for row in old["layouts"].as_array_mut().unwrap() {
-            assert_eq!(row.as_array().unwrap().len(), 18);
+            assert_eq!(row.as_array().unwrap().len(), 19);
             row.as_array_mut().unwrap().truncate(14);
         }
         old["button_visibility"]
@@ -3220,7 +3451,7 @@ mod tests {
         let again: Settings =
             serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
         assert_eq!(again.layouts, settings.layouts);
-        assert_eq!(Control::ALL.len(), 18);
+        assert_eq!(Control::ALL.len(), 19);
         assert_eq!(Control::ALL[Control::Voice as usize], Control::Voice);
     }
     #[test]
@@ -3972,11 +4203,11 @@ mod tests {
             assert!(touch.palette().contains(&control), "{control:?}");
         }
         // The editor's list: every control of this app, in order, each in a place of its own
-        // on the screen (the eighteen of an app with all of them too).
+        // on the screen (the nineteen of an app with all of them too).
         for voice in [false, true] {
             touch.voice_in_app = voice;
             let listed = touch.palette();
-            assert_eq!(listed.len(), if voice { 18 } else { 17 });
+            assert_eq!(listed.len(), if voice { 19 } else { 18 });
             let places: Vec<_> = (0..listed.len()).map(editor::palette_rect).collect();
             for (i, a) in places.iter().enumerate() {
                 assert!(

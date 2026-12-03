@@ -268,12 +268,19 @@ const BIND_LAYOUT: u32 = 2;
 /// The layout from which the file, not the default, says where the opener is.
 const OPENER_LAYOUT: u32 = 2;
 
+/// Horizon PE: Shared Worlds + Mods: the keys of the mods it is built with. Zoom's, held; the
+/// list of Waymap's waypoints; a waypoint here.
+pub const ZOOM: &str = "pad.zoom";
+pub const WAYPOINTS: &str = "pad.waypoints";
+pub const ADD_WAYPOINT: &str = "pad.addWaypoint";
+
 /// Bindable actions and their default buttons: vanilla key mappings (the
 /// game acts as their default key) and Horizon's pad-only actions. Start is
 /// always pause / back and isn't listed.
 pub const ACTIONS: &[(&str, Option<Button>)] = &[
     ("key.jump", Some(Button::South)),
-    ("key.drop", Some(Button::DPadDown)),
+    // This edition keeps drop on B: the D-pad's down adds a waypoint (below).
+    ("key.drop", Some(Button::East)),
     ("key.swapOffhand", Some(Button::West)),
     ("key.inventory", Some(Button::North)),
     (HOTBAR_PREVIOUS, Some(Button::LeftBumper)),
@@ -282,12 +289,17 @@ pub const ACTIONS: &[(&str, Option<Button>)] = &[
     ("key.attack", Some(Button::RightTrigger)),
     ("key.sprint", Some(Button::LeftStick)),
     ("key.sneak", Some(Button::RightStick)),
-    ("key.togglePerspective", Some(Button::Select)),
-    ("key.pickItem", Some(Button::DPadLeft)),
-    ("key.chat", Some(Button::DPadUp)),
-    (RADIAL, Some(Button::DPadRight)),
+    ("key.togglePerspective", Some(Button::DPadUp)),
+    // In this edition the D-pad's left and down and View are the mods' (below): pick block,
+    // advancements and the player list have no button until the player gives them one.
+    ("key.pickItem", None),
+    ("key.chat", Some(Button::DPadRight)),
     ("key.advancements", None),
     ("key.playerlist", None),
+    (WAYPOINTS, Some(Button::DPadLeft)),
+    (ADD_WAYPOINT, Some(Button::DPadDown)),
+    (ZOOM, Some(Button::Select)),
+    (RADIAL, None),
     ("key.command", None),
     ("key.screenshot", None),
     ("key.toggleGui", None),
@@ -319,6 +331,11 @@ pub enum Route {
         next: bool,
     },
     Radial,
+    /// Horizon PE: Shared Worlds + Mods: Zoom's key, for as long as the button is held.
+    Zoom,
+    /// Waymap's list of waypoints, and a waypoint where the player stands: a press each.
+    Waypoints,
+    AddWaypoint,
     /// Held, or flipped when the pad's toggle sneak is on.
     Sneak,
     Screenshot,
@@ -339,6 +356,9 @@ pub fn route(action: &str) -> Option<Route> {
         HOTBAR_PREVIOUS => Some(Route::HotbarStep { next: false }),
         HOTBAR_NEXT => Some(Route::HotbarStep { next: true }),
         RADIAL => Some(Route::Radial),
+        ZOOM => Some(Route::Zoom),
+        WAYPOINTS => Some(Route::Waypoints),
+        ADD_WAYPOINT => Some(Route::AddWaypoint),
         "key.sneak" => Some(Route::Sneak),
         "key.screenshot" => Some(Route::Screenshot),
         "key.smoothCamera" => Some(Route::SmoothCamera),
@@ -364,6 +384,9 @@ pub fn action_caption(action: &str) -> &str {
         HOTBAR_PREVIOUS => "Hotbar: Previous Slot",
         HOTBAR_NEXT => "Hotbar: Next Slot",
         RADIAL => RADIAL_CAPTION,
+        ZOOM => "Zoom (hold)",
+        WAYPOINTS => "Waypoints: Menu",
+        ADD_WAYPOINT => "Waypoints: Add Here",
         other => other,
     }
 }
@@ -925,21 +948,15 @@ impl PadSettings {
         // A file from before these defaults: its player's buttons stay where they were, and
         // nothing they saved shares a button with the radial menu's opener. They can bind one
         // in the binds list.
-        if !text.is_empty() && layout.is_none() {
-            s.bindings.entry(RADIAL).or_insert(None);
-            for (action, button) in [
-                ("key.drop", Button::East),
-                ("key.togglePerspective", Button::DPadUp),
-                ("key.chat", Button::DPadRight),
-                ("key.playerlist", Button::Select),
-                ("key.advancements", Button::DPadDown),
-            ] {
-                // A button saved by hand stays, even one that's now this action's default.
-                if !saved(action) {
-                    s.bindings.entry(action).or_insert(Some(button));
-                }
-            }
-        }
+        //
+        // Horizon PE: Shared Worlds + Mods: nothing to put back here. This edition's defaults are
+        // its 1.0.0's (drop on B, the perspective on the D-pad's up, chat on its right, the mods on
+        // its left and down and on View, no opener for the radial menu), so a file from then reads
+        // as it did; Starling's own puts its 0.8.0 buttons back at this point.
+        // A binding that is its action's default is no entry (as `bind` keeps them): the file
+        // stores only changes, and settings read back from it are the settings that wrote it.
+        s.bindings
+            .retain(|action, button| *button != Self::default_of(action));
         s
     }
     pub fn serialize(&self) -> String {
@@ -2034,14 +2051,17 @@ bind_key.hotbar.2:north
 
     #[test]
     fn a_file_from_before_these_defaults_keeps_its_buttons() {
-        // Saved settings that never bound D-pad down: it stays on the advancements.
+        // Saved settings of this edition's 1.0.0: the mods keep the D-pad's down and View,
+        // which Starling 0.8.0's advancements and player list never had here.
         let s = PadSettings::parse("vibration:false\nbind_key.chat:up\n");
-        assert_eq!(s.binding("key.advancements"), Some(Button::DPadDown));
+        assert_eq!(s.binding("key.advancements"), None);
         assert_eq!(s.binding("key.chat"), Some(Button::DPadUp));
         assert_eq!(s.binding("key.drop"), Some(Button::East));
         assert_eq!(s.binding("key.togglePerspective"), Some(Button::DPadUp));
-        assert_eq!(s.binding("key.playerlist"), Some(Button::Select));
-        assert!(!s.conflicts("key.advancements"));
+        assert_eq!(s.binding("key.playerlist"), None);
+        assert_eq!(s.binding(ADD_WAYPOINT), Some(Button::DPadDown));
+        assert_eq!(s.binding(ZOOM), Some(Button::Select));
+        assert!(!s.conflicts(ADD_WAYPOINT) && !s.conflicts(ZOOM));
         // Advancements moved by hand stays moved, and the file stays this way from then on.
         let s = PadSettings::parse("bind_key.advancements:left\nbind_key.drop:down\n");
         assert_eq!(s.binding("key.advancements"), Some(Button::DPadLeft));
@@ -2050,13 +2070,19 @@ bind_key.hotbar.2:north
     }
 
     #[test]
-    fn a_new_player_drops_on_d_pad_down_and_chats_on_d_pad_up() {
+    fn a_new_player_has_this_editions_buttons() {
+        // As its 1.0.0: drop on B, the mods on the D-pad's left and down and on View, and no
+        // button for the radial menu until the player gives it one.
         for s in [PadSettings::default(), PadSettings::parse("")] {
-            assert_eq!(s.binding("key.drop"), Some(Button::DPadDown));
-            assert_eq!(s.binding("key.chat"), Some(Button::DPadUp));
-            assert_eq!(s.binding("key.togglePerspective"), Some(Button::Select));
+            assert_eq!(s.binding("key.drop"), Some(Button::East));
+            assert_eq!(s.binding("key.chat"), Some(Button::DPadRight));
+            assert_eq!(s.binding("key.togglePerspective"), Some(Button::DPadUp));
             assert_eq!(s.binding("key.playerlist"), None);
             assert_eq!(s.binding("key.advancements"), None);
+            assert_eq!(s.binding(WAYPOINTS), Some(Button::DPadLeft));
+            assert_eq!(s.binding(ADD_WAYPOINT), Some(Button::DPadDown));
+            assert_eq!(s.binding(ZOOM), Some(Button::Select));
+            assert_eq!(s.binding(RADIAL), None);
         }
         let s = PadSettings::parse(&PadSettings::default().serialize());
         assert_eq!(s, PadSettings::default());

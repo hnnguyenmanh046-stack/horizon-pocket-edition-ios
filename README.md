@@ -47,9 +47,9 @@ Pick one. They are the same game; each adds to the one before it.
 
 | Edition | For you if | Download |
 | --- | --- | --- |
-| **Horizon PE** | You play alone, on servers, or with friends by invite code | [**1.1.2**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.2/HorizonPE-1.1.2.ipa) |
-| **Shared Worlds** | Your group wants one world any of you can open, and voice chat in it | [**1.1.2**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.2-shared-worlds/HorizonPE-1.1.2-SharedWorlds.ipa) |
-| **Shared Worlds + Mods** | You want that, plus 15 mods ready from the first start | [**1.1.2**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.2-shared-worlds-mods/HorizonPE-1.1.2-SharedWorlds-Mods.ipa) |
+| **Horizon PE** | You play alone, on servers, or with friends by invite code | [**1.1.4**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.4/HorizonPE-1.1.4.ipa) |
+| **Shared Worlds** | Your group wants one world any of you can open, and voice chat in it | [**1.1.4**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.4-shared-worlds/HorizonPE-1.1.4-SharedWorlds.ipa) |
+| **Shared Worlds + Mods** | You want that, plus 15 mods ready from the first start | [**1.1.4**](https://github.com/shopifygav222/horizon-pocket-edition-ios/releases/download/v1.1.4-shared-worlds-mods/HorizonPE-1.1.4-SharedWorlds-Mods.ipa) |
 
 You can switch later: install another edition over the app and your worlds, settings and
 accounts stay.
@@ -86,7 +86,7 @@ accounts stay.
 | **Arrows** | Jump, sneak, sprint. Sneak and sprint are tap on, tap off |
 | **Hotbar** | Tap a slot, or slide along it and lift |
 | **...** beside the hotbar | Inventory |
-| **Top row** | Chat, pause, options, camera view, debug screen |
+| **Top row** | Chat, pause, options, camera view, debug screen, and the Bridge button when it's on |
 | **H**, top left | The Control Hub: every touch setting |
 
 **Holding a button does more:**
@@ -105,6 +105,20 @@ is off until you raise it, and your reach stays the same. It works in your own w
 it works only if you also turn on **On servers too**, beside it: a server can treat it as cheating
 and kick or ban you, and one with anti-cheat may not count those hits at all. That risk is yours
 to take.
+
+**Bridge button** (turn it on in Options > Controls > Touch; it sits at the end of the top
+row): stand on a block facing where the bridge should go, with blocks in hand, and tap it. You
+turn to look back and a little to one side, down at the angle bridging needs, and crouch, so you
+can't walk off the edge. Pull the pad back and hold the crosshair button: you walk straight
+along the bridge at the game's faster diagonal crouch, and each block goes down as you reach the
+edge. Swipe to look around, or tap Bridge again, to stop. It places nothing and moves you
+nowhere by itself.
+
+**Hold Attack speed** (Options > Controls > Touch, under Hitbox size) is for servers such as
+Hypixel, whose fights don't use the attack cooldown of newer versions: holding the sword hits a
+steady 5 to 12 times a second instead of waiting for the bar (Casual is 5 to 7, Competitive 8 to
+12). It works only on servers and friends' worlds you join; in your own worlds it still waits for
+the bar. 10 to 12 a second is risky: a server can treat it as an auto-clicker and ban you.
 
 **Your own music keeps playing:** start it in another app, then open the game. The
 game's sliders in Options > Music & Sounds set how loud the game is beside it.

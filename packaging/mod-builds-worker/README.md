@@ -55,6 +55,14 @@ itself starts. An app built before it shows no Build button and says it has no b
   newer), not for test builds made from a branch.
 - Limits: 6 new builds a day for one device, 300 a day for everyone, 24 mods in a build. They are
   the numbers in `wrangler.toml`.
+- The service's records (the daily counters, who asked for a build) are kept by a Durable Object
+  with its own SQLite store (`LEDGER`, class `Ledger`), which the first deploy makes by itself.
+  Cloudflare's free plan takes 100,000 writes a day there; KV, where they were kept before, takes
+  1,000, which a busy day of builds ran out of (each build writes seven records), and then every
+  build was refused until midnight UTC. KV (`LIMITS`) is still read until 2026-12-05, for what it
+  held from before the move.
+- What Cloudflare runs is `entry.js`: it hands over the Worker and `Ledger` alone, not the other
+  things `worker.js` exports for its tests.
 - If you build the app from a fork, set `REPO` in `wrangler.toml` to `you/your-fork` before step 2,
   and use your fork's address in the button's link.
 
@@ -66,6 +74,7 @@ itself starts. An app built before it shows no Build button and says it has no b
 | "GitHub did not start the build (401)" or "(403)" | The token expired or lacks *Actions: Read and write*: make a new one (step 1) and put it in the Worker's settings on Cloudflare, under **Variables and Secrets** |
 | "This app's version has no builds with mods" | The app is older than 1.1.0, or its release tag was deleted |
 | "This device has started 6 builds today" | The daily limit; tomorrow there are more |
+| "KV put() limit exceeded for the day" | A Worker from before 2026-12-02, whose records were in KV: update it (copy `worker.js`, `entry.js`, `wrangler.toml`'s `main`, Durable Object and migration lines) |
 | "... can't be built into the app" | That mod changes the game's own code, which no build from the catalog does. Turn it off on the Mods page and build again |
 | "The build failed at: ..." | The build itself failed. It is on this repository's **Actions** page, under **mod-build** |
 | "GitHub had no machine free for the build" | GitHub's Macs were all busy, three times in a row (the service starts such a build again by itself twice). Build again later |

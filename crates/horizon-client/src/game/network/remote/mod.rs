@@ -1784,7 +1784,11 @@ impl Game<'_> {
         // Single player's server thread saves the world before the title shows.
         let single_player = match self.integrated.take() {
             Some(server) => {
-                server.stop()?;
+                let stopped = server.stop();
+                // A shared world uploads its files as they are on closing: only if they were
+                // saved cleanly (a server that panicked may have left one half-written).
+                super::shared_worlds::world_stopped(stopped.is_ok());
+                stopped?;
                 true
             }
             None => false,
@@ -2542,6 +2546,18 @@ impl Game<'_> {
             .unwrap_or_default()
     }
     /// The names in the server's player list, sorted.
+    /// The players the server lists (UUID, name), in no order.
+    pub(super) fn remote_player_list(&self) -> Vec<(u128, String)> {
+        self.remote
+            .as_ref()
+            .map(|r| {
+                r.players
+                    .iter()
+                    .map(|(uuid, name)| (*uuid, name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     pub(super) fn remote_online_names(&self) -> Option<Vec<String>> {
         let r = self.remote.as_ref()?;
         let mut names: Vec<String> = r.players.values().cloned().collect();
@@ -2844,6 +2860,12 @@ impl Game<'_> {
                     if let Some((address, name, cookies)) = transfer {
                         self.leave_server(None)?;
                         self.connect_server_with_cookies(&address, &name, Some(cookies))?;
+                        return Ok(());
+                    }
+                    // A shared world's guest follows the world to its next host instead.
+                    if self.shared_connection_lost() {
+                        self.leave_server(None)?;
+                        self.shared_back_to_list();
                         return Ok(());
                     }
                     let retry = self.reconnect_after(&reason, key.as_deref(), from_server);
@@ -7229,6 +7251,13 @@ impl Game<'_> {
         if self.player.is_none() {
             return Ok(());
         }
+        // Horizon PE: the Bridge button turns the view an eighth of a turn off the bridge: the
+        // keys turn back by as much, so the stick walks along the bridge as it did before
+        // (pulled back, on two keys: the game's faster diagonal crouch).
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let bridge_turn = self.bridge_turn();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let bridge_turn: Option<i32> = None;
         // The LevelLoadingScreen takes the input until the level is ready.
         let loading = self
             .remote
@@ -7248,6 +7277,12 @@ impl Game<'_> {
             analog: None,
         }
         .with_stick(stick.filter(|_| playing));
+        if let Some(eighths) = bridge_turn {
+            // By the keys' eight directions alone, as on a server: a stick's own angle a little
+            // off the bridge would walk them off its line.
+            keys = keys.turned(eighths);
+            keys.analog = None;
+        }
         // A server's anticheat simulates Java's keys: eight directions at full speed. A stick's
         // own angle and tilt (the touch stick's, a pad's) it refuses move after move
         // (PikaNetwork's game servers): there the stick presses the keys it points at, or
@@ -7262,7 +7297,8 @@ impl Game<'_> {
         {
             r.stick_used_at = Some(Instant::now());
         }
-        let steer = if mode == ServerStick::Free {
+        // Not while bridging: steering turns the body to the stick, off the bridge's eighth.
+        let steer = if mode == ServerStick::Free && bridge_turn.is_none() {
             self.stick_steer(stick.filter(|_| playing))
         } else {
             None

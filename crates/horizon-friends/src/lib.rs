@@ -8,6 +8,17 @@
 //! local port the guest's client connects to), end-to-end encrypted with a
 //! key only the holders of the code can derive. The design, the protocol and
 //! what the relay sees are in docs/play-with-friends.md.
+/// `HORIZON_FRIENDS_TRACE=1`: what the direct races and the UDP step do, on stderr (the NAT
+/// lab, and a device's log when a connection takes an unexpected way).
+macro_rules! trace {
+    ($($t:tt)*) => {
+        if std::env::var_os("HORIZON_FRIENDS_TRACE").is_some() {
+            eprintln!("horizon-friends: {}", format_args!($($t)*));
+        }
+    };
+}
+pub(crate) use trace;
+
 pub mod code;
 pub mod crypto;
 pub mod direct;
@@ -20,6 +31,7 @@ pub mod portmap;
 pub mod reach;
 mod session;
 pub mod stun;
+pub mod udp;
 pub mod wire;
 
 pub use code::Code;
@@ -38,6 +50,48 @@ use std::{
 /// (`horizon-client --server friend:…`, what the launcher's Join a friend
 /// starts).
 pub const ADDRESS_PREFIX: &str = "friend:";
+/// After a code in an address: the endpoints of it that are the host's public tunnel
+/// (`guest::GuestConfig::tunnels`), comma-separated. The code's own letters never include it.
+pub const TUNNEL_MARK: char = '~';
+
+/// `code` with its tunnel endpoints marked, for an address after [`ADDRESS_PREFIX`].
+pub fn with_tunnels(code: &str, tunnels: &[SocketAddr]) -> String {
+    if tunnels.is_empty() {
+        return code.to_owned();
+    }
+    let list: Vec<String> = tunnels.iter().map(SocketAddr::to_string).collect();
+    format!("{code}{TUNNEL_MARK}{}", list.join(","))
+}
+
+/// The code and its marked tunnel endpoints ([`with_tunnels`]); what doesn't read as an
+/// address is left out.
+pub fn split_tunnels(text: &str) -> (&str, Vec<SocketAddr>) {
+    match text.split_once(TUNNEL_MARK) {
+        Some((code, list)) => (
+            code,
+            list.split(',')
+                .filter_map(|a| a.trim().parse().ok())
+                .take(invite::MAX_ENDPOINTS)
+                .collect(),
+        ),
+        None => (text, Vec::new()),
+    }
+}
+
+/// How the last invite a game joined reached its host ([`join_path`]).
+static JOIN_PATH: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The joining game's note of the path its join took: 0 while one is being looked for, then 1
+/// (straight to the host), 2 (the host's public tunnel), 3 (the relay) or 4 (straight, over
+/// UDP).
+pub fn note_join_path(path: u8) {
+    JOIN_PATH.store(path, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How the last invite joined reached its host ([`note_join_path`]).
+pub fn join_path() -> u8 {
+    JOIN_PATH.load(std::sync::atomic::Ordering::SeqCst)
+}
 
 /// Fill `buf` from the OS random generator.
 pub(crate) fn fill_random(buf: &mut [u8]) -> io::Result<()> {

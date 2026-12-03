@@ -750,6 +750,10 @@ impl Game<'_> {
             let Some([x, y, rotation]) = crate::android::take_gyro() else {
                 return;
             };
+            // Horizon PE: the Bridge button holds the view: the phone's turns are let go.
+            if self.bridging() {
+                return;
+            }
             let [yaw, pitch] = touch::gyro_turn([x, y], rotation as i32)
                 .map(|v| v * self.mobile.controls.settings.gyro_sensitivity);
             if yaw == 0.0 && pitch == 0.0 {
@@ -1405,7 +1409,8 @@ impl Game<'_> {
             let (ox, oy) = Self::creative_origin(&batch);
             return self.creative_screen.inside_scrollbar(x - ox, y - oy);
         }
-        false
+        // A volume slider of voice chat's page is dragged, not scrolled past.
+        self.screen == Screen::Friends && self.voice_slider_under((x, y))
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1575,7 +1580,9 @@ impl Game<'_> {
                     .mobile
                     .controls
                     .state()
-                    .held(horizon_client::gamepad::Button::RightStick);
+                    .held(horizon_client::gamepad::Button::RightStick)
+                // Horizon PE: the Bridge button crouches while it is on.
+                || self.bridging();
         }
         self.touch.sneaking
     }

@@ -304,6 +304,11 @@ enum To {
     /// A connection on the network threads, and its keep-alive clock.
     Pool(Arc<io_pool::Outbox>, Arc<KeepAliveWatch>),
 }
+
+/// The most the express lane holds (half a second of one voice): past it the oldest goes, so
+/// a player whose connection is slow hears what is said now, not what was.
+const EXPRESS_MOST: usize = 25;
+
 impl PlayerSender {
     #[cfg(any(test, feature = "test-payload-probe"))]
     pub(crate) fn payload_diagnostic_observer(&self) -> Box<dyn Fn() -> String + Send + Sync> {
@@ -498,6 +503,23 @@ impl PlayerSender {
     }
     pub fn send(&self, body: Vec<u8>) {
         self.send_body(body.into());
+    }
+    /// Send `body` ahead of everything queued for this player, from any thread and outside
+    /// the tick's order: for voice chat alone, whose frames are worth nothing late and have
+    /// no order with the game's packets. The packets the tick holds are not touched. A
+    /// connection with no room left drops the frame rather than closing.
+    pub fn send_now(&self, body: Vec<u8>) {
+        match &self.to {
+            To::Disabled => {}
+            // A test's channel: out at once, whatever the tick holds.
+            To::Channel(tx) => drop(tx.send(Out::Packet(body))),
+            To::Pool(outbox, _) => {
+                let body = Body::from(body);
+                if self.reserve(io_pool::charge(body.retained())) {
+                    outbox.push_first(body, EXPRESS_MOST);
+                }
+            }
+        }
     }
     fn send_body(&self, body: Body) {
         if matches!(self.to, To::Disabled) {
@@ -1038,7 +1060,20 @@ fn serve_login(
     // integrated server's own player through memory, derive the profile
     // from the name. Behind a Velocity proxy (forwarding.secret) the proxy has
     // authenticated the player and the profile is the one it forwards.
-    let online = shared.config.online.as_ref().filter(|_| !c.is_memory());
+    // A shared world's host lets a player without an account in as the offline profile of its
+    // name (what such a player's login names); any other login is authenticated.
+    let offline_guest = !c.is_memory()
+        && shared
+            .config
+            .online
+            .as_ref()
+            .is_some_and(|o| o.offline_guests)
+        && hello.uuid == offline_uuid(&hello.name);
+    let online = shared
+        .config
+        .online
+        .as_ref()
+        .filter(|_| !c.is_memory() && !offline_guest);
     let forwarding = shared
         .config
         .forwarding_secret
@@ -1431,6 +1466,16 @@ fn login_and_configure(
         )?;
         c.ask_viewed_levels().map_err(e)?;
         c.ask_menu_extra_rev().map_err(e)?;
+    }
+    // And that this world carries voice chat (a shared world's host; lan::voice).
+    if brand == "horizon" && shared.voice.on() {
+        send(
+            c,
+            cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                channel: horizon_voice::wire::CHANNEL.into(),
+                data: super::voice::offer(),
+            }),
+        )?;
     }
     // And how far it samples far terrain for it (crate::lod_net).
     if brand == "horizon" && shared.config.lod_distance > 0 {
@@ -2005,7 +2050,16 @@ fn play(
         .resource_pack
         .as_ref()
         .is_some_and(|p| p.required);
+    // A Horizon client in a world that carries voices: within the relay's reach from now
+    // until the connection ends (lan::voice).
+    let voice = parts.brand == "horizon" && shared.voice.on();
+    if voice {
+        shared
+            .voice
+            .enter(conn, parts.uuid, &parts.name, sender.clone());
+    }
     let session = PlayConn {
+        voice,
         payload_sender: sender.clone(),
         payload_transport: parts.payload_transport,
         conn,
@@ -2049,6 +2103,8 @@ fn play(
 
 /// A player's play state on its network thread.
 struct PlayConn {
+    /// Whether voice chat's relay knows this connection ([`play`]).
+    voice: bool,
     payload_sender: PlayerSender,
     payload_transport: Arc<Transport>,
     conn: u32,
@@ -2130,6 +2186,14 @@ impl io_pool::Session for PlayConn {
                 play::Serverbound::UseItem(play::UseItem { sequence, .. })
                 | play::Serverbound::UseItemOn(play::UseItemOn { sequence, .. }),
             ) if sequence < 0 => Verdict::Go,
+            // Voice chat goes from this thread straight to the others' connections, not
+            // through the game's tick (lan::voice).
+            Ok(play::Serverbound::CustomPayload(p))
+                if self.voice && p.channel == horizon_voice::wire::CHANNEL =>
+            {
+                self.shared.voice.handle(self.conn, &p.data);
+                Verdict::Go
+            }
             Ok(play::Serverbound::ResourcePack(r))
                 if r.action == PACK_DECLINED && self.required_pack =>
             {
@@ -2224,6 +2288,9 @@ impl io_pool::Session for PlayConn {
         Some(play::Clientbound::KeepAlive(cfg::KeepAlive { id }).encode())
     }
     fn left(&mut self, reason: String) {
+        if self.voice {
+            self.shared.voice.leave(self.conn);
+        }
         let _ = self.shared.events.send(NetEvent::Left(self.conn, reason));
         self.shared.closing.fetch_add(1, Ordering::AcqRel);
     }
@@ -3127,6 +3194,77 @@ mod tests {
         );
     }
 
+    /// Starts a hello over the network, as a player whose login names `uuid`: the first login
+    /// packet the server answers with.
+    fn first_answer(port: u16, name: &str, uuid: u128) -> login::Clientbound {
+        let mut c = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        c.send(
+            &handshake::Serverbound::Intention(handshake::Intention {
+                protocol: horizon_protocol::PROTOCOL_VERSION,
+                host: "127.0.0.1".into(),
+                port,
+                intent: handshake::LOGIN,
+            })
+            .encode(),
+        )
+        .unwrap();
+        c.send(
+            &login::Serverbound::Hello(login::ServerHello {
+                name: name.into(),
+                uuid,
+            })
+            .encode(),
+        )
+        .unwrap();
+        loop {
+            let (id, payload) = c.recv().unwrap();
+            match login::Clientbound::decode(id, &payload).unwrap() {
+                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+                other => return other,
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_worlds_host_lets_players_without_an_account_in_and_authenticates_the_others() {
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: true,
+            online: crate::lan::OnlineMode::shared_world(),
+            ..crate::lan::NetConfig::lan(0, "Island".into(), 8)
+        };
+        let lan =
+            crate::lan::Lan::start_with(Arc::new(crate::lan::data::SyncData::empty()), config)
+                .unwrap();
+        // Not signed in: in at once, as the offline profile of the name.
+        match first_answer(lan.port, "Wanderer", offline_uuid("Wanderer")) {
+            login::Clientbound::LoginFinished(p) => {
+                assert_eq!(p.profile.uuid, offline_uuid("Wanderer"));
+                assert_eq!(p.profile.name, "Wanderer");
+            }
+            other => panic!("expected the login to finish, got {other:?}"),
+        }
+        // Signed in (an account's own UUID): asked to authenticate, as any online server does.
+        assert!(matches!(
+            first_answer(lan.port, "Alex", 0x1234_5678_9abc_def0_1234_5678_9abc_def0),
+            login::Clientbound::Hello(_)
+        ));
+        // A plain LAN world of a signed-in host lets nobody past authentication.
+        let lan_world = crate::lan::NetConfig {
+            announce: false,
+            listen: true,
+            online: crate::lan::OnlineMode::generate(false).ok().map(Arc::new),
+            ..crate::lan::NetConfig::lan(0, "World".into(), 8)
+        };
+        let other =
+            crate::lan::Lan::start_with(Arc::new(crate::lan::data::SyncData::empty()), lan_world)
+                .unwrap();
+        assert!(matches!(
+            first_answer(other.port, "Wanderer", offline_uuid("Wanderer")),
+            login::Clientbound::Hello(_)
+        ));
+    }
+
     /// The owner's login never waits on the profile fetch, even one that
     /// never answers, and carries no properties.
     #[test]
@@ -3313,6 +3451,25 @@ mod tests {
         }
     }
 
+    /// Voice chat's lane on a test's channel: beside the tick's held packets, never among
+    /// them, and out at once (a connection's own lane is `io_pool`'s `push_first`).
+    #[test]
+    fn the_express_lane_does_not_wait_for_the_tick() {
+        let (tx, rx) = channel();
+        let sender = PlayerSender::new(tx, Arc::default());
+        {
+            let _tick = Holding::start();
+            sender.send(vec![1, 1]);
+            // From another thread's point of view (voice never runs in the tick): the
+            // packet the tick holds stays held, and stays whole.
+            sender.send_now(vec![9]);
+            assert!(matches!(rx.try_recv(), Ok(Out::Packet(body)) if body == [9]));
+            assert!(rx.try_recv().is_err(), "the tick's packet left early");
+        }
+        sender.flush();
+        assert_eq!(unpack(rx.try_recv().unwrap()), [vec![1, 1]]);
+    }
+
     fn bodies(rx: &std::sync::mpsc::Receiver<Out>) -> Vec<Vec<Vec<u8>>> {
         rx.try_iter().map(unpack).collect()
     }
@@ -3452,6 +3609,7 @@ mod tests {
         };
         let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
         let mut c = PlayConn {
+            voice: false,
             payload_sender: PlayerSender::disabled(),
             payload_transport: Transport::empty(),
             conn: 1,
@@ -3590,6 +3748,7 @@ mod tests {
         };
         let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
         let conn = |uuid: u128, pending: Option<i64>| PlayConn {
+            voice: false,
             payload_sender: PlayerSender::disabled(),
             payload_transport: Transport::empty(),
             conn: 1,
@@ -3643,6 +3802,7 @@ mod tests {
         };
         let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
         let conn = |uuid: u128| PlayConn {
+            voice: false,
             payload_sender: PlayerSender::disabled(),
             payload_transport: Transport::empty(),
             conn: 1,

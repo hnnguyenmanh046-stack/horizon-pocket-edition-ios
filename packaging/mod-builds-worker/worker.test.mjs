@@ -7,8 +7,10 @@ import {
   builderPlans,
   buildKey,
   handle,
+  Ledger,
   olderLists,
   readMods,
+  records,
   WORKFLOW,
 } from "./worker.js";
 
@@ -87,15 +89,24 @@ function github({
       const name = searchParams.get("name");
       return Response.json({ artifacts: artifacts.filter((a) => a.name === name) });
     }
+    // GitHub's `event` filter lists a run only once its index has it (`listedByEvent: false`: not
+    // yet, as on 2026-12-02 for hours); the plain list has every run at once.
+    const listed = (list) => {
+      const event = searchParams.get("event");
+      if (!event) return list;
+      return list.filter(
+        (r) => r.listedByEvent !== false && (r.event ?? "workflow_dispatch") === event,
+      );
+    };
     if (pathname === `${base}/workflows/${WORKFLOW}/runs`) {
-      return Response.json({ workflow_runs: runs });
+      return Response.json({ workflow_runs: listed(runs) });
     }
     if (pathname === `${base}/workflows/${WORKFLOW}/dispatches`) {
       return new Response(null, { status: dispatch });
     }
     if (pathname === `${base}/workflows/${BUILDER}/runs`) {
       if (builderRuns === null) return new Response("not found", { status: 404 });
-      return Response.json({ workflow_runs: builderRuns });
+      return Response.json({ workflow_runs: listed(builderRuns) });
     }
     if (pathname === `${base}/workflows/${BUILDER}/dispatches`) {
       return new Response(null, { status: builderDispatch });
@@ -1055,4 +1066,210 @@ test("a build nobody made, a wrong address and a service not set up say so", asy
   const unread = await handle(asking(), env(), down, NOW);
   assert.equal(unread.status, 503);
   assert.match((await unread.json()).error, /^GitHub did not/);
+});
+
+/// A Durable Object's store (`state.storage`) over a Map: get, put, delete, list and the alarm.
+function objectStore() {
+  const map = new Map();
+  let alarm = null;
+  return {
+    map,
+    async get(key) {
+      return map.get(key);
+    },
+    async put(key, value) {
+      map.set(key, structuredClone(value));
+    },
+    async delete(keys) {
+      // As Cloudflare's: at most 128 keys a call.
+      assert.ok(keys.length <= 128);
+      let n = 0;
+      for (const key of keys) n += map.delete(key) ? 1 : 0;
+      return n;
+    },
+    async list(options = {}) {
+      const all = [...map.entries()].sort(([a], [b]) => (a < b ? -1 : 1));
+      return new Map(options.limit ? all.slice(0, options.limit) : all);
+    },
+    async getAlarm() {
+      return alarm;
+    },
+    async setAlarm(at) {
+      alarm = at;
+    },
+    alarmAt: () => alarm,
+  };
+}
+
+/// `Ledger`'s namespace: one object a name, each with its own store, reached by `fetch`.
+function ledgers() {
+  const objects = new Map();
+  return {
+    objects,
+    idFromName: (name) => `id:${name}`,
+    get(id) {
+      if (!objects.has(id)) objects.set(id, { store: null, ledger: null });
+      const one = objects.get(id);
+      if (!one.ledger) {
+        one.store = objectStore();
+        one.ledger = new Ledger({ storage: one.store });
+      }
+      return { fetch: (url, init) => one.ledger.fetch(new Request(url, init)) };
+    },
+  };
+}
+
+/// A KV namespace whose day of writes is used up, as the free plan's after 1,000 (issue 29).
+function spent() {
+  const kv = store();
+  kv.put = async () => {
+    throw new Error("KV put() limit exceeded for the day.");
+  };
+  return kv;
+}
+
+test("with KV's writes used up for the day a build still starts: the records are the Durable Object's", async () => {
+  const { fetcher, asked } = github();
+  const e = env({ LIMITS: spent(), LEDGER: ledgers() });
+  const response = await handle(asking(), e, fetcher, NOW);
+  assert.equal(response.status, 202);
+  const { key, state } = await response.json();
+  assert.equal(state, "queued");
+  // Everything the build needs remembered is in the one object the Worker names.
+  assert.deepEqual([...e.LEDGER.objects.keys()], ["id:records"]);
+  const kept = records(e, NOW);
+  assert.equal(await kept.get(`d:2026-11-24:${DEVICE}`), "1");
+  assert.equal(await kept.get("g:2026-11-24"), "1");
+  assert.equal(await kept.get(`k:${key}`), String(NOW));
+  assert.equal(await kept.get(`w:${key}`), "o");
+  assert.equal(await kept.get(`o:${key}`), DEVICE);
+  assert.equal(await kept.get(`s:${key}`), "0");
+  assert.equal(await kept.get(`c:${key}`), "0");
+  assert.equal(e.LIMITS.map.size, 0, "nothing written to KV");
+  // Asked again a moment later: the same build, not a second one, counted once.
+  const again = await handle(asking(), e, fetcher, NOW + 5000);
+  assert.deepEqual(await again.json(), { key, state: "queued" });
+  assert.equal(asked.filter((a) => a.method === "POST").length, 1);
+  assert.equal(await records(e, NOW + 5000).get(`d:2026-11-24:${DEVICE}`), "1");
+  // Its state reads from the same records.
+  const read = await handle(get(`/v1/build/${key}`), e, fetcher, NOW + 6000);
+  assert.deepEqual(await read.json(), { key, state: "queued" });
+  // And the device's day still has its limit, kept by the object.
+  for (let i = 1; i < 6; i += 1) {
+    const other = await handle(asking([`waymap@1.2.${i}`]), e, fetcher, NOW + 10_000 * i);
+    assert.equal(other.status, 202, `build ${i + 1}`);
+  }
+  const seventh = await handle(asking(["waymap@1.3.0"]), e, fetcher, NOW + 70_000);
+  assert.equal(seventh.status, 429);
+});
+
+test("a record lapses with its lifetime, and the object clears lapsed ones once a day", async () => {
+  const storage = objectStore();
+  const ledger = new Ledger({ storage });
+  const ask = (body) =>
+    ledger.fetch(new Request("https://ledger/", { method: "POST", body: JSON.stringify(body) }));
+  assert.equal((await ask({ op: "put", key: "k:a", value: "1", ttl: 180, now: NOW })).status, 200);
+  assert.equal((await ask({ op: "put", key: "keep", value: "x", ttl: null, now: NOW })).status, 200);
+  const value = async (key, now) => (await (await ask({ op: "get", key, now })).json()).value;
+  assert.equal(await value("k:a", NOW + 179_000), "1");
+  assert.equal(await value("k:a", NOW + 180_000), null);
+  assert.equal(await value("nothing", NOW), null);
+  assert.equal(await value("keep", NOW + 400 * 24 * 3600 * 1000), "x");
+  // Put again, the lifetime starts again.
+  await ask({ op: "put", key: "k:a", value: "2", ttl: 180, now: NOW + 200_000 });
+  assert.equal(await value("k:a", NOW + 300_000), "2");
+  // A sweep is set for a day after the first record, and clears what has lapsed by then.
+  assert.equal(storage.alarmAt(), NOW + 24 * 3600 * 1000);
+  for (let i = 0; i < 300; i += 1) {
+    await ask({ op: "put", key: `d:${i}`, value: "1", ttl: 60, now: NOW });
+  }
+  await ledger.alarm();
+  assert.deepEqual([...storage.map.keys()], ["keep"]);
+  assert.ok(storage.alarmAt() > Date.now(), "comes again while records are kept");
+  // Nothing it doesn't know is done.
+  assert.equal((await ask({ op: "drop", key: "keep" })).status, 400);
+  assert.equal(
+    (await ledger.fetch(new Request("https://ledger/", { method: "POST", body: "{" }))).status,
+    400,
+  );
+});
+
+test("what KV holds from before the move is read until it has lapsed, the object's first", async () => {
+  const key = await buildKey(TAG, MODS);
+  const kv = store();
+  kv.map.set(`o:${key}`, DEVICE);
+  kv.map.set(`w:${key}`, "b");
+  const e = env({ LIMITS: kv, LEDGER: ledgers() });
+  assert.equal(await records(e, NOW).get(`o:${key}`), DEVICE);
+  // Written now, the object's own is read.
+  await records(e, NOW).put(`w:${key}`, "o", { expirationTtl: 60 });
+  assert.equal(await records(e, NOW).get(`w:${key}`), "o");
+  // Once KV's last records have lapsed it is not asked.
+  const later = Date.parse("2026-12-05T00:00:00Z");
+  assert.equal(await records(e, later).get(`o:${key}`), null);
+  // A KV that can't be read is no record.
+  const broken = store();
+  broken.get = async () => {
+    throw new Error("KV get() limit exceeded for the day.");
+  };
+  assert.equal(await records(env({ LIMITS: broken, LEDGER: ledgers() }), NOW).get("x"), null);
+  // Without the object the Worker keeps its records in KV, as before.
+  const plain = env();
+  assert.equal(records(plain, NOW), plain.LIMITS);
+  assert.equal(records({ REPO }, NOW), null);
+});
+
+test("a player who waits for another's build is noted once, however often the app asks", async () => {
+  const key = await buildKey(TAG, MODS);
+  const OTHER = "fedcba9876543210fedcba9876543210";
+  const e = env();
+  const fresh = github();
+  assert.equal((await handle(asking(MODS), e, fresh.fetcher, NOW)).status, 202);
+  const waiting = {
+    id: 31,
+    display_title: `mod-build ${key}`,
+    status: "queued",
+    created_at: "2026-11-24T12:00:01Z",
+  };
+  const line = github({ runs: [waiting] });
+  let writes = 0;
+  const put = e.LIMITS.put.bind(e.LIMITS);
+  e.LIMITS.put = async (...args) => {
+    writes += 1;
+    return put(...args);
+  };
+  for (let i = 0; i < 5; i += 1) {
+    const joined = await handle(asking(MODS, { device: OTHER }), e, line.fetcher, NOW + 1000 * i);
+    assert.equal((await joined.json()).state, "queued");
+  }
+  assert.equal(e.LIMITS.map.get(`s:${key}`), "1");
+  assert.equal(writes, 1);
+});
+
+test("a build GitHub's event filter does not list yet is found: not said to wait, not started again", async () => {
+  const key = await buildKey(TAG, MODS);
+  // Being made, but not yet in GitHub's filtered list; and a run of another kind with its name.
+  const making = {
+    id: 51,
+    display_title: `mod-build ${key}`,
+    event: "workflow_dispatch",
+    status: "in_progress",
+    run_started_at: "2026-11-24T12:01:00Z",
+    created_at: "2026-11-24T12:00:30Z",
+    listedByEvent: false,
+  };
+  const other = { ...making, id: 52, event: "push", status: "queued", listedByEvent: true };
+  const g = github({ builder: { ref: "main", tags: [TAG] }, builderRuns: [other, making] });
+  const e = env();
+  e.LIMITS.map.set(`w:${key}`, "b");
+  const read = await handle(get(`/v1/build/${key}`), e, g.fetcher, NOW + 600_000);
+  assert.deepEqual(await read.json(), { key, state: "building", since: "2026-11-24T12:01:00Z" });
+  // Asked for again (the app, or another player): found, joined, not started a second time.
+  const again = await handle(asking(MODS), e, g.fetcher, NOW + 600_000);
+  assert.equal((await again.json()).state, "building");
+  assert.equal(posts(g.asked).filter((a) => a.pathname.endsWith("/dispatches")).length, 0);
+  // Asked without GitHub's filter.
+  for (const a of g.asked.filter((a) => a.pathname.endsWith("/runs"))) {
+    assert.equal(new URL(`https://x${a.pathname}`).searchParams.get("event"), null);
+  }
 });

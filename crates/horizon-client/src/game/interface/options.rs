@@ -1013,16 +1013,50 @@ impl Game<'_> {
     /// the rate it then runs at is what a frame waits by: at the cap's rate, none.
     #[cfg(target_os = "ios")]
     fn display_paced(&mut self, limit: i32) -> bool {
+        use horizon_client::window::CapPacing;
+        use std::sync::{Mutex, PoisonError};
+        // Horizon PE: a cap of half the screen's highest rate is held the screen's way while
+        // frames fit it, the timer's once they miss it (`window::CapPacing`; kept between starts).
+        static PACING: Mutex<Option<CapPacing>> = Mutex::new(None);
         let highest = self
             .window
             .as_ref()
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz())
             .map_or(60.0, |mhz| f64::from(mhz) / 1000.0);
-        self.prefer_display_rate(limit, highest);
+        let generated = self.settings.horizon.frame_generation
+            != horizon_client::graphics::FrameGeneration::Off;
+        let (counting, scene, pack) = self.cap_pacing_frame();
+        // What each cap and pack ended on, kept between starts (`CapPacing::learned`).
+        const CAP_PACING_FILE: &str = "horizon-cap-pacing.txt";
+        let mut kept = PACING.lock().unwrap_or_else(PoisonError::into_inner);
+        let pacing = kept.get_or_insert_with(|| {
+            let path = Self::game_dir().join(CAP_PACING_FILE);
+            CapPacing::from_learned(&std::fs::read_to_string(path).unwrap_or_default())
+        });
+        pacing.context(limit, pack, std::time::Instant::now());
+        Self::prefer_display_rate(pacing.rate(limit, generated, highest));
         let Some(acquired) = self.renderer.as_mut().and_then(|r| r.acquired_at.take()) else {
             return false;
         };
+        if CapPacing::applies(limit, generated, highest)
+            && let Some(mode) = pacing.frame(acquired, counting, scene)
+        {
+            let rate = pacing.rate(limit, generated, highest);
+            log::info!(
+                "Horizon: a frame cap of {limit} is held {} now (the screen at {rate:.0} Hz)",
+                match mode {
+                    horizon_client::window::CapMode::Screen => "by the screen: frames fit it",
+                    horizon_client::window::CapMode::Timer =>
+                        "by a timer: frames missed the screen",
+                }
+            );
+            Self::prefer_display_rate(rate);
+            let path = Self::game_dir().join(CAP_PACING_FILE);
+            if let Err(e) = std::fs::write(&path, pacing.learned()) {
+                log::warn!("Horizon: {} is not written: {e}", path.display());
+            }
+        }
         // The rate the screen runs at, as iOS's display link says: never taken below 60, which
         // is what was asked at least.
         let refresh = horizon_gamecontroller::display_frame_rate()
@@ -1039,19 +1073,50 @@ impl Game<'_> {
                 std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
             }
         }
+        pacing.started(std::time::Instant::now());
         true
     }
 
-    /// Horizon PE, iOS: asks the screen for the frame cap's refresh rate, twice it with frame
-    /// generation (`window::display_rate_for`), when that changes; asked again each frame until
-    /// iOS takes it (its display link is made as the game starts).
+    /// Horizon PE: what `display_paced`'s frame cap pacing (`window::CapPacing`) is told of this
+    /// frame: a world in play (no screen over it, not paused, the app in front), the world and
+    /// dimension it is, and the shader pack drawing it (`""`: none). (Built everywhere, so every
+    /// build's lint reads it; iOS alone asks.)
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    fn cap_pacing_frame(&self) -> (bool, u64, &str) {
+        use std::hash::{Hash, Hasher};
+        let counting = self.screen == Screen::Playing
+            && self.title.is_none()
+            && !self.pause
+            && self.focused
+            && self.player.is_some();
+        let mut scene = std::collections::hash_map::DefaultHasher::new();
+        self.dim.id().hash(&mut scene);
+        self.save.root.hash(&mut scene);
+        self.remote
+            .as_ref()
+            .map(|r| r.session.address.as_str())
+            .hash(&mut scene);
+        let drawing = self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.shader_pack_kind().is_some());
+        // Borrowed: `CapPacing::context` keeps a copy only when the pack changes.
+        let pack = if drawing {
+            self.settings.horizon.shader_pack.as_str()
+        } else {
+            ""
+        };
+        (counting, scene.finish(), pack)
+    }
+
+    /// Horizon PE, iOS: asks the screen for `rate` (`window::CapPacing::rate`: the frame cap's,
+    /// twice it with frame generation, or the highest), when that changes; asked again each frame
+    /// until iOS takes it (its display link is made as the game starts).
     #[cfg(target_os = "ios")]
-    fn prefer_display_rate(&self, limit: i32, highest: f64) {
+    fn prefer_display_rate(rate: f64) {
         use std::sync::atomic::{AtomicU32, Ordering};
         static ASKED: AtomicU32 = AtomicU32::new(0);
-        let generated = self.settings.horizon.frame_generation
-            != horizon_client::graphics::FrameGeneration::Off;
-        let rate = horizon_client::window::display_rate_for(limit, generated, highest) as f32;
+        let rate = rate as f32;
         if ASKED.load(Ordering::Relaxed) != rate.to_bits()
             && horizon_gamecontroller::prefer_frame_rate(rate)
         {

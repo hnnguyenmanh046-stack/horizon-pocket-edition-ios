@@ -201,13 +201,6 @@ impl Game<'_> {
         (address != "local").then(|| ("server", address.clone()))
     }
 
-    /// The shared world in play: none on this edition, which has no shared worlds. (The Shared
-    /// Worlds editions have theirs in game/pocket/shared_worlds.rs.)
-    #[allow(dead_code)]
-    fn shared_world_id(&self) -> Option<&str> {
-        None
-    }
-
     /// Whether the open screen is a mod's own with one of its text fields being typed in. (Asked
     /// by the touch controls' keyboard, so not by a build without them.)
     #[allow(dead_code)]

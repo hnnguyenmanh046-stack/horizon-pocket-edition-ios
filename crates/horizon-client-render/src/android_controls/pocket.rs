@@ -35,6 +35,73 @@ pub const AIR_TAP: Duration = Duration::from_millis(250);
 /// The least between two hits a hold makes by itself, where the rules have no recharge.
 pub const HOLD_HIT_GAP: Duration = Duration::from_millis(250);
 
+/// Horizon PE: "Hold Attack speed" (Options > Controls > Touch): on another's server a held Attack
+/// hits this many times a second, steadily, instead of waiting for the weapon to recharge. It is
+/// for a server whose fights don't use the recharge of newer versions: Hypixel keeps 1.8's, and
+/// the bar it shows there counts for nothing. 0, "Cooldown": it waits for the recharge, as it
+/// does everywhere else.
+pub const HOLD_RATE_RANGE: [u32; 2] = [5, 12];
+/// From this many hits a second the setting says it is risky: a server may take it for an
+/// auto-clicker.
+pub const HOLD_RATE_RISKY: u32 = 10;
+/// The fastest speed the slider calls "Casual"; the faster ones are "Competitive" (the owner's
+/// names for the two ranges).
+pub const HOLD_RATE_CASUAL: u32 = 7;
+
+/// The setting as it is used: 0 (Cooldown), or within [`HOLD_RATE_RANGE`] (a file's 3 is 5, its
+/// 99 is 12).
+pub fn hold_rate(rate: u32) -> u32 {
+    if rate == 0 {
+        0
+    } else {
+        rate.clamp(HOLD_RATE_RANGE[0], HOLD_RATE_RANGE[1])
+    }
+}
+
+/// The time from one hit to the next at `rate` a second; None for Cooldown.
+pub fn hold_rate_gap(rate: u32) -> Option<Duration> {
+    match hold_rate(rate) {
+        0 => None,
+        rate => Some(Duration::from_secs(1) / rate),
+    }
+}
+
+/// The slider's steps: Cooldown at its left end, then one step for each speed, so every whole
+/// number of hits a second can be chosen.
+const HOLD_RATE_STEPS: u32 = HOLD_RATE_RANGE[1] - HOLD_RATE_RANGE[0] + 1;
+
+/// Where the slider stands for `rate`, from 0 (Cooldown) to 1 (the fastest).
+pub fn hold_rate_fraction(rate: u32) -> f32 {
+    match hold_rate(rate) {
+        0 => 0.0,
+        rate => (rate - HOLD_RATE_RANGE[0] + 1) as f32 / HOLD_RATE_STEPS as f32,
+    }
+}
+
+/// The speed at a place on the slider: the nearest step.
+pub fn hold_rate_at(fraction: f32) -> u32 {
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    match (fraction * HOLD_RATE_STEPS as f32).round() as u32 {
+        0 => 0,
+        step => HOLD_RATE_RANGE[0] + step - 1,
+    }
+}
+
+/// What the slider shows after its name: the range and the speed, and from
+/// [`HOLD_RATE_RISKY`] that it is risky.
+pub fn hold_rate_label(rate: u32) -> String {
+    match hold_rate(rate) {
+        0 => "Cooldown".into(),
+        rate if rate <= HOLD_RATE_CASUAL => format!("Casual, {rate} a second"),
+        rate if rate >= HOLD_RATE_RISKY => format!("Competitive, {rate} a second, risky"),
+        rate => format!("Competitive, {rate} a second"),
+    }
+}
+
 /// What the game does for a held Attack button this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HoldStep {
@@ -67,6 +134,8 @@ pub struct AttackHold {
     acted: bool,
     /// The last hit this hold made.
     hit_at: Option<Instant>,
+    /// Horizon PE: with a speed ("Hold Attack speed"), when the next hit is due.
+    due: Option<Instant>,
 }
 
 impl AttackHold {
@@ -76,6 +145,21 @@ impl AttackHold {
     /// The button is down this frame, with `target` under the crosshair. `recharged`: the
     /// weapon's attack strength is full.
     pub fn down(&mut self, now: Instant, target: HoldTarget, recharged: bool) -> HoldStep {
+        self.down_paced(now, target, recharged, None)
+    }
+    /// [`down`](Self::down), with `pace` the time from one hit to the next ("Hold Attack speed",
+    /// [`hold_rate_gap`]): a hold then hits a creature on that beat, whether the weapon has
+    /// recharged or not. Each beat falls one `pace` after the last one was due, not after the frame
+    /// that hit, so the hits a second are the speed's own at any frame rate; a hold held up longer
+    /// than a beat (a stalled frame, the crosshair off the target) starts its beat again, and never
+    /// makes up the hits it missed. At most one hit a frame.
+    pub fn down_paced(
+        &mut self,
+        now: Instant,
+        target: HoldTarget,
+        recharged: bool,
+        pace: Option<Duration>,
+    ) -> HoldStep {
         let pressed = self.since.is_none();
         if pressed {
             self.since = Some(now);
@@ -99,13 +183,23 @@ impl AttackHold {
                 }
                 let chosen =
                     matches!(target, HoldTarget::Monster(_)) || self.started_on == Some(id);
-                let rested = self
-                    .hit_at
-                    .is_none_or(|at| now.duration_since(at) >= HOLD_HIT_GAP);
-                if chosen && (pressed || (recharged && rested)) {
+                let ready = match pace {
+                    Some(_) => self.due.is_none_or(|due| now >= due),
+                    None => {
+                        recharged
+                            && self
+                                .hit_at
+                                .is_none_or(|at| now.duration_since(at) >= HOLD_HIT_GAP)
+                    }
+                };
+                if chosen && (pressed || ready) {
                     self.fought = true;
                     self.acted = true;
                     self.hit_at = Some(now);
+                    self.due = pace.map(|gap| match self.due {
+                        Some(due) if now >= due && now.duration_since(due) < gap => due + gap,
+                        _ => now + gap,
+                    });
                     step.hit = true;
                 }
             }
@@ -149,6 +243,161 @@ impl PlaceHold {
     pub fn used(&mut self, face: [i32; 3]) {
         self.face.get_or_insert(face);
     }
+}
+
+/// Horizon PE: the Bridge button (`layout::Control::Bridge`; the game's side is
+/// game/starling/mobile_controls: `bridge_step`). Bridging on a phone is aiming: the crosshair
+/// has to stay on the side of the block the player stands on, at its edge, while a thumb walks
+/// them backwards. A tap turns the player to look back along the way they faced (the nearest
+/// of the four directions), an eighth of a turn to one side, and down at the angle that puts
+/// the crosshair on that side as a crouched player comes to the edge. While it is on they
+/// crouch, a block in hand goes on that side alone, and the stick's keys turn back by the same
+/// eighth (`sprint::Keys::turned`): pulling the stick back walks straight along the bridge on
+/// two keys, the game's diagonal crouch (`input::modify_input`'s square movement), 1.41 times
+/// as fast as one key's. It places nothing by itself and turns nothing after the tap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BridgeView {
+    /// The way the bridge grows: the side of the block stood on that each new block goes on
+    /// (from it to the new one, as [`PlaceHold`] names a side).
+    pub face: [i32; 3],
+    /// Looking back along it, [`turn`](Self::turn) eighths of a turn to the right, in the
+    /// game's degrees (0 south, 90 west).
+    pub yaw: f32,
+    /// And down, in the game's degrees (90 is straight down).
+    pub pitch: f32,
+    /// The eighths of a turn the view is to the right of straight back: 1 or -1, or 0 for a
+    /// player whose crosshair an eighth to either side would leave the side (a server's scale
+    /// making them wider than it allows). The stick's keys turn as many eighths to the left.
+    pub turn: i32,
+    /// Whether the crosshair stays on the side wherever the crouch stops them: false only for a
+    /// player hanging far over a side of the block they stand on (their middle more than a
+    /// stop's distance past it), where no view reaches the side straight ahead of them.
+    pub on_side: bool,
+    /// Whether the side is within the player's reach from wherever the crouch stops them: false
+    /// for a player a server made about three times their size or more.
+    pub in_reach: bool,
+}
+
+/// The steps a crouched player is held back from an edge in (`Player.maybeBackOffFromEdge`):
+/// the game stops them less than one step short of where their box would leave the block.
+const EDGE_STEP: f64 = 0.05;
+
+/// How far inside the side's two ends (across the bridge) the crosshair keeps.
+const ACROSS_MARGIN: f64 = 0.02;
+
+impl BridgeView {
+    /// The bridge a player looking at `yaw` faces, for a crouched player `half_width` wide each
+    /// side of their middle, with eyes `eye` above their feet, their middle `from_middle` east
+    /// (+X) and south (+Z) of the middle of the block they stand on, and blocks within `reach`
+    /// of their eyes (`block_interaction_range`).
+    pub fn facing(yaw: f32, half_width: f64, eye: f64, from_middle: [f64; 2], reach: f64) -> Self {
+        // The game's yaw a quarter at a time: 0 south (+Z), 1 west (-X), 2 north (-Z), 3 east.
+        let quarter = (f64::from(yaw) / 90.0).round().rem_euclid(4.0) as u8;
+        let face = match quarter {
+            0 => [0, 0, 1],
+            1 => [-1, 0, 0],
+            2 => [0, 0, -1],
+            _ => [1, 0, 0],
+        };
+        let back = f32::from((quarter + 2) % 4) * 90.0;
+        let view_yaw = |turn: i32| (back + 45.0 * turn as f32).rem_euclid(360.0);
+        // Across the bridge: the player's middle from the side's middle (a block wide).
+        let across = if face[0] != 0 {
+            from_middle[1]
+        } else {
+            from_middle[0]
+        };
+        // An eighth to one side, the crosshair meets the side as far across from the player's
+        // middle as they are past the edge, from `nearest` to `half_width` where the crouch stops
+        // them, towards the side's middle or away from it. The farthest from the side's middle
+        // it can be, for each view (straight back, it stays straight across from them):
+        let nearest = stop_nearest(half_width);
+        let worst = |turn: i32| {
+            if turn == 0 {
+                return across.abs();
+            }
+            let y = f64::from(view_yaw(turn)).to_radians();
+            // Which way across the view goes (`Entity.calculateViewVector`: -sin, cos).
+            let way = if face[0] != 0 { y.cos() } else { -y.sin() }.signum();
+            (across + way * nearest)
+                .abs()
+                .max((across + way * half_width).abs())
+        };
+        let fits = |turn: i32| worst(turn) < 0.5 - ACROSS_MARGIN;
+        let turning = |turn: i32| turn_to(yaw, view_yaw(turn)).abs();
+        let turn = match (fits(1), fits(-1)) {
+            // Both do: the one nearer where they look.
+            (true, true) => {
+                if turning(-1) < turning(1) {
+                    -1
+                } else {
+                    1
+                }
+            }
+            (true, false) => 1,
+            (false, true) => -1,
+            // Neither eighth keeps it on the side: straight back if that does, else whichever
+            // view keeps it nearest (a player hanging over the side of the block).
+            _ if fits(0) => 0,
+            _ => [1, -1, 0]
+                .into_iter()
+                .min_by(|a, b| worst(*a).total_cmp(&worst(*b)))
+                .unwrap_or(0),
+        };
+        let slant = if turn == 0 {
+            1.0
+        } else {
+            std::f64::consts::SQRT_2
+        };
+        let pitch = bridge_pitch(half_width, eye, slant);
+        // The ray to the side from the farthest stop: `slant` times as far over the ground as
+        // the stop is past the edge, and down at the pitch. A little short of the reach.
+        let ray = slant * half_width / f64::from(pitch).to_radians().cos();
+        Self {
+            face,
+            yaw: view_yaw(turn),
+            pitch,
+            turn,
+            on_side: fits(turn),
+            in_reach: ray <= reach - 0.05,
+        }
+    }
+    /// The way the bridge grows, in words.
+    pub fn direction(&self) -> &'static str {
+        match self.face {
+            [0, 0, 1] => "south",
+            [-1, 0, 0] => "west",
+            [0, 0, -1] => "north",
+            _ => "east",
+        }
+    }
+}
+
+/// The view down, in degrees, that puts the crosshair on the side of the block a crouched
+/// player stands on as they come to its edge. The game stops them with their middle from one
+/// [`EDGE_STEP`] short of `half_width` past the edge up to `half_width` past it (their box still
+/// over the block). From there a ray `eye` above the block's top, looking back along the bridge
+/// and going `slant` times as far over the ground as along the bridge (1 straight back, the
+/// square root of 2 an eighth to one side), crosses the side's plane below the top while its
+/// pitch's tangent is more than `eye / (slant * (half_width - step))`, and above the bottom
+/// (1 lower) while it is less than `(eye + 1) / (slant * half_width)`. The middle of the two is
+/// on the side from every place they can stop at.
+pub fn bridge_pitch(half_width: f64, eye: f64, slant: f64) -> f32 {
+    let steepest = (eye / (slant * stop_nearest(half_width))).atan();
+    let flattest = ((eye + 1.0) / (slant * half_width)).atan();
+    ((steepest + flattest) / 2.0).to_degrees() as f32
+}
+
+/// The nearest past an edge a crouched player `half_width` wide each side of their middle
+/// stops: one [`EDGE_STEP`] short of `half_width`, or for a player so small that a step is half
+/// of them (a server's scale), half of their half width.
+fn stop_nearest(half_width: f64) -> f64 {
+    (half_width - EDGE_STEP).max(half_width / 2.0)
+}
+
+/// The turn from `from` to `to` (degrees of yaw) the short way round, in -180..180.
+pub fn turn_to(from: f32, to: f32) -> f32 {
+    (to - from + 180.0).rem_euclid(360.0) - 180.0
 }
 
 /// The finger that landed on the hotbar and slides along it.
@@ -358,7 +607,7 @@ pub fn fit_hotbar(room: &HotbarRoom) -> HotbarFit {
 }
 
 /// What a player set for the phone and the hand, not for one layout: where the virtual mouse's
-/// LMB and RMB stand, the hotbar's size and magnifier, how holding Attack and Use act, and the hitboxes' size. A preset, the other
+/// LMB and RMB stand, the hotbar's size and magnifier, how holding Attack and Use act (and the hold's speed), the hitboxes' size and the Bridge button. A preset, the other
 /// control system and "Default" bring layouts of their own, and upstream carries a list of such
 /// settings over each of them by hand; these are ours on that list. Without it the pair of
 /// buttons was back at its factory place after any of them.
@@ -372,6 +621,8 @@ pub struct Own {
     place_one_way: bool,
     hitbox_scale: f32,
     hitbox_on_servers: bool,
+    hold_attack_rate: u32,
+    bridge_button: bool,
 }
 
 impl super::layout::Settings {
@@ -385,6 +636,8 @@ impl super::layout::Settings {
             place_one_way: self.place_one_way,
             hitbox_scale: self.hitbox_scale,
             hitbox_on_servers: self.hitbox_on_servers,
+            hold_attack_rate: self.hold_attack_rate,
+            bridge_button: self.bridge_button,
         }
     }
 
@@ -397,6 +650,8 @@ impl super::layout::Settings {
         self.place_one_way = own.place_one_way;
         self.hitbox_scale = own.hitbox_scale;
         self.hitbox_on_servers = own.hitbox_on_servers;
+        self.hold_attack_rate = own.hold_attack_rate;
+        self.bridge_button = own.bridge_button;
     }
 }
 
@@ -418,6 +673,8 @@ mod tests {
             place_one_way: false,
             hitbox_scale: 1.5,
             hitbox_on_servers: true,
+            hold_attack_rate: 9,
+            bridge_button: true,
             ..Settings::default()
         };
         let own = s.own();
@@ -540,6 +797,303 @@ mod tests {
         assert_eq!(p.down(400, Living(9), false), HIT, "the press is on it");
         assert_eq!(p.down(1100, Living(9), true), HIT, "the hold goes on");
         assert_eq!(p.down(1800, Living(4), true), IDLE, "not on another");
+    }
+
+    /// `Press::down` with a speed: `rate` hits a second.
+    fn paced(p: &mut Press, ms: u64, target: HoldTarget, recharged: bool, rate: u32) -> HoldStep {
+        let now = p.start + Duration::from_millis(ms);
+        p.hold
+            .down_paced(now, target, recharged, hold_rate_gap(rate))
+    }
+
+    #[test]
+    fn a_hold_with_a_speed_hits_on_its_beat_whether_or_not_the_weapon_recharged() {
+        let mut p = Press::new();
+        // 10 a second: a hit every 100 ms, the bar never full.
+        assert_eq!(paced(&mut p, 0, Monster(7), false, 10), HIT, "the press");
+        assert_eq!(paced(&mut p, 16, Monster(7), false, 10), IDLE);
+        assert_eq!(paced(&mut p, 99, Monster(7), false, 10), IDLE, "not yet");
+        assert_eq!(
+            paced(&mut p, 100, Monster(7), false, 10),
+            HIT,
+            "on the beat"
+        );
+        assert_eq!(
+            paced(&mut p, 116, Monster(7), true, 10),
+            IDLE,
+            "a full bar is no hit"
+        );
+        // A frame late: the next beat is still at 300, not 315.
+        assert_eq!(paced(&mut p, 215, Monster(7), false, 10), HIT);
+        assert_eq!(paced(&mut p, 299, Monster(7), false, 10), IDLE);
+        assert_eq!(paced(&mut p, 300, Monster(7), false, 10), HIT);
+        // A player as a monster.
+        let player = HoldTarget::creature(3, false, true);
+        assert_eq!(paced(&mut p, 400, player, false, 10), HIT);
+        assert!(!p.up(450));
+        // Cooldown (0) is the hold as it always was.
+        let mut q = Press::new();
+        assert_eq!(paced(&mut q, 0, Monster(7), false, 0), HIT);
+        assert_eq!(
+            paced(&mut q, 400, Monster(7), false, 0),
+            IDLE,
+            "not recharged"
+        );
+        assert_eq!(paced(&mut q, 625, Monster(7), true, 0), HIT);
+    }
+
+    #[test]
+    fn a_hold_with_a_speed_keeps_it_at_any_frame_rate() {
+        for rate in HOLD_RATE_RANGE[0]..=HOLD_RATE_RANGE[1] {
+            let gap = hold_rate_gap(rate).unwrap();
+            // 120, 60, 30 and 24 frames a second, for ten seconds.
+            for frame in [8u64, 16, 33, 41] {
+                let mut p = Press::new();
+                let mut hits = Vec::new();
+                let mut ms = 0;
+                while ms < 10_000 {
+                    if paced(&mut p, ms, Monster(1), false, rate) == HIT {
+                        hits.push(ms);
+                    }
+                    ms += frame;
+                }
+                let n = hits.len() as u32;
+                assert!(
+                    (10 * rate..=10 * rate + 1).contains(&n),
+                    "{rate} a second at a frame of {frame} ms: {n} hits in 10 s"
+                );
+                // Never two hits closer than a beat less one frame.
+                let least = gap.as_millis() as u64 - frame;
+                assert!(
+                    hits.windows(2).all(|w| w[1] - w[0] >= least),
+                    "{rate} a second at a frame of {frame} ms: {hits:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hold_with_a_speed_makes_up_no_missed_hits() {
+        let mut p = Press::new();
+        assert_eq!(paced(&mut p, 0, Monster(7), false, 12), HIT);
+        // A stall of a second: one hit, not twelve, and the beat starts again from it.
+        assert_eq!(paced(&mut p, 1000, Monster(7), false, 12), HIT);
+        assert_eq!(paced(&mut p, 1016, Monster(7), false, 12), IDLE);
+        assert_eq!(paced(&mut p, 1050, Monster(7), false, 12), IDLE);
+        assert_eq!(paced(&mut p, 1084, Monster(7), false, 12), HIT);
+        // The crosshair off the target for a while: the first frame back on it hits once.
+        assert_eq!(paced(&mut p, 1100, Nothing, false, 12), IDLE);
+        assert_eq!(paced(&mut p, 1600, Monster(7), false, 12), HIT);
+        assert_eq!(paced(&mut p, 1616, Monster(7), false, 12), IDLE);
+    }
+
+    #[test]
+    fn a_hold_with_a_speed_spares_what_a_hold_always_spared() {
+        let mut p = Press::new();
+        assert_eq!(paced(&mut p, 0, Block, false, 12), MINE, "mines");
+        assert_eq!(
+            paced(&mut p, 100, Living(9), false, 12),
+            IDLE,
+            "it walked in front"
+        );
+        assert_eq!(
+            paced(&mut p, 200, Thing, false, 12),
+            IDLE,
+            "a thing takes a press"
+        );
+        assert_eq!(
+            paced(&mut p, 300, Nothing, false, 12),
+            IDLE,
+            "no swing at air"
+        );
+        assert!(!p.up(400));
+        assert_eq!(
+            paced(&mut p, 500, Thing, false, 12),
+            HIT,
+            "the press on a thing"
+        );
+        assert_eq!(paced(&mut p, 700, Thing, false, 12), IDLE);
+    }
+
+    #[test]
+    fn the_hold_speed_setting_is_cooldown_or_a_whole_number_from_5_to_12() {
+        assert_eq!(hold_rate(0), 0);
+        assert_eq!(hold_rate(3), 5);
+        assert_eq!(hold_rate(9), 9);
+        assert_eq!(hold_rate(99), 12);
+        assert_eq!(hold_rate_gap(0), None);
+        assert_eq!(hold_rate_gap(10), Some(Duration::from_millis(100)));
+        assert_eq!(hold_rate_gap(5), Some(Duration::from_millis(200)));
+        // The slider: Cooldown at the left end, every speed one step, each its own place.
+        assert_eq!(hold_rate_at(0.0), 0);
+        assert_eq!(hold_rate_at(1.0), 12);
+        assert_eq!(hold_rate_at(f32::NAN), 0);
+        for rate in [0, 5, 6, 7, 8, 9, 10, 11, 12] {
+            assert_eq!(hold_rate_at(hold_rate_fraction(rate)), rate, "{rate}");
+        }
+        // What it says: Casual from 5 to 7, Competitive from 8 to 12, and from 10 risky.
+        assert_eq!(hold_rate_label(0), "Cooldown");
+        assert_eq!(hold_rate_label(5), "Casual, 5 a second");
+        assert_eq!(hold_rate_label(7), "Casual, 7 a second");
+        assert_eq!(hold_rate_label(8), "Competitive, 8 a second");
+        assert_eq!(hold_rate_label(9), "Competitive, 9 a second");
+        assert_eq!(hold_rate_label(10), "Competitive, 10 a second, risky");
+        assert_eq!(hold_rate_label(12), "Competitive, 12 a second, risky");
+    }
+
+    /// The game's view vector for a yaw and pitch (`Entity.calculateViewVector`).
+    fn view(yaw: f32, pitch: f32) -> [f64; 3] {
+        let (y, p) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+        [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
+    }
+
+    #[test]
+    fn the_bridge_grows_the_way_the_player_faces_and_they_look_back_an_eighth_to_a_side() {
+        use std::f64::consts::FRAC_1_SQRT_2;
+        let cases: [(f32, [i32; 3], &str); 14] = [
+            (0.0, [0, 0, 1], "south"),
+            (44.0, [0, 0, 1], "south"),
+            (46.0, [-1, 0, 0], "west"),
+            (90.0, [-1, 0, 0], "west"),
+            (134.9, [-1, 0, 0], "west"),
+            (180.0, [0, 0, -1], "north"),
+            (269.0, [1, 0, 0], "east"),
+            (316.0, [0, 0, 1], "south"),
+            (-1.0, [0, 0, 1], "south"),
+            (-90.0, [1, 0, 0], "east"),
+            (-179.0, [0, 0, -1], "north"),
+            (810.0, [-1, 0, 0], "west"),
+            (-450.0, [1, 0, 0], "east"),
+            (3600.0, [0, 0, 1], "south"),
+        ];
+        for (yaw, face, name) in cases {
+            // A player standing in the middle of a block, at scale 1.
+            let bridge = BridgeView::facing(yaw, 0.3, 1.27, [0.0, 0.0], 4.5);
+            assert_eq!(bridge.face, face, "{yaw}");
+            assert_eq!(bridge.direction(), name, "{yaw}");
+            // Where they looked: more along the bridge than any other way.
+            let before = view(yaw, 0.0);
+            let along = before[0] * f64::from(face[0]) + before[2] * f64::from(face[2]);
+            assert!(along >= FRAC_1_SQRT_2 - 1e-6, "{yaw}");
+            // Where they look now: back along it, an eighth of a turn to one side.
+            assert!(bridge.turn == 1 || bridge.turn == -1, "{yaw}");
+            let after = view(bridge.yaw, 0.0);
+            let back = -(after[0] * f64::from(face[0]) + after[2] * f64::from(face[2]));
+            assert!((back - FRAC_1_SQRT_2).abs() < 1e-6, "{yaw}: {back}");
+            let straight = view(bridge.yaw - 45.0 * bridge.turn as f32, 0.0);
+            assert!((straight[0] + f64::from(face[0])).abs() < 1e-6, "{yaw}");
+            assert!((straight[2] + f64::from(face[2])).abs() < 1e-6, "{yaw}");
+            assert!((0.0..360.0).contains(&bridge.yaw), "{yaw}");
+            // Of the two eighths, the one nearer where they looked.
+            let other = bridge.yaw - 90.0 * bridge.turn as f32;
+            assert!(
+                turn_to(yaw, bridge.yaw).abs() <= turn_to(yaw, other).abs() + 1e-3,
+                "{yaw}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bridge_view_puts_the_crosshair_on_the_side_wherever_the_edge_stops_a_crouch() {
+        // The game's crouching player at scale 1 (0.6 wide, eyes 1.27 up): an eighth to a side,
+        // and straight back as for a player too wide for that.
+        let pitch = bridge_pitch(0.3, 1.27, std::f64::consts::SQRT_2);
+        assert!((76.85..77.0).contains(&pitch), "{pitch}");
+        let pitch = bridge_pitch(0.3, 1.27, 1.0);
+        assert!((80.6..80.75).contains(&pitch), "{pitch}");
+        // The scales a server may give a player (a quarter to twice), each of the four ways and
+        // from between them, standing anywhere across the block, from its middle to hanging
+        // over its ends as far as the crouch lets them.
+        for scale in [0.25, 0.5, 0.75, 1.0, 1.5, 2.0] {
+            let (half, eye) = (0.3 * scale, 1.27 * scale);
+            let nearest = stop_nearest(half);
+            for yaw in [0.0, 90.0, 180.0, 270.0, 30.0, -100.0, 222.0] {
+                for k in -40..=40 {
+                    let across = f64::from(k) / 40.0 * (0.5 + half - 0.01);
+                    let face = BridgeView::facing(yaw, half, eye, [0.0, 0.0], 4.5).face;
+                    // Along the bridge, anywhere: it does not count.
+                    let from_middle = if face[0] != 0 {
+                        [0.37, across]
+                    } else {
+                        [across, -0.21]
+                    };
+                    let bridge = BridgeView::facing(yaw, half, eye, from_middle, 4.5);
+                    assert_eq!(bridge.face, face);
+                    assert!(bridge.in_reach, "scale {scale}");
+                    let dir = view(bridge.yaw, bridge.pitch);
+                    let face = face.map(f64::from);
+                    let side = [face[2].abs(), 0.0, face[0].abs()];
+                    // Anywhere but the last of hanging over an end, the crosshair stays on the
+                    // side wherever the crouch stops them; the fast way at scale 1 and below,
+                    // and for a bigger player wherever their middle is far enough from the
+                    // side's (else an eighth would take it past the side's far end).
+                    let what = format!("scale {scale}, yaw {yaw}, {across} across");
+                    let reach = 0.5 - ACROSS_MARGIN + nearest;
+                    if (across.abs() - reach).abs() > 1e-9 {
+                        assert_eq!(bridge.on_side, across.abs() < reach, "{what}");
+                    }
+                    if across.abs() >= reach - 1e-9 {
+                        continue;
+                    }
+                    if scale <= 1.0 || across.abs() > half - 0.5 + ACROSS_MARGIN + 1e-9 {
+                        assert_ne!(bridge.turn, 0, "{what}");
+                    }
+                    for step in 0..=20 {
+                        let past = nearest + (half - nearest) * f64::from(step) / 20.0;
+                        // The eye: `past` beyond the side's plane, `eye` above the block's top
+                        // (at 0), `across` from its middle; the side's plane is 0.5 out.
+                        let out = 0.5 + past;
+                        let start = [0, 1, 2].map(|i| face[i] * out + side[i] * across);
+                        let start = [start[0], eye, start[2]];
+                        let speed = dir[0] * face[0] + dir[2] * face[2];
+                        assert!(speed < 0.0, "it looks back towards the block");
+                        let t = -past / speed;
+                        let at = [0, 1, 2].map(|i| start[i] + dir[i] * t);
+                        assert!(t > 0.0 && t < 4.5, "within reach: {t}");
+                        // Below the top and above the bottom, and between the side's two ends,
+                        // with room to spare.
+                        assert!(
+                            (-0.98..-0.02).contains(&at[1]),
+                            "{what}, {past} past: crosses at {at:?}"
+                        );
+                        let on = at[0] * side[0] + at[2] * side[2];
+                        assert!(
+                            on.abs() < 0.5 - ACROSS_MARGIN + 1e-9,
+                            "{what}, {past} past: crosses at {at:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_too_big_to_reach_the_side_is_told_so() {
+        // Three times the size and more, the side is farther than the 4.5 blocks a player
+        // reaches; a server's longer reach brings it back.
+        for scale in [3.0, 4.0, 8.0] {
+            let bridge = BridgeView::facing(0.0, 0.3 * scale, 1.27 * scale, [0.0, 0.0], 4.5);
+            assert!(!bridge.in_reach, "scale {scale}");
+            let far = BridgeView::facing(0.0, 0.3 * scale, 1.27 * scale, [0.0, 0.0], 64.0);
+            assert!(far.in_reach, "scale {scale}");
+        }
+    }
+
+    #[test]
+    fn a_turn_to_the_bridge_view_goes_the_short_way() {
+        assert_eq!(turn_to(350.0, 10.0), 20.0);
+        assert_eq!(turn_to(10.0, 350.0), -20.0);
+        assert_eq!(turn_to(720.0, 90.0), 90.0);
+        assert_eq!(turn_to(-450.0, 0.0), 90.0);
+        assert_eq!(turn_to(90.0, 90.0), 0.0);
+        for from in [-725.5f32, -90.0, 0.0, 33.3, 179.0, 181.0, 1000.0] {
+            for to in [0.0f32, 90.0, 180.0, 270.0] {
+                let turn = turn_to(from, to);
+                assert!((-180.0..180.0).contains(&turn), "{from} {to}");
+                let missed = turn_to(from + turn, to);
+                assert!(missed.abs() < 1e-3, "{from} {to}: {missed}");
+            }
+        }
     }
 
     #[test]

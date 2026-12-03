@@ -52,7 +52,7 @@ const FIXED_1_1_1: &[&str] = &[
 
 /// 1.1.1's notes under a later release's: all of them, its Controls part too.
 const EARLIER_1_1_1: Earlier = Earlier {
-    heading: "In 1.1.1, the release before",
+    heading: "In 1.1.1",
     version: "1.1.1",
     controls: CONTROLS_1_1_1,
     new: NEW_1_1_1,
@@ -79,38 +79,93 @@ const EARLIER_1_1_0: Earlier = Earlier {
     ],
 };
 
+/// Every change of 1.1.2 a player can see (the owner's word, 2026-11-30): its card scrolls.
+const NEW_1_1_2: &[&str] = &[
+    "A build with your mods now takes about 5 minutes, not 30 to 60.",
+    "36 older-format mods are in the Catalog, under Older. Tap New mods to see them.",
+    "ViaHorizon in the Catalog joins servers of older versions, 1.8 up to 1.21.",
+    "Zoom and waypoint mods bring their touch buttons, shown only with the mod.",
+    "The Mods page names a mod that makes a build take 30 to 60 minutes.",
+    "The Mods page says how many builds are ahead of yours, and can stop yours.",
+    "A finished build put away by mistake can be brought back on the Mods page.",
+    "The Catalog says Installed for a built-in mod, and when a mod is unfinished.",
+    "Hotbar Magnifier: turn it off in the Control Hub's Buttons tab.",
+    "Virtual mouse: two fingers scroll, and a tap off the chat hides the keyboard.",
+];
+const FIXED_1_1_2: &[&str] = &[
+    "With Frame Generation on, the game no longer freezes as a world opens.",
+    "Frame Generation shows each frame sooner: less delay after a touch.",
+    "A frame cap of 60 gives 60 frames a second on a 120 Hz screen, not 50 to 58.",
+    "A mouse or the virtual mouse can press the Catalog and What's New buttons.",
+    "You can type in the forms a server shows you, such as a login.",
+    "Hold Attack keeps hitting other players, as it does monsters.",
+    "Mods keep their settings when you close the game.",
+    "A mod's key works from the touch buttons, such as VeinSweep's sneak.",
+    "An older mod's own screen brings up the keyboard for its text boxes.",
+    "Shader packs made for Iris work fully again, such as Photon's moving plants.",
+    "The Mods page follows a build as it goes, without being opened again.",
+];
+
+/// 1.1.2's notes under a later release's: all of them (it had no Controls part).
+const EARLIER_1_1_2: Earlier = Earlier {
+    heading: "In 1.1.2",
+    version: "1.1.2",
+    controls: &[],
+    new: NEW_1_1_2,
+    fixed: FIXED_1_1_2,
+};
+
+// Horizon PE: the Bridge button and Hold Attack speed are played from the touch controls: said
+// first, as a Controls part.
+const CONTROLS_1_1_3: &[&str] = &[
+    "Bridge button: tap it, then pull the stick back holding Use to bridge fast.",
+    "Hold Attack speed: on servers like Hypixel, hit 5 to 12 times a second.",
+];
+const NEW_1_1_3: &[&str] = &[
+    "Turn the Bridge button on in Options > Controls > Touch: it ends the top row.",
+    "Hold Attack speed is in Options > Controls > Touch, under Hitbox size.",
+];
+const FIXED_1_1_3: &[&str] =
+    &["With a shader pack, a frame cap of 60 holds 60 instead of falling to 40."];
+
+/// 1.1.3's notes under a later release's: all of them, its Controls part too.
+const EARLIER_1_1_3: Earlier = Earlier {
+    heading: "In 1.1.3, the release before",
+    version: "1.1.3",
+    controls: CONTROLS_1_1_3,
+    new: NEW_1_1_3,
+    fixed: FIXED_1_1_3,
+};
+
 const NOTES: &[Notes] = &[
+    Notes {
+        version: "1.1.4",
+        // A fix alone: the card has no Controls or New part.
+        controls: &[],
+        new: &[],
+        fixed: &["A server's resource pack, as on CubeCraft, no longer spoils the touch buttons."],
+        // 1.1.3, 1.1.2, 1.1.1 and 1.1.0 came out days before: their news is said again, the
+        // newest first, for whoever skipped them. 1.1.2's part names the New mods button: kept.
+        earlier: &[EARLIER_1_1_3, EARLIER_1_1_2, EARLIER_1_1_1, EARLIER_1_1_0],
+        mods_list: true,
+    },
+    Notes {
+        version: "1.1.3",
+        controls: CONTROLS_1_1_3,
+        new: NEW_1_1_3,
+        fixed: FIXED_1_1_3,
+        // 1.1.2, 1.1.1 and 1.1.0 came out days before: their news is said again, the newest
+        // first, for whoever skipped them. 1.1.2's part names the New mods button: kept.
+        earlier: &[EARLIER_1_1_2, EARLIER_1_1_1, EARLIER_1_1_0],
+        mods_list: true,
+    },
     Notes {
         version: "1.1.2",
         // The controls are played as 1.1.1's part below says: 1.1.2 adds options and the buttons
         // a zoom or waypoint mod brings, nothing a player must learn.
         controls: &[],
-        // Every change a player can see (the owner's word, 2026-11-30): the card scrolls.
-        new: &[
-            "A build with your mods now takes about 5 minutes, not 30 to 60.",
-            "36 older-format mods are in the Catalog, under Older. Tap New mods to see them.",
-            "ViaHorizon in the Catalog joins servers of older versions, 1.8 up to 1.21.",
-            "Zoom and waypoint mods bring their touch buttons, shown only with the mod.",
-            "The Mods page names a mod that makes a build take 30 to 60 minutes.",
-            "The Mods page says how many builds are ahead of yours, and can stop yours.",
-            "A finished build put away by mistake can be brought back on the Mods page.",
-            "The Catalog says Installed for a built-in mod, and when a mod is unfinished.",
-            "Hotbar Magnifier: turn it off in the Control Hub's Buttons tab.",
-            "Virtual mouse: two fingers scroll, and a tap off the chat hides the keyboard.",
-        ],
-        fixed: &[
-            "With Frame Generation on, the game no longer freezes as a world opens.",
-            "Frame Generation shows each frame sooner: less delay after a touch.",
-            "A frame cap of 60 gives 60 frames a second on a 120 Hz screen, not 50 to 58.",
-            "A mouse or the virtual mouse can press the Catalog and What's New buttons.",
-            "You can type in the forms a server shows you, such as a login.",
-            "Hold Attack keeps hitting other players, as it does monsters.",
-            "Mods keep their settings when you close the game.",
-            "A mod's key works from the touch buttons, such as VeinSweep's sneak.",
-            "An older mod's own screen brings up the keyboard for its text boxes.",
-            "Shader packs made for Iris work fully again, such as Photon's moving plants.",
-            "The Mods page follows a build as it goes, without being opened again.",
-        ],
+        new: NEW_1_1_2,
+        fixed: FIXED_1_1_2,
         // 1.1.1 and 1.1.0 came out days before: their news is said again, the newer first,
         // for whoever skipped them.
         earlier: &[EARLIER_1_1_1, EARLIER_1_1_0],
@@ -335,6 +390,26 @@ mod tests {
             due("1.1.2", Some("1.1.1")).map(|n| n.version),
             Some("1.1.2")
         );
+        assert_eq!(
+            due("1.1.3", Some("1.1.2")).map(|n| n.version),
+            Some("1.1.3")
+        );
+        assert_eq!(
+            due("1.1.4", Some("1.1.3")).map(|n| n.version),
+            Some("1.1.4")
+        );
+    }
+
+    /// The app's own version has its notes: the card shows on the first start with it.
+    #[test]
+    fn this_release_has_notes() {
+        let project = include_str!("../../../packaging/ios/project.yml");
+        let version = project
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("MARKETING_VERSION:"))
+            .map(str::trim)
+            .expect("MARKETING_VERSION");
+        assert!(notes(version).is_some(), "{version}");
     }
 
     /// The time a build takes is said as the Mods page says it (`mod_builds::USUAL_MINUTES`).
@@ -413,11 +488,17 @@ mod tests {
         );
     }
 
-    /// 1.1.2's card has its own notes, then 1.1.1's, then 1.1.0's.
+    /// 1.1.4's card has its own notes, then 1.1.3's, 1.1.2's, 1.1.1's and 1.1.0's; 1.1.2's had
+    /// 1.1.1's and 1.1.0's.
     #[test]
-    fn the_newest_card_carries_the_two_releases_before_it_in_order() {
-        let notes = notes("1.1.2").expect("1.1.2's notes");
+    fn the_newest_card_carries_the_releases_before_it_in_order() {
+        let notes = notes("1.1.4").expect("1.1.4's notes");
         let carried: Vec<_> = notes.earlier.iter().map(|e| e.version).collect();
+        assert_eq!(carried, ["1.1.3", "1.1.2", "1.1.1", "1.1.0"]);
+        // Its 1.1.2 part names the New mods button: the card has it.
+        assert!(notes.mods_list);
+        let older = super::notes("1.1.2").expect("1.1.2's notes");
+        let carried: Vec<_> = older.earlier.iter().map(|e| e.version).collect();
         assert_eq!(carried, ["1.1.1", "1.1.0"]);
     }
 
@@ -450,7 +531,10 @@ mod tests {
                 controls_above |= !earlier.controls.is_empty();
             }
         }
-        assert_eq!(carried, 3, "1.1.1 carries one release, 1.1.2 two");
+        assert_eq!(
+            carried, 10,
+            "1.1.1 carries one release, 1.1.2 two, 1.1.3 three, 1.1.4 four"
+        );
     }
 
     /// Each line is one short sentence. (1.1.2's card names every change, the owner's word,
@@ -458,7 +542,9 @@ mod tests {
     #[test]
     fn the_notes_are_short() {
         for notes in NOTES {
-            assert!(!notes.new.is_empty() && !notes.fixed.is_empty());
+            // A release of fixes alone has no New part (1.1.4); the card skips an empty part.
+            assert!(!notes.fixed.is_empty());
+            assert!(!notes.new.is_empty() || notes.version == "1.1.4");
             if notes.version != "1.1.2" {
                 // What the card shows before it is scrolled: a heading costs a line and a half,
                 // and the card is no taller with three of them.

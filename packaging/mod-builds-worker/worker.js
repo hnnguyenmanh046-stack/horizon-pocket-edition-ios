@@ -15,7 +15,8 @@
 // anyone asked for: only counters (how many builds a device and everyone started today), which
 // expire. `device` is a random number the app makes at its first start.
 //
-// Bindings (wrangler.toml, README.md): GITHUB_TOKEN (secret), REPO, LIMITS (KV), and optionally
+// Bindings (wrangler.toml, README.md): GITHUB_TOKEN (secret), REPO, LEDGER (the Durable Object
+// `Ledger`, the records), LIMITS (KV, the records before 2026-12-02), and optionally
 // PER_DEVICE_PER_DAY, PER_DAY, MAX_MODS.
 //
 // Two workflows build: `mod-build.yml`, at the release's own tag, compiles the whole game each
@@ -61,6 +62,16 @@ const FORCE_AFTER_MS = 30 * 1000;
 // remembered this long (seconds): `o:<key>`, `s:<key>`, `c:<key>`. A build is a few minutes'
 // work, an hour with a line.
 const ASKED_BY_TTL = 6 * 60 * 60;
+
+// Horizon PE: the records (the daily counters, who asked for a build and when) are kept by a
+// Durable Object with its own SQLite store (`LEDGER`, the class `Ledger`): Cloudflare's free plan
+// takes 100,000 writes a day there and 1,000 in KV, which a busy day ran out of (145 builds of
+// seven records, 2026-12-01: every build was refused for the rest of the day, issue 29). What KV
+// still holds from before the move is read until it has all lapsed: its records live two days at
+// most.
+const KV_READ_UNTIL = Date.parse("2026-12-05T00:00:00Z");
+// The Durable Object clears lapsed records this often.
+const SWEEP_MS = 24 * 60 * 60 * 1000;
 /// The builder's word read, by repository: { at, plan }, `plan` null when it builds nothing.
 export const builderPlans = new Map();
 
@@ -267,14 +278,18 @@ async function artifact(api, key) {
 }
 
 /// The newest run of `workflow` for this key, among the workflow's last hundred.
+///
+/// Horizon PE: the plain list, filtered here. GitHub's own `event=workflow_dispatch` filter can lag
+/// hours behind (2026-12-02: its newest run was from the morning): a build it did not list was
+/// taken for none, the app said it waited in line while it was being made, and the same mods were
+/// started again. The plain list is current. Only runs asked for (a dispatch) count.
 async function runOf(api, key, workflow) {
-  const response = await api(
-    `/actions/workflows/${workflow}/runs?event=workflow_dispatch&per_page=100`,
-  );
+  const response = await api(`/actions/workflows/${workflow}/runs?per_page=100`);
   // The builder's workflow may not be there (a repository that never had it): then it has no runs.
   if (response.status === 404 && workflow === BUILDER) return null;
   if (!response.ok) throw new Error(`GitHub answered ${response.status} for the builds`);
-  const { workflow_runs: runs = [] } = await response.json();
+  const { workflow_runs: all = [] } = await response.json();
+  const runs = all.filter((r) => (r.event ?? "workflow_dispatch") === "workflow_dispatch");
   const found = runs.find((r) => r.display_title === `mod-build ${key}`) ?? null;
   if (!found) return null;
   // The builds ahead of it: players' builds of this workflow asked for before it that are not
@@ -384,6 +399,88 @@ export async function state(api, kv, key, plan = async () => null) {
 
 const day = (now) => new Date(now).toISOString().slice(0, 10);
 
+/// The records, as KV's `get` and `put` (with `expirationTtl`, seconds): kept by the Durable
+/// Object when the Worker has one (`LEDGER`), else in KV (`LIMITS`) as before; null without
+/// either. A record the Object has not got is looked for in KV while KV may still hold one from
+/// before the move ([`KV_READ_UNTIL`]).
+export function records(env, now) {
+  const kv = env.LIMITS ?? null;
+  if (!env.LEDGER) return kv;
+  const ledger = env.LEDGER.get(env.LEDGER.idFromName("records"));
+  const call = async (ask) => {
+    const answer = await ledger.fetch("https://ledger/", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...ask, now }),
+    });
+    if (!answer.ok) throw new Error(`The build service's records did not answer (${answer.status}).`);
+    return answer.json();
+  };
+  return {
+    async get(key) {
+      const { value } = await call({ op: "get", key });
+      if (value !== null && value !== undefined) return value;
+      if (!kv || now >= KV_READ_UNTIL) return null;
+      try {
+        return await kv.get(key);
+      } catch {
+        return null;
+      }
+    },
+    async put(key, value, options) {
+      await call({ op: "put", key, value: String(value), ttl: options?.expirationTtl ?? null });
+    },
+  };
+}
+
+/// Horizon PE: the Durable Object that keeps the records: each a value and when it lapses (null:
+/// never). A lapsed one reads as missing, and an alarm clears them once a day. Only this Worker
+/// can reach it; the time it is told is the Worker's request's.
+export class Ledger {
+  constructor(state) {
+    this.storage = state.storage;
+  }
+
+  async fetch(request) {
+    let ask;
+    try {
+      ask = await request.json();
+    } catch {
+      return refuse(400, "The request is not JSON.");
+    }
+    const now = Number.isFinite(ask?.now) ? ask.now : Date.now();
+    if (ask?.op === "get" && typeof ask.key === "string") {
+      const kept = await this.storage.get(ask.key);
+      const live = kept && (kept.until === null || kept.until > now);
+      return json({ value: live ? kept.value : null });
+    }
+    if (ask?.op === "put" && typeof ask.key === "string" && typeof ask.value === "string") {
+      const ttl = Number(ask.ttl);
+      const until = ask.ttl !== null && Number.isFinite(ttl) && ttl > 0 ? now + ttl * 1000 : null;
+      await this.storage.put(ask.key, { value: ask.value, until });
+      if ((await this.storage.getAlarm()) === null) await this.storage.setAlarm(now + SWEEP_MS);
+      return json({ ok: true });
+    }
+    return refuse(400, "No such records request.");
+  }
+
+  /// Clears the lapsed records, and comes again while any are kept.
+  async alarm() {
+    const now = Date.now();
+    const lapsed = [];
+    for (const [key, kept] of await this.storage.list()) {
+      if (kept?.until !== null && kept?.until !== undefined && kept.until <= now) lapsed.push(key);
+    }
+    // The store deletes at most 128 a call.
+    for (let i = 0; i < lapsed.length; i += 128) {
+      await this.storage.delete(lapsed.slice(i, i + 128));
+    }
+    if ((await this.storage.list({ limit: 1 })).size > 0) {
+      await this.storage.setAlarm(now + SWEEP_MS);
+    }
+  }
+}
+
 /// Counts one more build for the device and for everyone today, unless either is at its limit.
 async function allow(kv, s, device, now) {
   const [mine, all] = [`d:${day(now)}:${device}`, `g:${day(now)}`];
@@ -442,7 +539,7 @@ async function start(request, env, s, api, fetcher, now) {
   // One older mod that needs the whole game compiled makes the whole build the release's own.
   const whole = read.mods.some((mod) => olderMods?.get(mod.split("@")[0])?.full);
   const key = await buildKey(tag, read.mods);
-  const kv = env.LIMITS;
+  const kv = records(env, now);
   const plan = () => builder(s.repo, fetcher, now);
   let known = await state(api, kv, key, plan);
   // One its player stopped, which GitHub is still stopping, is not joined: a new one is started,
@@ -458,8 +555,9 @@ async function start(request, env, s, api, fetcher, now) {
     // Under way, and asked for by someone other than who started it: it is theirs too now, and
     // the one who started it can no longer stop it.
     if (kv && known.state !== "ready") {
-      const owner = await kv.get(`o:${key}`);
-      if (owner && owner !== device) {
+      const [owner, shared] = await Promise.all([kv.get(`o:${key}`), kv.get(`s:${key}`)]);
+      // Written once: an app asking again while it waits writes nothing more.
+      if (owner && owner !== device && shared !== "1") {
         await kv.put(`s:${key}`, "1", { expirationTtl: ASKED_BY_TTL });
       }
     }
@@ -530,7 +628,7 @@ async function cancel(request, env, api, key, plan, now) {
   if (typeof device !== "string" || !DEVICE.test(device)) {
     return refuse(400, "The request names no device.");
   }
-  const kv = env.LIMITS;
+  const kv = records(env, now);
   const goesOn = (why) => json({ key, stopped: false, why });
   if (!kv) return goesOn("The build service keeps no record of who asked.");
   const [owner, shared] = await Promise.all([kv.get(`o:${key}`), kv.get(`s:${key}`)]);
@@ -617,7 +715,7 @@ export async function handle(request, env, fetcher = fetch, now = Date.now()) {
     }
     if (request.method !== "GET") return refuse(405, "A build is read with GET.");
     if (parts.length === 3) {
-      return json(await state(api, env.LIMITS, parts[2], plan));
+      return json(await state(api, records(env, now), parts[2], plan));
     }
     if (parts[3] === "ipa") return await file(api, parts[2]);
     return refuse(404, "No such address.");

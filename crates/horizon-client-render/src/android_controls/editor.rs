@@ -538,7 +538,7 @@ impl TouchControls {
             .collect()
     }
 }
-/// The list of built-in controls: three to a row, six rows, so all eighteen stay on the screen.
+/// The list of built-in controls: three to a row, seven rows, so all nineteen stay on the screen.
 pub(super) fn palette_rect(index: usize) -> [f32; 4] {
     [
         0.22 + (index % 3) as f32 * 0.193,
