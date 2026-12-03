@@ -68,7 +68,7 @@ concurrency:
   # group of its own. A player waits on that build, and the caller already makes the same request
   # wait for the first. (A called workflow's `inputs` are not all there when this is read: two
   # builds once stopped each other.)
-    group: ${{ github.workflow == 'ios' && format('ios-{0}-{1}', github.ref, github.run_id) || format('ios-called-{0}', github.run_id) }}
+  group: ${{ github.workflow == 'ios' && format('ios-{0}-{1}', github.ref, github.run_id) || format('ios-called-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.workflow == 'ios' }}
 env:
   HORIZON_TELEMETRY_URL: "off"
