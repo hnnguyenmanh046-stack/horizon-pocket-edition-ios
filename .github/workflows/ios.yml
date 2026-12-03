@@ -6,7 +6,8 @@ run-name: iOS · ${{ inputs.mods && format('native mods {0} · ', inputs.mods) |
 #        Android app prepares with Java, prepared here (tools/ios_prepare.py) and proved to come back on
 #        the phone file for file; the app bundled and checked to carry none of Mojang's files. The
 #        unsigned .ipa is kept only when dispatched with `deliver`.
-#   simulator: the same game for the iOS Simulator, started there and checked to get through its start.
+#   simulator: (only when asked) the same game for the iOS Simulator, started there and checked to
+#        get through its start.
 # Dispatched with `mods`, both build the game with those native mods compiled in (docs/ios.md): an
 # iPhone runs no code its app did not ship with, so a native mod is part of the app itself.
 # With `catalog_mods` (the catalog's own packages, `id@version`), those are compiled in as crates of
@@ -33,6 +34,10 @@ on:
         description: "Of `mods`, the player's older-format mods (ids, spaces): listed apart in the app"
         type: string
         default: ""
+      simulator:
+        description: Also build and start it in the Simulator (one more macOS job)
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       deliver:
@@ -414,7 +419,10 @@ jobs:
   simulator:
     needs: stage
     # Not for the mod builds service's builds (mod-build.yml), which a player waits on.
-    if: ${{ !cancelled() && (needs.stage.result == 'success' || needs.stage.result == 'skipped') && (inputs.simulator || !inputs.artifact) }}
+    # Horizon PE: off unless asked (`simulator`), so a run takes one macOS job, not two:
+    # the smoke test here costs a queued Mac of its own. Ask for it on a dispatch, or
+    # with `simulator: true` on a `workflow_call`.
+    if: ${{ !cancelled() && (needs.stage.result == 'success' || needs.stage.result == 'skipped') && inputs.simulator }}
     runs-on: macos-26
     timeout-minutes: 180
     env:
