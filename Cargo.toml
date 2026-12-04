@@ -59,9 +59,6 @@ members = [
     "crates/horizon-perf",
     "crates/horizon-perf-share",
     "crates/horizon-friends",
-    # Shared worlds: a save its players keep in their own bucket and take turns hosting.
-    "crates/horizon-shared-worlds",
-    "crates/horizon-voice",
     "crates/horizon-relay",
     "crates/horizon-mod-package",
     "crates/horizon-mod-wasm",
@@ -86,6 +83,8 @@ members = [
     "crates/starling-account",
     "crates/horizon-mod-deps",
     "xtask",
+    # e4mc Lite: the QUIClime relay client its native mod talks to (third_party/e4mc-client).
+    "third_party/e4mc-client",
 ]
 resolver = "2"
 
