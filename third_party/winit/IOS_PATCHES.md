@@ -46,6 +46,23 @@ _updateInteractionIsEnabled` swizzle (from TrollPad, private API) is deliberatel
 ported, so this patch still uses no private API. Fingers are unaffected: a pointer
 interaction only engages indirect pointer events.
 
+## One mouse, one pointer
+
+Where the OS runs a pointer over the window (an iPad mouse, or the pointer a newer iOS
+draws on a phone), the view's indirect pointer touches and hover events say where it is:
+they mark `hardware_mouse::system_pointer`, and from then on the app's own pointer hides
+and the mouse's relative motion (`GCMouse` deltas) stops moving it, so two cursors do not
+fight over one position. The mouse's buttons are its GCMouse buttons everywhere, captured
+or not (SDL's GCMouse handlers are the one click source the same way); where a mouse is
+attached, the view drops the indirect pointer's own clicks — that touch is the same click
+the mouse reports — so one click is one click. With no mouse attached the indirect pointer's
+clicks keep working (a trackpad without a GCMouse, say). The wheel reads as Android's input
+hook hands it over (right and up positive, `android.rs`): negating y scrolled the hotbar and
+every screen backwards. A modifier's own release can still carry its bit in UIKit's flags,
+and that `ModifiersChanged` leads the key's release, so the game held the modifier forever
+(one shift press made every later click a shift click); the release now clears the released
+key's own bit.
+
 Remove this patch when the project's chosen upstream winit version implements equivalent
 UIKit hardware keyboard and relative mouse/pointer-lock behavior, after physical-device tests.
 
