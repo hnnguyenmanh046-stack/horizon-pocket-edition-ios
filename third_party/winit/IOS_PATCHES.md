@@ -46,6 +46,15 @@ _updateInteractionIsEnabled` swizzle (from TrollPad, private API) is deliberatel
 ported, so this patch still uses no private API. Fingers are unaffected: a pointer
 interaction only engages indirect pointer events.
 
+The style also follows the app's own `set_cursor_visible` (iOS had ignored it): the hidden
+style is answered only while the mouse is captured AND the app asked the cursor hidden, the
+pair Horizon sends (`set_cursor_visible(!captured)`), so a screen that asks the cursor
+visible gets the pointer whatever the capture says. And because UIKit re-asks the style
+only when the pointer's regions change — the hidden style can outlive the capture over a
+screen the pointer never leaves — a change of capture or visibility rebuilds the
+interaction (`removeInteraction` + `addInteraction`, public API): UIKit asks the delegate
+again at once, and the pointer is back the moment a screen opens.
+
 ## One mouse, one pointer
 
 Where the OS runs a pointer over the window (an iPad mouse, or the pointer a newer iOS
