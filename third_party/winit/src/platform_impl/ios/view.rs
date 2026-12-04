@@ -364,6 +364,9 @@ declare_class!(
 
         #[method(hardwareHover:)]
         fn hardware_hover(&self, recognizer: &UIHoverGestureRecognizer) {
+            // Horizon PE: a hover means the OS runs a pointer over this window; its events
+            // are the pointer's position from here on (hardware_mouse.rs stops tracking one).
+            super::hardware_mouse::note_system_pointer();
             if self.ivars().mouse.captured() { return; }
             let Some(window) = self.window() else { return };
             let at = unsafe { recognizer.locationInView(Some(self)) };
@@ -639,6 +642,10 @@ impl WinitView {
                 )
             };
             if touch_type == UITouchType::IndirectPointer {
+                // Horizon PE: this touch is the OS's pointer over the window; its absolute
+                // events are the pointer's position from here on (hardware_mouse.rs stops
+                // tracking one).
+                super::hardware_mouse::note_system_pointer();
                 touch_events.push(EventWrapper::StaticEvent(Event::WindowEvent {
                     window_id: RootWindowId(window.id()),
                     event: WindowEvent::CursorMoved {
@@ -650,18 +657,23 @@ impl WinitView {
                     phase,
                     TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled
                 ) {
-                    touch_events.push(EventWrapper::StaticEvent(Event::WindowEvent {
-                        window_id: RootWindowId(window.id()),
-                        event: WindowEvent::MouseInput {
-                            device_id: DEVICE_ID,
-                            button: crate::event::MouseButton::Left,
-                            state: if phase == TouchPhase::Started {
-                                ElementState::Pressed
-                            } else {
-                                ElementState::Released
+                    // Horizon PE: a mouse's clicks are its GCMouse buttons' (hardware_mouse.rs);
+                    // where one is attached, this touch's click is that same click seen twice,
+                    // so the touch stops making clicks and keeps only the pointer's position.
+                    if !super::hardware_mouse::attached() {
+                        touch_events.push(EventWrapper::StaticEvent(Event::WindowEvent {
+                            window_id: RootWindowId(window.id()),
+                            event: WindowEvent::MouseInput {
+                                device_id: DEVICE_ID,
+                                button: crate::event::MouseButton::Left,
+                                state: if phase == TouchPhase::Started {
+                                    ElementState::Pressed
+                                } else {
+                                    ElementState::Released
+                                },
                             },
-                        },
-                    }));
+                        }));
+                    }
                 }
                 continue;
             }
@@ -760,6 +772,20 @@ impl WinitView {
             modifiers.set(ModifiersState::CONTROL, flags & (1 << 18) != 0);
             modifiers.set(ModifiersState::ALT, flags & (1 << 19) != 0);
             modifiers.set(ModifiersState::SUPER, flags & (1 << 20) != 0);
+            // Horizon PE: the flags of a modifier's own release can still carry it (the state
+            // before the release), and this ModifiersChanged leads the key's release — nothing
+            // after it clears the bit, so the game holds the modifier forever (one shift press
+            // made every later click a shift click). Clear the released key's own bit.
+            if state == ElementState::Released {
+                let own = match usage {
+                    224 | 228 => ModifiersState::CONTROL,
+                    225 | 229 => ModifiersState::SHIFT,
+                    226 | 230 => ModifiersState::ALT,
+                    227 | 231 => ModifiersState::SUPER,
+                    _ => ModifiersState::empty(),
+                };
+                modifiers.set(own, false);
+            }
             if let Some(window) = self.window() {
                 app_state::handle_nonuser_event(
                     MainThreadMarker::from(self),
