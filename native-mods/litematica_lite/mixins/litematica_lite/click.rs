@@ -62,6 +62,40 @@ fn litematica_lite_click(game: &mut crate::game::Game<'_>, mod_id: &str, button:
             st.placed = None;
             st.summary.clear();
         }
+        6 => {
+            let mut st = m::state();
+            st.place = !st.place;
+            let on = st.place;
+            drop(st);
+            game.native_chat(if on {
+                "Easy place ON: the schematic's missing spots get their block from your hotbar"
+            } else {
+                "Easy place OFF"
+            });
+        }
+        7 | 8 => {
+            let mut st = m::state();
+            let bounds = st.placed.as_ref().map(|p| {
+                (p.schematic.min[1], p.schematic.min[1] + p.schematic.size[1] - 1)
+            });
+            if let Some((lo, hi)) = bounds {
+                let dir = if button == 7 { 1 } else { -1 };
+                st.layer = m::layer_shift(lo, hi, st.layer, dir);
+                let line = format!("Layer: {}", m::layer_label(st.layer));
+                drop(st);
+                game.native_chat(&line);
+            } else {
+                game.native_chat("Load a schematic first: Options > Mods > Litematica Lite > Schematic");
+            }
+        }
+        9 => {
+            let mut st = m::state();
+            st.layer = None;
+        }
+        10 => {
+            let mut st = m::state();
+            st.hud = !st.hud;
+        }
         _ => {}
     }
 }

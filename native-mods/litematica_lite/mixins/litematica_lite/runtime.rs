@@ -8,9 +8,10 @@ use std::sync::Mutex;
 /// The mod's id: its row in Options > Mods.
 pub const ID: &str = "litematica_lite";
 pub const NAME: &str = "Litematica Lite";
-pub const VERSION: &str = "0.1.3";
+pub const VERSION: &str = "0.2.0";
 pub const DESCRIPTION: &str =
-    "Shows a .litematic schematic as boxes: blue = missing, red = wrong block. /schem";
+    "Shows a .litematic schematic as boxes, one layer at a time if asked, with a material \
+     list, and Easy Place puts the right block down for you. /schem";
 
 /// ARGB of a box for a block the schematic wants and the world lacks.
 pub const MISSING: u32 = 0xCC3C_8CFF;
@@ -21,6 +22,22 @@ pub const WRONG: u32 = 0xCCFF_3C3C;
 pub const MAX_BOXES: usize = 1200;
 /// Most blocks a schematic may hold.
 pub const MAX_BLOCKS: usize = 4_000_000;
+
+// ---------------------------------------------------------------------------
+// Easy Place (the printer): what a tick may do
+// ---------------------------------------------------------------------------
+
+/// How far Easy Place reaches, in blocks (vanilla's survival reach).
+pub const REACH: f64 = 4.5;
+/// Most blocks Easy Place puts down in one tick.
+pub const MAX_PER_TICK: usize = 2;
+/// Rows the material list's HUD shows at most (the rest stays in /schem materials).
+pub const HUD_ROWS: usize = 8;
+/// The material list's box.
+pub const HUD_BG: u32 = 0x78_000000;
+pub const HUD_INK: u32 = 0xFF_FFFF;
+/// Seconds between two "this block is not in your hotbar" hints of one kind.
+pub const HINT_EVERY: u64 = 10;
 
 // ---------------------------------------------------------------------------
 // NBT (just what a .litematic needs)
@@ -422,6 +439,17 @@ pub struct State {
     pub origin: [i32; 3],
     pub radius: i32,
     pub shown: bool,
+    /// One Y layer only, when set (`Layer mode`): the boxes and Easy Place work there alone.
+    pub layer: Option<i32>,
+    /// Easy Place: the tick puts the schematic's next blocks down itself.
+    pub place: bool,
+    /// The material list's box on the screen.
+    pub hud: bool,
+    /// The material list's rows as of `rows_at` (the tick recomputes them).
+    pub rows: Option<Vec<(String, u32, u32)>>,
+    pub rows_at: Option<std::time::Instant>,
+    /// The block the last "not in your hotbar" hint named, and when it went out.
+    pub hint: Option<(String, std::time::Instant)>,
     /// What the last materials check found, for the settings page.
     pub summary: String,
 }
@@ -431,6 +459,12 @@ pub static STATE: Mutex<State> = Mutex::new(State {
     origin: [0; 3],
     radius: 16,
     shown: true,
+    layer: None,
+    place: false,
+    hud: true,
+    rows: None,
+    rows_at: None,
+    hint: None,
     summary: String::new(),
 });
 
@@ -440,6 +474,135 @@ pub const MAX_RADIUS: i32 = 48;
 /// The lock, whatever happened to a thread that held it.
 pub fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---------------------------------------------------------------------------
+// Layer mode
+// ---------------------------------------------------------------------------
+
+/// The Y layer after `current`, `dir` steps of it: into the schematic from
+/// `None` (its bottom when stepping up, its top when stepping down), then
+/// clamped to it. `None` when there is nothing to step on.
+pub fn layer_shift(min_y: i32, max_y: i32, current: Option<i32>, dir: i32) -> Option<i32> {
+    if min_y > max_y {
+        return None;
+    }
+    Some(match current {
+        None if dir < 0 => max_y,
+        None => min_y,
+        Some(y) => (y + dir).clamp(min_y, max_y),
+    })
+}
+
+/// The word a layer is named by: all of them, or its Y.
+pub fn layer_label(layer: Option<i32>) -> String {
+    layer.map_or_else(|| "all".to_owned(), |y| format!("y {y}"))
+}
+
+// ---------------------------------------------------------------------------
+// Easy Place
+// ---------------------------------------------------------------------------
+
+/// Where a click has to land to put a block at `at`: a neighbour that can take
+/// the click, the face of it that points at `at`, and that face's centre.
+/// The floor first, then the four sides, then the ceiling, so a tower grows
+/// from its bottom. `solid` says which neighbours can take the click.
+pub fn support_face(
+    at: [i32; 3],
+    solid: impl Fn([i32; 3]) -> bool,
+) -> Option<([i32; 3], [i32; 3], [f64; 3])> {
+    const DIRS: [[i32; 3]; 6] = [
+        [0, -1, 0],
+        [-1, 0, 0],
+        [1, 0, 0],
+        [0, 0, -1],
+        [0, 0, 1],
+        [0, 1, 0],
+    ];
+    DIRS.iter().find_map(|d| {
+        let n = [at[0] + d[0], at[1] + d[1], at[2] + d[2]];
+        if !solid(n) {
+            return None;
+        }
+        let face = [-d[0], -d[1], -d[2]];
+        let point = [
+            n[0] as f64 + 0.5 - d[0] as f64 * 0.5,
+            n[1] as f64 + 0.5 - d[1] as f64 * 0.5,
+            n[2] as f64 + 0.5 - d[2] as f64 * 0.5,
+        ];
+        Some((n, face, point))
+    })
+}
+
+/// Whether `point` is within `reach` of `eye`.
+pub fn in_reach(eye: [f64; 3], point: [f64; 3], reach: f64) -> bool {
+    (0..3)
+        .map(|i| point[i] - eye[i])
+        .map(|d| d * d)
+        .sum::<f64>()
+        <= reach * reach
+}
+
+// ---------------------------------------------------------------------------
+// The material list's HUD
+// ---------------------------------------------------------------------------
+
+/// (missing in total, `most` lines "name left/total", the most missing first).
+pub fn hud_lines(rows: &[(String, u32, u32)], most: usize) -> (u32, Vec<String>) {
+    let missing: u32 = rows.iter().map(|r| r.2).sum();
+    let lines = rows
+        .iter()
+        .filter(|r| r.2 > 0)
+        .take(most)
+        .map(|(name, total, left)| format!("{name} {left}/{total}"))
+        .collect();
+    (missing, lines)
+}
+
+/// Whether the tick must count the schematic against the world again (once a
+/// second, and only with one loaded).
+pub fn rows_stale() -> bool {
+    let st = state();
+    st.placed.is_some()
+        && st
+            .rows_at
+            .map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(1))
+}
+
+/// What the tick's count found, kept for the HUD.
+pub fn store_rows(rows: Option<Vec<(String, u32, u32)>>) {
+    let mut st = state();
+    st.rows = rows;
+    st.rows_at = Some(std::time::Instant::now());
+}
+
+/// The HUD's lines from the rows the tick last kept: `(missing in total, lines)`.
+pub fn rows_view() -> Option<(u32, Vec<String>)> {
+    let st = state();
+    st.rows.as_ref().map(|rows| hud_lines(rows, HUD_ROWS))
+}
+
+/// Whether Easy Place is on.
+pub fn placing() -> bool {
+    state().place
+}
+
+/// Whether the material list's HUD is on.
+pub fn hud_shown() -> bool {
+    state().hud
+}
+
+/// Whether a "this block is not in your hotbar" hint may go out for `name`
+/// now (its last one was another block, or more than `HINT_EVERY` ago).
+pub fn hint_due(name: &str) -> bool {
+    let mut st = state();
+    let due = st.hint.as_ref().is_none_or(|(last, at)| {
+        last != name || at.elapsed() >= std::time::Duration::from_secs(HINT_EVERY)
+    });
+    if due {
+        st.hint = Some((name.to_owned(), std::time::Instant::now()));
+    }
+    due
 }
 
 /// Reads and parses `path`, gzipped as a .litematic is, or plain NBT.
@@ -476,6 +639,21 @@ pub enum Command {
     On,
     Off,
     Clear,
+    /// `layer all|next|prev|<y>`
+    Layer(String),
+    /// `place on|off`
+    Place(bool),
+    /// `hud on|off`
+    Hud(bool),
+}
+
+/// A `on`/`off` word, for the switches a command sets.
+pub fn on_off(word: &str) -> Option<bool> {
+    match word {
+        "on" | "true" | "yes" => Some(true),
+        "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 fn ints(words: &[&str]) -> Result<[i32; 3], String> {
@@ -508,16 +686,41 @@ pub fn parse_command(words: &[&str]) -> Result<Command, String> {
         Some("on") => Ok(Command::On),
         Some("off") => Ok(Command::Off),
         Some("clear" | "unload") => Ok(Command::Clear),
+        Some("layer") => match rest {
+            ["all"] => Ok(Command::Layer("all".into())),
+            [word @ ("next" | "prev")] => Ok(Command::Layer((*word).into())),
+            [word] => word
+                .parse::<i32>()
+                .map(|y| Command::Layer(y.to_string()))
+                .map_err(|_| format!("'{word}' is not a Y, or all | next | prev")),
+            _ => Err("layer needs all | next | prev | a Y".into()),
+        },
+        Some("place") => match rest {
+            [word] => on_off(word)
+                .map(Command::Place)
+                .ok_or_else(|| format!("place needs on or off, not '{word}'")),
+            _ => Err("place needs on or off".into()),
+        },
+        Some("hud") => match rest {
+            [word] => on_off(word)
+                .map(Command::Hud)
+                .ok_or_else(|| format!("hud needs on or off, not '{word}'")),
+            _ => Err("hud needs on or off".into()),
+        },
         Some(other) => Err(format!("unknown /schem {other}. /schem lists them.")),
     }
 }
 
-pub const HELP: [&str; 5] = [
+pub const HELP: [&str; 9] = [
     "/schem list | load <name> | clear",
     "/schem here | pos <x y z> | move <x y z>: where the schematic sits",
     "/schem radius <4-48>: how far boxes are drawn",
     "/schem materials: blocks needed and still missing",
     "/schem on | off: show or hide the boxes (blue = missing, red = wrong block)",
+    "/schem layer all | next | prev | <y>: one Y layer of it at a time",
+    "/schem place on | off: Easy Place puts the schematic's blocks down for you",
+    "  (it picks the block from your hotbar; a block it needs but the hotbar",
+    "   lacks is named in chat)",
 ];
 
 /// A file name that stays inside the schematics folder, without its extension.
@@ -569,8 +772,6 @@ pub fn folder() -> std::path::PathBuf {
 /// The names (without `.litematic`) of the files in `folder`, sorted.
 #[cfg(not(test))]
 pub fn names(folder: &std::path::Path) -> Vec<String> {
-    // Made here, so the player finds the folder to put files in.
-    let _ = std::fs::create_dir_all(folder);
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -613,6 +814,9 @@ pub fn install(schematic: Schematic, at: [i32; 3]) -> String {
     st.origin = [at[0] - schematic.min[0], at[1] - schematic.min[1], at[2] - schematic.min[2]];
     st.placed = Some(Placed::new(schematic));
     st.shown = true;
+    st.layer = None;
+    st.rows = None;
+    st.rows_at = None;
     st.summary.clear();
     message
 }
@@ -635,6 +839,14 @@ pub fn labels() -> Vec<String> {
             format!("Check materials: {}", st.summary)
         },
         "Unload schematic".to_owned(),
+        format!(
+            "Easy place: {} (picks the block from the hotbar)",
+            on(st.place)
+        ),
+        format!("Layer: {} (tap = up one)", layer_label(st.layer)),
+        "Layer down".to_owned(),
+        "Layer: all".to_owned(),
+        format!("Material list: {}", on(st.hud)),
     ]
 }
 
@@ -673,6 +885,14 @@ mod tests {
         assert_eq!(safe_name("a/b"), None);
         assert_eq!(safe_name("..x"), None);
         assert_eq!(safe_name("house.litematic"), Some("house".into()));
+        assert_eq!(parse_command(&["layer", "all"]), Ok(Command::Layer("all".into())));
+        assert_eq!(parse_command(&["layer", "next"]), Ok(Command::Layer("next".into())));
+        assert_eq!(parse_command(&["layer", "-3"]), Ok(Command::Layer("-3".into())));
+        assert!(parse_command(&["layer", "up"]).is_err());
+        assert!(parse_command(&["layer"]).is_err());
+        assert_eq!(parse_command(&["place", "on"]), Ok(Command::Place(true)));
+        assert_eq!(parse_command(&["hud", "off"]), Ok(Command::Hud(false)));
+        assert!(parse_command(&["place", "maybe"]).is_err());
     }
 
     #[test]
@@ -685,9 +905,75 @@ mod tests {
         assert_eq!(next_radius(16), 24);
         assert_eq!(next_radius(48), 8);
         assert_eq!(feet([1.5, -0.2, 3.0]), [1, -1, 3]);
-        assert_eq!(labels().len(), 6);
+        assert_eq!(labels().len(), 11);
         assert_eq!(summary(&[("stone".into(), 5, 0)]), "nothing missing");
         assert_eq!(summary(&[("stone".into(), 5, 3), ("dirt".into(), 2, 1)]), "4 missing (3 stone, 1 dirt)");
+    }
+
+    #[test]
+    fn layers_step_and_wrap() {
+        // Into the schematic from all: up starts at its bottom, down at its top.
+        assert_eq!(layer_shift(10, 20, None, 1), Some(10));
+        assert_eq!(layer_shift(10, 20, None, -1), Some(20));
+        assert_eq!(layer_shift(10, 20, Some(12), 1), Some(13));
+        assert_eq!(layer_shift(10, 20, Some(12), -3), Some(10));
+        assert_eq!(layer_shift(10, 20, Some(20), 5), Some(20));
+        assert_eq!(layer_shift(10, 20, Some(10), -5), Some(10));
+        assert_eq!(layer_shift(10, 9, None, 1), None);
+        assert_eq!(layer_label(None), "all");
+        assert_eq!(layer_label(Some(64)), "y 64");
+        assert_eq!(on_off("on"), Some(true));
+        assert_eq!(on_off("off"), Some(false));
+        assert_eq!(on_off("maybe"), None);
+    }
+
+    #[test]
+    fn a_support_face_faces_the_spot() {
+        // No solid neighbour: nothing.
+        assert_eq!(support_face([0, 0, 0], |_| false), None);
+        // The floor first: the block above a solid floor is placed on it.
+        let (n, face, point) = support_face([0, 0, 0], |p| p == [0, -1, 0]).unwrap();
+        assert_eq!(n, [0, -1, 0]);
+        assert_eq!(face, [0, 1, 0]);
+        assert_eq!(point, [0.5, 0.0, 0.5]);
+        // A wall to the -x takes it when there is no floor.
+        let (n, face, point) =
+            support_face([0, 0, 0], |p| p == [-1, 0, 0]).unwrap();
+        assert_eq!(n, [-1, 0, 0]);
+        assert_eq!(face, [1, 0, 0]);
+        assert_eq!(point, [0.0, 0.5, 0.5]);
+        // The ceiling last.
+        let (n, face, _) = support_face([0, 0, 0], |p| p == [0, 1, 0]).unwrap();
+        assert_eq!(n, [0, 1, 0]);
+        assert_eq!(face, [0, -1, 0]);
+    }
+
+    #[test]
+    fn reach_is_a_sphere() {
+        let eye = [0.0, 0.0, 0.0];
+        assert!(in_reach(eye, [3.0, 3.0, 3.0], 6.0));
+        assert!(!in_reach(eye, [4.0, 4.0, 4.0], 6.0));
+        assert!(in_reach(eye, [4.4, 0.0, 0.0], 4.5));
+        assert!(!in_reach(eye, [4.6, 0.0, 0.0], 4.5));
+    }
+
+    #[test]
+    fn the_hud_lists_the_missing() {
+        let (missing, lines) = hud_lines(&[], 8);
+        assert_eq!(missing, 0);
+        assert!(lines.is_empty());
+        // In tally's order already: the most missing first.
+        let rows = vec![
+            ("stone".to_owned(), 100, 20),
+            ("dirt".to_owned(), 4, 0),
+            ("oak_log".to_owned(), 10, 10),
+        ];
+        let (missing, lines) = hud_lines(&rows, 8);
+        assert_eq!(missing, 30);
+        assert_eq!(lines, vec!["stone 20/100", "oak_log 10/10"]);
+        // Only the most missing ones when the box is short.
+        let (_, lines) = hud_lines(&rows, 1);
+        assert_eq!(lines, vec!["stone 20/100"]);
     }
 
     #[test]

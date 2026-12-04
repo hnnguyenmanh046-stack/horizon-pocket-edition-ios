@@ -19,7 +19,16 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
     match cmd {
         m::Command::Help => say.extend(m::HELP.iter().map(|s| s.to_string())),
         m::Command::List => {
-            let names = m::names(&folder);
+            let mut names: Vec<String> = std::fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    n.strip_suffix(".litematic").map(str::to_owned)
+                })
+                .collect();
+            names.sort();
             if names.is_empty() {
                 say.push(format!(
                     "No .litematic files in {}. Put them there.",
@@ -119,6 +128,53 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
                     }
                 }
             }
+        }
+        m::Command::Layer(word) => {
+            let mut st = m::state();
+            let bounds = st.placed.as_ref().map(|p| {
+                (p.schematic.min[1], p.schematic.min[1] + p.schematic.size[1] - 1)
+            });
+            if let Some((lo, hi)) = bounds {
+                match word.as_str() {
+                    "all" => {
+                        st.layer = None;
+                        say.push("Layer: all".into());
+                    }
+                    "next" | "prev" => {
+                        let dir = if word == "next" { 1 } else { -1 };
+                        st.layer = m::layer_shift(lo, hi, st.layer, dir);
+                        say.push(format!("Layer: {}", m::layer_label(st.layer)));
+                    }
+                    y => match y.parse::<i32>() {
+                        Ok(y) if (lo..=hi).contains(&y) => {
+                            st.layer = Some(y);
+                            say.push(format!("Layer: y {y}"));
+                        }
+                        Ok(y) => say.push(format!(
+                            "Layer {y} is outside the schematic: its Ys are {lo} to {hi}"
+                        )),
+                        Err(_) => say.push("layer needs all | next | prev | a Y".into()),
+                    },
+                }
+            } else {
+                say.push("Load a schematic first: /schem load <name>".into());
+            }
+        }
+        m::Command::Place(on) => {
+            m::state().place = on;
+            say.push(if on {
+                "Easy place ON: the schematic's missing spots get their block from your hotbar. Hold or give the blocks it names."
+            } else {
+                "Easy place OFF"
+            });
+        }
+        m::Command::Hud(on) => {
+            m::state().hud = on;
+            say.push(if on {
+                "Material list ON: the box at the screen's right edge"
+            } else {
+                "Material list OFF"
+            });
         }
     }
     for line in say {

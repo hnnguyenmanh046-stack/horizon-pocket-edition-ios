@@ -12,9 +12,14 @@ fn litematica_lite_render(
     let Some(placed) = st.placed.as_ref().filter(|_| st.shown) else {
         return;
     };
+    let layer = st.layer;
     let camera = draw.camera();
     let mut found: Vec<(f64, [i32; 3], u32)> = Vec::new();
     placed.near(st.origin, camera, st.radius, |b, at| {
+        // Layer mode: one Y slice of the schematic, as Litematica's layers are read.
+        if layer.is_some_and(|y| at[1] != y) {
+            return;
+        }
         let state = game.world.block(at[0], at[1], at[2]);
         let name = game
             .pack
