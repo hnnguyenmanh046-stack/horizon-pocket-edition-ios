@@ -300,8 +300,13 @@ impl Inner {
         Ok(())
     }
 
-    pub fn set_cursor_visible(&self, _visible: bool) {
-        debug!("`Window::set_cursor_visible` is ignored on iOS")
+    pub fn set_cursor_visible(&self, visible: bool) {
+        // Horizon PE: the app pairs its capture with this (`set_cursor_visible(!captured)`):
+        // hidden while the mouse plays, visible over its screens. The view's pointer
+        // interaction follows — it hides the system's pointer only while both the mouse is
+        // captured and this says hidden — and a change makes UIKit ask for the style again
+        // at once, so the pointer is back the moment a screen opens.
+        self.view.set_cursor_visible(visible);
     }
 
     pub fn drag_window(&self) -> Result<(), ExternalError> {

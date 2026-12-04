@@ -76,6 +76,11 @@ extern "C" {}
 #[derive(Default)]
 pub(super) struct Mouse {
     captured: Rc<Cell<bool>>,
+    /// Horizon PE: the app's last `set_cursor_visible` (visible until asked otherwise).
+    /// The pointer interaction hides the system's pointer only while the mouse is
+    /// captured AND this says hidden — Horizon pairs them (`set_cursor_visible(!captured)`),
+    /// and a screen that asks the cursor visible gets it, whatever the capture says.
+    cursor_hidden: Cell<bool>,
     mice: RefCell<Vec<Retained<AnyObject>>>,
     /// Horizon PE: the device has no pointer of its own and no pointer lock (an iPhone). The
     /// mouse's motion then moves a pointer kept here, `at` in the view's pixels, and its buttons
@@ -102,6 +107,13 @@ fn send(window_id: WindowId, event: WindowEvent) {
 
 impl Mouse {
     pub(super) fn captured(&self) -> bool { self.captured.get() }
+    /// Whether the app's last `set_cursor_visible` said hidden (`false` until asked).
+    pub(super) fn cursor_hidden(&self) -> bool { self.cursor_hidden.get() }
+    /// The app's cursor visibility; returns whether it changed.
+    pub(super) fn set_visible(&self, visible: bool) -> bool {
+        let hidden = !visible;
+        self.cursor_hidden.replace(hidden) != hidden
+    }
     pub(super) fn capture(&self, captured: bool) {
         // Horizon PE: the app takes its pointer to be in the middle whenever the grab changes.
         if self.captured.replace(captured) != captured {

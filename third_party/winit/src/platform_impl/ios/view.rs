@@ -40,6 +40,11 @@ pub struct WinitViewState {
     hidden_input: Retained<UIView>,
     held_keys: RefCell<HashMap<usize, KeyEvent>>,
     mouse: super::hardware_mouse::Mouse,
+    /// The pointer interaction whose delegate styles the system's pointer. Kept so the
+    /// view can rebuild it (`refresh_pointer_interaction`): UIKit re-asks the style only
+    /// when its regions change, and a capture or a visibility change mid-screen can
+    /// otherwise leave the last style up.
+    pointer_interaction: RefCell<Option<Retained<UIPointerInteraction>>>,
 }
 
 declare_class!(
@@ -395,10 +400,12 @@ declare_class!(
     }
 
     unsafe impl UIPointerInteractionDelegate for WinitView {
-        /// Horizon PE: while the game holds the mouse (`mouse.captured`, the capture the app
-        /// asks for when the mouse plays), the system's pointer hides over this view
+        /// Horizon PE: while the game holds the mouse (`mouse.captured`) and asked the
+        /// cursor hidden (`set_cursor_visible(false)`, which it pairs with the capture —
+        /// `set_cursor_visible(!captured)`), the system's pointer hides over this view
         /// (`hiddenPointerStyle`, public since iOS 13.4, so it works on iOS 16, 18, 27 and
-        /// in between); when the mouse is free the pointer comes back, for the menus.
+        /// in between); when the mouse is free, or the app asks the cursor visible (its
+        /// screens do: inventory, options), the pointer comes back, for the menus.
         /// Boardwalk's launchers (Hynis) and SDL do the same on their game views. This joins
         /// `prefersPointerLocked` (view_controller.rs), which UIKit honors where it can;
         /// where it does not (a lock the OS does not give, an iOS before it exists), this is
@@ -410,7 +417,7 @@ declare_class!(
             _interaction: &UIPointerInteraction,
             _region: &UIPointerRegion,
         ) -> Option<Retained<UIPointerStyle>> {
-            if self.ivars().mouse.captured() {
+            if self.ivars().mouse.captured() && self.ivars().mouse.cursor_hidden() {
                 Some(unsafe { UIPointerStyle::hiddenPointerStyle(MainThreadMarker::from(self)) })
             } else {
                 None
@@ -455,6 +462,7 @@ impl WinitView {
             hidden_input: unsafe { UIView::new(mtm) },
             held_keys: RefCell::new(HashMap::new()),
             mouse: super::hardware_mouse::Mouse::default(),
+            pointer_interaction: RefCell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send_id![super(this), initWithFrame: frame] };
 
@@ -480,6 +488,8 @@ impl WinitView {
             )
         };
         unsafe { this.addInteraction(ProtocolObject::from_ref(&*pointer_interaction)) };
+        // The view keeps the interaction so it can rebuild it (`refresh_pointer_interaction`).
+        this.ivars().pointer_interaction.replace(Some(pointer_interaction));
 
         if let Some(scale_factor) = window_attributes.platform_specific.scale_factor {
             this.setContentScaleFactor(scale_factor as _);
@@ -693,8 +703,46 @@ impl WinitView {
     }
 
     pub(crate) fn set_mouse_captured(&self, captured: bool) {
+        let changed = self.ivars().mouse.captured() != captured;
         self.ivars().mouse.capture(captured);
         self.update_mice();
+        if changed {
+            // Horizon PE: UIKit keeps the pointer's last style until its regions change, so
+            // the hidden style can outlive the capture (a screen the pointer never leaves).
+            // Rebuilding the interaction makes UIKit ask for the style again at once.
+            self.refresh_pointer_interaction();
+        }
+    }
+
+    /// The app's `set_cursor_visible`: the pointer interaction hides the system's pointer
+    /// only while the mouse is captured AND this says hidden (Horizon pairs them —
+    /// `set_cursor_visible(!captured)`), so a screen that asks the cursor visible gets it
+    /// whatever the capture says. A change makes UIKit ask for the style again.
+    pub(crate) fn set_cursor_visible(&self, visible: bool) {
+        if self.ivars().mouse.set_visible(visible) {
+            self.refresh_pointer_interaction();
+        }
+    }
+
+    /// Horizon PE: rebuilds the pointer interaction (public API, iOS 13+), so its regions
+    /// and their styles are asked again from the delegate before the pointer next moves.
+    fn refresh_pointer_interaction(&self) {
+        let mtm = MainThreadMarker::from(self);
+        if let Some(old) = self.ivars().pointer_interaction.borrow_mut().take() {
+            let proto: Retained<ProtocolObject<dyn objc2_ui_kit::UIInteraction>> =
+                ProtocolObject::from_retained(old);
+            unsafe { self.removeInteraction(&proto) };
+        }
+        let interaction = unsafe {
+            UIPointerInteraction::initWithDelegate(
+                mtm.alloc(),
+                Some(ProtocolObject::from_ref(self)),
+            )
+        };
+        let proto: Retained<ProtocolObject<dyn objc2_ui_kit::UIInteraction>> =
+            ProtocolObject::from_retained(interaction.clone());
+        unsafe { self.addInteraction(&proto) };
+        self.ivars().pointer_interaction.replace(Some(interaction));
     }
 
     pub(crate) fn update_mice(&self) {
