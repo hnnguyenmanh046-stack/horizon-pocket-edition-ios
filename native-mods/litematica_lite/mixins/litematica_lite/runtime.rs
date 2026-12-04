@@ -8,7 +8,7 @@ use std::sync::Mutex;
 /// The mod's id: its row in Options > Mods.
 pub const ID: &str = "litematica_lite";
 pub const NAME: &str = "Litematica Lite";
-pub const VERSION: &str = "0.1.2";
+pub const VERSION: &str = "0.1.3";
 pub const DESCRIPTION: &str =
     "Shows a .litematic schematic as boxes: blue = missing, red = wrong block. /schem";
 
@@ -569,6 +569,8 @@ pub fn folder() -> std::path::PathBuf {
 /// The names (without `.litematic`) of the files in `folder`, sorted.
 #[cfg(not(test))]
 pub fn names(folder: &std::path::Path) -> Vec<String> {
+    // Made here, so the player finds the folder to put files in.
+    let _ = std::fs::create_dir_all(folder);
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()

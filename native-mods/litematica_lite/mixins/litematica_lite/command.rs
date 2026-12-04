@@ -19,16 +19,7 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
     match cmd {
         m::Command::Help => say.extend(m::HELP.iter().map(|s| s.to_string())),
         m::Command::List => {
-            let mut names: Vec<String> = std::fs::read_dir(&folder)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|e| {
-                    let n = e.file_name().to_string_lossy().into_owned();
-                    n.strip_suffix(".litematic").map(str::to_owned)
-                })
-                .collect();
-            names.sort();
+            let names = m::names(&folder);
             if names.is_empty() {
                 say.push(format!(
                     "No .litematic files in {}. Put them there.",
