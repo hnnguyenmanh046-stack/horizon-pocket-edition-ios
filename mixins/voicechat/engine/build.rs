@@ -16,6 +16,9 @@ fn main() {
         .include(c.join("silk/fixed"))
         .define("OPUS_BUILD", None)
         .define("FIXED_POINT", None)
+        // The temporary allocation mode stack_alloc.h demands: variable-length
+        // arrays, as Opus's own builds choose on Apple platforms.
+        .define("VAR_ARRAYS", None)
         .define("HAVE_LRINT", None)
         .define("HAVE_LRINTF", None)
         .warnings(false);
