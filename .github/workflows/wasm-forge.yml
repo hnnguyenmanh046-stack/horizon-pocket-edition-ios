@@ -1,0 +1,96 @@
+name: Wasm forge
+# Turns a wasm mod's source zip into the drop-in package the game loads from
+# horizon-mods/ (Files > On My iPhone/HorizonPE). No IPA rebuild, no resign:
+# the artifact zip lands in the folder and the game picks it up on next launch.
+#
+# Upload the mod's source zip (horizon-mod.toml + Cargo.toml + src/) into the
+# wasm-forge/ folder of the repo — the push starts this workflow. Or run it by
+# hand from the Actions tab (blank zip name forges the newest zip there).
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_name:
+        description: "Zip inside wasm-forge/ to forge (blank: the newest)"
+        type: string
+        default: ""
+  push:
+    paths:
+      - "wasm-forge/*.zip"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-forge
+  cancel-in-progress: false
+
+jobs:
+  forge:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick the zip to forge
+        id: pick
+        env:
+          NAME: ${{ inputs.zip_name }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NAME" ]; then
+            zip="wasm-forge/$NAME"
+          else
+            test -d wasm-forge || { echo "::error::no wasm-forge/ folder in the repo"; exit 1; }
+            zip=$(ls -t wasm-forge/*.zip 2>/dev/null | head -1 || true)
+          fi
+          test -n "${zip:-}" && test -f "$zip" || { echo "::error::no zip to forge in wasm-forge/"; exit 1; }
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+
+      - name: Unpack the mod's source
+        id: unpack
+        env:
+          ZIP: ${{ steps.pick.outputs.zip }}
+        run: |
+          set -euo pipefail
+          rm -rf forge && mkdir forge
+          unzip -q "$ZIP" -d forge
+          toml=$(find forge -name horizon-mod.toml | head -1)
+          test -n "$toml" || { echo "::error::no horizon-mod.toml in the zip"; exit 1; }
+          echo "dir=$(dirname "$toml")" >> "$GITHUB_OUTPUT"
+
+      - name: Forge the wasm package
+        env:
+          DIR: ${{ steps.unpack.outputs.dir }}
+        run: |
+          set -euo pipefail
+          # The tool builds from the game's workspace, then runs inside the
+          # mod's folder: it fetches the pinned SDK there and drives the wasm
+          # build itself.
+          rustup component add rust-src
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked -p cargo-horizon-mod --release
+          (cd "$DIR" && "$GITHUB_WORKSPACE/target/release/cargo-horizon-mod" build --wasm)
+
+      - name: Package the drop-in zip
+        id: pack
+        env:
+          DIR: ${{ steps.unpack.outputs.dir }}
+        run: |
+          set -euo pipefail
+          wasm=$(find "$DIR" -name mod.wasm | head -1)
+          test -n "$wasm" || { echo "::error::the forge produced no mod.wasm"; exit 1; }
+          id=$(sed -n 's/^[[:space:]]*id = "\(.*\)"/\1/p' "$DIR/horizon-mod.toml" | head -1)
+          test -n "$id" || { echo "::error::no id in horizon-mod.toml"; exit 1; }
+          rm -rf "$RUNNER_TEMP/out" && mkdir -p "$RUNNER_TEMP/out"
+          cp "$DIR/horizon-mod.toml" "$RUNNER_TEMP/out/"
+          cp "$wasm" "$RUNNER_TEMP/out/mod.wasm"
+          (cd "$RUNNER_TEMP/out" && zip -q "$RUNNER_TEMP/wasm-$id.zip" horizon-mod.toml mod.wasm)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "::notice::artifact wasm-$id is ready — drop it into horizon-mods/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-${{ steps.pack.outputs.id }}
+          path: ${{ runner.temp }}/wasm-*.zip
+          retention-days: 90
+          if-no-files-found: error
