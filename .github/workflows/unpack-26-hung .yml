@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: unpack-zip-${{ github.ref }}
@@ -22,6 +23,8 @@ jobs:
   unpack:
     if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
+    outputs:
+      pushed: ${{ steps.commit.outputs.pushed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,22 +53,23 @@ jobs:
               cp -R "$d"/. "native-mods/$id"/
               n=$((n+1))
             done < <(find /tmp/u -name horizon-native.json)
-            echo "mods: $n"
-            for top in /tmp/u/*; do
-              name=$(basename "$top")
-              if [ -f "$top/horizon-native.json" ]; then continue; fi
-              if [ -d "$top" ]; then
+            echo "native mods in this zip: $n"
+            for entry in /tmp/u/* /tmp/u/.[!.]*; do
+              [ -e "$entry" ] || continue
+              name=$(basename "$entry")
+              [ "$name" = "__MACOSX" ] && continue
+              if [ -d "$entry" ]; then
                 mkdir -p "./$name"
-                cp -R "$top"/. "./$name"/
+                cp -R "$entry"/. "./$name"/
               else
-                cp "$top" .
+                cp -f "$entry" "./$name"
               fi
-              echo "repo <- $name"
             done
             rm -f "$z"
           done
 
       - name: Commit
+        id: commit
         shell: bash
         run: |
           git config user.name "github-actions"
@@ -73,7 +77,23 @@ jobs:
           git add -A
           if git diff --cached --quiet; then
             echo "Nothing changed"
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
           else
             git commit -m "Unpack zip into repo (auto)"
             git push
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Start the iOS build
+        if: steps.commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mods=$(for d in native-mods/*/horizon-native.json; do
+            [ -f "$d" ] && basename "$(dirname "$d")"
+          done | sort -u | paste -sd' ' -)
+          catalog_mods="statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,living_camera@2.0.0,continuity@1.0.0,carryon@0.3.0"
+          gh workflow run ios.yml --ref bikini -f deliver=true -f mods="$mods" -f catalog_mods="$catalog_mods"
+          echo "started ios.yml with mods: $mods"
