@@ -84,21 +84,31 @@ impl Drop for AudioIo {
     }
 }
 
-/// The device's config at 48 kHz when it has one, else its own rate.
+/// The device's config at 48 kHz when it offers one, else its own rate (the
+/// mixers resample either way): iOS names none of the desktop's rates, and
+/// each device's microphone differs, so nothing is refused for its rate.
 fn choose(
     configs: Vec<cpal::SupportedStreamConfigRange>,
     default: Option<SupportedStreamConfig>,
 ) -> Option<SupportedStreamConfig> {
     let usable = |f: SampleFormat| matches!(f, SampleFormat::F32 | SampleFormat::I16 | SampleFormat::I32 | SampleFormat::U16);
-    let at_48k = |c: &cpal::SupportedStreamConfigRange| {
-        c.min_sample_rate().0 <= SAMPLE_RATE && SAMPLE_RATE <= c.max_sample_rate().0 && usable(c.sample_format())
-    };
-    let mut best: Vec<_> = configs.into_iter().filter(at_48k).collect();
+    let mut best: Vec<_> = configs.into_iter().filter(|c| usable(c.sample_format())).collect();
     // Fewer channels and float samples first.
     best.sort_by_key(|c| (c.channels(), c.sample_format() != SampleFormat::F32));
-    best.into_iter()
-        .next()
-        .map(|c| c.with_sample_rate(cpal::SampleRate(SAMPLE_RATE)))
+    // A range holding 48 kHz first, else the best one there is; the rate
+    // asked of the device stays inside the range it named.
+    let nearest = |c: &cpal::SupportedStreamConfigRange| {
+        cpal::SampleRate(SAMPLE_RATE.clamp(c.min_sample_rate().0, c.max_sample_rate().0))
+    };
+    let at_48k = best
+        .iter()
+        .position(|c| c.min_sample_rate().0 <= SAMPLE_RATE && SAMPLE_RATE <= c.max_sample_rate().0);
+    at_48k
+        .or_else(|| (!best.is_empty()).then_some(0))
+        .map(|i| {
+            let c = best.swap_remove(i);
+            c.with_sample_rate(nearest(&c))
+        })
         .or(default.filter(|d| usable(d.sample_format())))
 }
 

@@ -746,6 +746,15 @@ pub fn menu_is_open() -> bool {
     voice().menu.open
 }
 
+/// Whether this client's microphone is sending right now (voice activation
+/// above the threshold, or the push-to-talk key held): the HUD's mic badge.
+pub fn mic_active() -> bool {
+    let v = voice();
+    !v.settings.disabled
+        && !v.settings.muted
+        && v.shared.transmitting.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The game's screen is (`ours`) or isn't the menu.
 pub fn menu_sync(ours: bool) {
     voice().menu.sync_open(ours);

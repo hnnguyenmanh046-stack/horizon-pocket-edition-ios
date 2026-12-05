@@ -9597,7 +9597,7 @@ impl Game<'_> {
             // header buttons too) see it. A click the pad or the keyboard's
             // focus made up is not the mouse: it fires nothing.
             if let WindowEvent::MouseInput { state, button, .. } = &event
-                && !self.pad_synthetic_input()
+                && (!self.pad_synthetic_input() || self.screen == Screen::Mod)
                 && let Some(screen) = self.screen_view_now()
             {
                 let (button, modifiers) = (glfw_button(*button), glfw_modifiers(self.modifiers));
@@ -9782,7 +9782,7 @@ impl Game<'_> {
                     // playing, which the gate excludes. A wheel the pad or the
                     // keyboard's focus made up is not the mouse: it fires
                     // nothing.
-                    if !self.pad_synthetic_input()
+                    if (self.screen == Screen::Mod || !self.pad_synthetic_input())
                         && let Some(screen) = self.screen_view_now()
                     {
                         let mut canceled = false;
