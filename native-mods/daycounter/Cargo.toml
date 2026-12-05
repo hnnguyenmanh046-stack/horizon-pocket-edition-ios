@@ -9,8 +9,10 @@ publish = false
 horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
 
 # This app's SDK: the commit the IPA is built from.
+# The SDK build this mod is made for: the arismoko/horizon release the sample
+# wasm mod pins (sync 7 merged), fetched into .horizon/sdk/ at build time.
 [package.metadata.horizon]
-sdk = "fbcbc329a6870db7f4ff642ebbc9047483a7c829"
+sdk = "bade262391477ff2a668e3ae5ea6ee34f3115035"
 
 # A mod is its own project, not a member of the game's workspace.
 [workspace]
