@@ -262,8 +262,9 @@ jobs:
       - name: Build the day counter wasm mod
         run: |
           set -euo pipefail
+          cargo build --locked -p cargo-horizon-mod --release
           cd native-mods/daycounter
-          cargo run --locked -p cargo-horizon-mod -- build --wasm
+          "$GITHUB_WORKSPACE/target/release/cargo-horizon-mod" build --wasm
           cd ../..
           wasm=$(find native-mods/daycounter -name mod.wasm | head -1)
           test -n "$wasm" || { echo "::error::the day counter built no mod.wasm"; exit 1; }
