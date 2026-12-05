@@ -244,9 +244,19 @@ jobs:
           HORIZON_IOS_PUBLIC: "1"
           # The Microsoft sign-in app (shared/account.rs): a repository variable, else the built-in one.
           HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+          # iOS forbids a sideloaded app's executable memory: wasmtime must compile wasm mods to
+          # Pulley's bytecode (its interpreter) instead of its native backend. This cfg is what
+          # wasmtime's build script sets on hosts that have no native backend; setting it here
+          # does the same for the iOS target only. The std build above runs on the Mac untouched.
+          RUSTFLAGS: --cfg default_target_pulley
         run: |
           export HORIZON_IOS_BUILD_COMMIT="$GITHUB_SHA"
           cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game
+      - name: Build the wasm mods' std
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-unknown-unknown
+          cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
       - name: Keep the lockfile the build resolved
         if: ${{ always() && !inputs.mods && !inputs.catalog_mods }}
         run: |
@@ -303,7 +313,8 @@ jobs:
           id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
           test -n "$shown" || { echo '::error::the app has no version'; exit 1; }
           echo "::notice::Horizon PE $shown (build $GITHUB_RUN_NUMBER), $id"
-          for asset in engine-data.zip lowbudget.zip StarlingVisuals.zip; do
+          cp "$RUNNER_TEMP/horizon-wasm-std.wasm" "$app/assets/horizon-wasm-std.wasm"
+          for asset in engine-data.zip lowbudget.zip StarlingVisuals.zip horizon-wasm-std.wasm; do
             test -f "$app/assets/$asset" || { echo "::error::the app has no assets/$asset"; exit 1; }
           done
           cmp -s "$app/HorizonPE" "target/$IOS_TARGET/release/horizon-ios-game" \
