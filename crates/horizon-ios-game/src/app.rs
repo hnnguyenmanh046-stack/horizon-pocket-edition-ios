@@ -223,6 +223,9 @@ impl App {
                 }
                 // Read from the app's bundle (`assets/`), as Android's from the APK.
                 horizon_client::preparer::put_shader_pack(&home);
+                // The wasm mods' std, from the app's bundle to the game's own files, as Android's
+                // from the APK. Before the wasm mods load (entry::start's host below).
+                horizon_client::preparer::put_wasm_std();
                 // The saved Microsoft sign-in renews while the game loads.
                 horizon_client::accounts::resume();
             });

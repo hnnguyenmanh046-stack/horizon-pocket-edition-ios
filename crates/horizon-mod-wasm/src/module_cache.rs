@@ -147,7 +147,7 @@ impl ModuleCache {
         engine: &Engine,
         bytes: &[u8],
     ) -> wasmtime::Result<(Module, Source)> {
-        #[cfg(all(unix, not(target_os = "android")))]
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
         let child = if cfg!(test) {
             None
         } else {
@@ -159,7 +159,7 @@ impl ModuleCache {
         // Android has no executable of the game's to run as the compiler: its process is the
         // system's app_process, with the game a library in it. Modules compile in the game's
         // process there, into the same cache, with no time limit.
-        #[cfg(any(not(unix), target_os = "android"))]
+        #[cfg(any(not(unix), target_os = "android", target_os = "ios"))]
         let child = None;
         self.load_with_child(engine, bytes, child)
     }
@@ -574,8 +574,9 @@ mod tests;
 mod gate_tests;
 
 #[cfg(unix)]
-// Android compiles in its own process (`load_or_compile`); only a fixture runs this there.
-#[cfg_attr(target_os = "android", allow(dead_code))]
+// Android and iOS compile in their own process (`load_or_compile`); only a fixture runs
+// this there.
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub(crate) fn production_command(input: &Path, key: &str) -> std::process::Command {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
     command
