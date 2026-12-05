@@ -255,6 +255,8 @@ jobs:
       - name: Build the wasm mods' std
         run: |
           set -euo pipefail
+          # The std builds from source for wasm32: the pinned toolchain needs its sources.
+          rustup component add rust-src
           rustup target add wasm32-unknown-unknown
           cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
       - name: Keep the lockfile the build resolved
