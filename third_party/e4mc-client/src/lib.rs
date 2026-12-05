@@ -239,6 +239,33 @@ async fn session(
     }
 }
 
+/// The LAN listener the guests are poured into: gone once the world closed or
+/// the share was turned off with no tick left to report it. The session ends
+/// so the relay stops advertising a dead world (the game stops ticking the mod
+/// the moment the world closes). One connect probe every 5 s, two straight
+/// misses end the session; the probes pause with the app on iOS, so
+/// backgrounding the game never ends a healthy session.
+async fn lan_gone(lan_port: u16) -> Result<String, String> {
+    let mut misses = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let probe = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::net::TcpStream::connect(("127.0.0.1", lan_port)),
+        )
+        .await;
+        match probe {
+            Ok(Ok(_)) => misses = 0,
+            Ok(Err(_)) | Err(_) => {
+                misses += 1;
+                if misses == 2 {
+                    return Ok("the LAN world closed".to_owned());
+                }
+            }
+        }
+    }
+}
+
 async fn stopped(stop: &AtomicBool) {
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -304,6 +331,7 @@ async fn run_session(
     tokio::select! {
         r = guest_loop(&connect, config.lan_port) => r,
         r = control_loop(&mut recv, on_event) => r,
+        r = lan_gone(config.lan_port) => r,
         _ = stopped(stop) => {
             connect.close(0u32.into(), b"stop");
             Ok("stopped".to_owned())

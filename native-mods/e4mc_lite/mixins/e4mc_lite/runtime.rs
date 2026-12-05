@@ -179,12 +179,19 @@ pub fn click(button: usize) {
     }
 }
 
-/// Once a tick: follow the world's LAN port, then show what the session said.
+/// Once a tick: follow the world's published port, then show what the session said.
 pub fn tick(game: &mut crate::game::Game<'_>) {
     let on = game.native_on(ID);
-    // The world's LAN port while it is open (None when it is closed or the
-    // game is joined to a server instead).
-    let port = game.lan.as_ref().map(|host| host.settings.port).unwrap_or(0);
+    // The port the world is published on, from this game's own view. The hub's
+    // listener lives on the integrated server's game (a separate thread), so
+    // `lan` stays empty here while hosting singleplayer: the server handle
+    // answers with the published port instead. An in-process serving game
+    // keeps its port in `lan`.
+    let port = if let Some(server) = &game.integrated {
+        server.published().unwrap_or(0)
+    } else {
+        game.lan.as_ref().map(|host| host.settings.port).unwrap_or(0)
+    };
     let mut start_port = None;
     {
         let mut session = SESSION.lock().unwrap();
