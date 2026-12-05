@@ -1,0 +1,16 @@
+[package]
+name = "daycounter"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# The pinned SDK's API crate, fetched into .horizon/sdk/ by `cargo horizon-mod build --wasm`.
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+
+# This app's SDK: the commit the IPA is built from.
+[package.metadata.horizon]
+sdk = "fbcbc329a6870db7f4ff642ebbc9047483a7c829"
+
+# A mod is its own project, not a member of the game's workspace.
+[workspace]
