@@ -15,8 +15,8 @@ fn voicechat_tick(game: &mut crate::game::Game<'_>) {
         .level_players
         .iter()
         .filter_map(|(&id, &uuid)| {
-            let entity = game.native_entity(u32::try_from(id).ok()?)?;
-            let [x, y, z] = game.native_entity_position(entity)?;
+            let entity = game.entity(u32::try_from(id).ok()?)?;
+            let [x, y, z] = game.entity_position(entity)?;
             Some((uuid, [x, y + vc::EYE_HEIGHT, z]))
         })
         .collect();
