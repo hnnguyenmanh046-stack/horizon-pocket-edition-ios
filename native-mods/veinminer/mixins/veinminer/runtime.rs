@@ -487,7 +487,7 @@ impl Host for Native<'_, '_> {
             sneaking: self
                 .game
                 .keys
-                .contains(&winit::keyboard::KeyCode::ShiftLeft),
+                .held(horizon_client::actions::Action::Sneak),
         }
     }
     fn block(&self, p: Position) -> Option<Block> {
@@ -568,12 +568,22 @@ impl Game<'_> {
     pub(super) fn veinminer_break_block(&mut self, pos: Position) -> Result<()> {
         with_state(self, |game, state| {
             if state.config.is_none() {
-                state.config = Some(load_config().unwrap_or_else(|error| {
+                let mut config = load_config().unwrap_or_else(|error| {
                     eprintln!("Veinminer disabled: {error}");
-                    let mut config = Config::default();
-                    config.settings.enabled = false;
-                    config
-                }));
+                    let mut fallback = Config::default();
+                    fallback.settings.enabled = false;
+                    fallback
+                });
+                // The player's Options > Mods choices override the file's.
+                config.settings.enabled = game
+                    .native_setting("veinminer", "enabled")
+                    .map_or(true, |v| v.trim() != "off");
+                // Sneak-gated by default: mine one block alone, the whole
+                // vein while sneaking.
+                config.settings.must_sneak = game
+                    .native_setting("veinminer", "sneak")
+                    .map_or(true, |v| v.trim() == "on");
+                state.config = Some(config);
             }
             let config = state.config.as_ref().unwrap();
             state
@@ -635,6 +645,50 @@ impl Game<'_> {
             };
             game.system_message(horizon_client::text::Text::literal(message));
             Some(true)
+        })
+    }
+
+    // Options > Mods > Vein Miner: the master toggle and the sneak gate,
+    // remembered across restarts in the native settings.
+    pub(super) fn veinminer_page(&mut self) -> Vec<String> {
+        with_state(self, |game, _| {
+            let enabled = game
+                .native_setting("veinminer", "enabled")
+                .map_or(true, |v| v.trim() != "off");
+            let sneak = game
+                .native_setting("veinminer", "sneak")
+                .map_or(true, |v| v.trim() == "on");
+            vec![
+                format!("Vein Miner: {}", if enabled { "On" } else { "Off" }),
+                format!("Sneak to mine: {}", if sneak { "On" } else { "Off" }),
+            ]
+        })
+    }
+
+    pub(super) fn veinminer_click(&mut self, button: usize) {
+        with_state(self, |game, state| {
+            let (key, current) = match button {
+                0 => (
+                    "enabled",
+                    game.native_setting("veinminer", "enabled")
+                        .map_or(true, |v| v.trim() != "off"),
+                ),
+                1 => (
+                    "sneak",
+                    game.native_setting("veinminer", "sneak")
+                        .map_or(true, |v| v.trim() == "on"),
+                ),
+                _ => return,
+            };
+            let next = !current;
+            game.native_set_setting("veinminer", key, if next { "on" } else { "off" });
+            if let Some(config) = state.config.as_mut() {
+                if key == "enabled" {
+                    config.settings.enabled = next;
+                } else {
+                    config.settings.must_sneak = next;
+                }
+            }
         })
     }
 }
