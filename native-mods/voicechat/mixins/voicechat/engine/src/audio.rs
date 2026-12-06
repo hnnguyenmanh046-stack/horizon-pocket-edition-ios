@@ -112,6 +112,29 @@ fn choose(
         .or(default.filter(|d| usable(d.sample_format())))
 }
 
+// iOS: the audio session is set once, on the game's main thread, before
+// any audio runs: then the input devices exist when a server's voice
+// starts. Done once — success or a recorded failure is final, so the
+// frame hook can call this every frame for free.
+#[cfg(target_os = "ios")]
+pub fn ensure_session_on_main() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static SESSION: AtomicU8 = AtomicU8::new(0);
+    match SESSION.load(Ordering::Relaxed) {
+        1 | 2 => return,
+        _ => {}
+    }
+    let result = std::panic::catch_unwind(prepare_session);
+    match result {
+        Ok(Ok(())) => SESSION.store(1, Ordering::Relaxed),
+        Ok(Err(error)) => {
+            SESSION.store(2, Ordering::Relaxed);
+            eprintln!("voicechat: the audio session: {error}");
+        }
+        Err(_) => SESSION.store(2, Ordering::Relaxed),
+    }
+}
+
 // iOS: the audio session must allow recording before any input device
 // lists itself. Plain objc FFI — no new crates.
 #[cfg(target_os = "ios")]
@@ -216,11 +239,9 @@ fn output<T: SizedSample + Send + 'static>(
 
 fn open_input(host: &cpal::Host, mic: Arc<MicQueue>) -> Result<(Stream, String), String> {
     // iOS keeps its microphone closed until the app's audio session says it
-    // records: without the session set, no input lists itself (a phone call,
-    // which sets the session up for its own voice path, is why the mic
-    // suddenly works then).
-    #[cfg(target_os = "ios")]
-    prepare_session()?;
+    // records. That session is set once on the game's main thread
+    // (`ensure_session_on_main`, from the frame hook) — doing it here, on the
+    // audio thread as a server's voice starts, took the app down.
     let device = host.default_input_device().ok_or("no microphone")?;
     let name = device.name().unwrap_or_else(|_| "microphone".into());
     let configs = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();

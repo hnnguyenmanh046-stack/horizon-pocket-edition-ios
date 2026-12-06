@@ -1,6 +1,6 @@
 [mod]
 id = "punchy"
-version = "0.1.5"
+version = "0.1.6"
 priority = 100
 
 [compatibility]

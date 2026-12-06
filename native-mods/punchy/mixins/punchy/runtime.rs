@@ -274,12 +274,13 @@ pub(super) fn key(game: &mut Game<'_>, key: &str, pressed: bool) {
 }
 /// Every hand is drawn as one holding a sword, tuned from Options > Mods > Punchy: key, label,
 /// default, step a click adds, lowest and highest (past the highest it starts over at the lowest).
-const ARM_SETTINGS: [(&str, &str, f32, f32, f32, f32); 5] = [
+const ARM_SETTINGS: [(&str, &str, f32, f32, f32, f32); 6] = [
     ("arm_length", "Arm length", 1.5, 0.25, 1.0, 3.0),
     ("arm_scale", "Arm size", 0.809, 0.05, 0.5, 1.2),
     ("arm_x", "Arm X", 0.06, 0.02, -0.3, 0.3),
     ("arm_y", "Arm Y", -0.049, 0.05, -0.5, 0.5),
     ("arm_z", "Arm Z", -0.537, 0.1, -1.0, 0.5),
+    ("item_size", "Item size", 1.0, 0.1, 0.5, 2.0),
 ];
 
 fn arm_number(game: &Game<'_>, key: &str, default: f32) -> f32 {
@@ -287,6 +288,11 @@ fn arm_number(game: &Game<'_>, key: &str, default: f32) -> f32 {
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(default)
+}
+
+// The held item's size from Options > Mods > Punchy Rust (1.0 is vanilla's).
+pub(super) fn item_size(game: &Game<'_>) -> f32 {
+    arm_number(game, "item_size", 1.0).clamp(0.5, 2.0)
 }
 
 pub(super) fn settings(game: &Game<'_>, buttons: &mut Vec<String>) {

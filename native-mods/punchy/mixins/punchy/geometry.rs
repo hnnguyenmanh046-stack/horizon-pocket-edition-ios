@@ -155,9 +155,12 @@ pub(super) fn render(
                 }
             }
             runs.push((out.len() as u32, item_id));
+            let map_scale = glam::Mat4::from_scale(glam::Vec3::splat(
+                crate::game::punchy::item_size(game),
+            ));
             match hold {
                 MapHold::TwoHanded => game.two_handed_map_geometry(
-                    to_world,
+                    to_world * map_scale,
                     attack,
                     inverse_height,
                     id,
@@ -165,7 +168,7 @@ pub(super) fn render(
                     &mut out,
                 ),
                 MapHold::OneHanded => game.held_map(
-                    to_world * one_handed_map_pose(left, inverse_height, attack),
+                    to_world * one_handed_map_pose(left, inverse_height, attack) * map_scale,
                     id,
                     packed,
                     &mut out,
@@ -237,6 +240,12 @@ pub(super) fn render(
         let shield_size = game.pvp_shield_size();
         if shield_size != 100 && &*stack.item == "minecraft:shield" {
             m *= glam::Mat4::from_scale(glam::Vec3::splat(f32::from(shield_size) / 100.0));
+        }
+        // Punchy's held-item size (Options > Mods > Punchy Rust), about the
+        // item's hand anchor.
+        let item_size = crate::game::punchy::item_size(game);
+        if item_size != 1.0 {
+            m *= glam::Mat4::from_scale(glam::Vec3::splat(item_size));
         }
         // Seeded by the player id plus the context ordinal.
         let (context, seed) = if left {
