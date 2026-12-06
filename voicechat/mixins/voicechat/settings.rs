@@ -15,9 +15,9 @@ fn voicechat_page(game: &mut crate::game::Game<'_>, mod_id: &str, buttons: &mut 
     {
         let on = game
             .native_setting(vc::ID, "ios_session")
-            .map_or(true, |v| v.trim() != "off");
+            .map_or(false, |v| v.trim() == "on");
         buttons.push(format!(
-            "iOS mic session: {}",
+            "iOS mic session: {} (experimental)",
             if on { "On" } else { "Off" }
         ));
     }

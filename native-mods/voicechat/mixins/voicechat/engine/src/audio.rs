@@ -166,8 +166,8 @@ fn prepare_session() -> Result<(), String> {
         objc_msgSend(
             session,
             sel_registerName(b"setCategory:mode:options:error:\0".as_ptr() as *const c_char),
-            string(b"AVAudioSessionCategoryPlayAndRecord\0"),
-            string(b"AVAudioSessionModeVoiceChat\0"),
+            string(b"playandrecord\0"),
+            string(b"videochat\0"),
             0usize,
             &mut err as *mut *mut c_void,
         );

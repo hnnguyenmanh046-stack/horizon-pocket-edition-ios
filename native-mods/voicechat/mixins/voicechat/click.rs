@@ -14,7 +14,7 @@ fn voicechat_click(game: &mut crate::game::Game<'_>, mod_id: &str, button: usize
     if button == vc::settings_buttons().len() {
         let on = game
             .native_setting(vc::ID, "ios_session")
-            .map_or(true, |v| v.trim() != "off");
+            .map_or(false, |v| v.trim() == "on");
         game.native_set_setting(vc::ID, "ios_session", if on { "off" } else { "on" });
         return;
     }

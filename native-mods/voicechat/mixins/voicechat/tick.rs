@@ -18,7 +18,7 @@ fn voicechat_tick(game: &mut crate::game::Game<'_>) {
     #[cfg(target_os = "ios")]
     if game
         .native_setting(vc::ID, "ios_session")
-        .map_or(true, |v| v.trim() != "off")
+        .map_or(false, |v| v.trim() == "on")
     {
         vc::audio::ensure_session_on_main();
     }
