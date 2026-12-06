@@ -1,0 +1,59 @@
+[mod]
+id = "holdmy"
+version = "1.0.0"
+priority = 100
+
+# Pinned: it replaces the first-person hand renderer's geometry, which is a
+# game function, not a stable hook point.
+[compatibility]
+horizon_revision = "fdc87aecdbd116bf1e08adcd062fcbaea8c2e2ca"
+
+# The parameterized hand renderer and the settings' logic.
+[[module]]
+id = "hands"
+file = "crates/horizon-client/src/game.rs"
+name = "holdmy_hands"
+source = "hands.rs"
+
+# First-person hands and held items, drawn at the sizes the player set.
+[[injection]]
+id = "hand_geometry"
+kind = "HEAD"
+cancellable = true
+target = "horizon_client::game::Game<'_>::hand_geometry"
+helper = "render.rs"
+bindings = [{ name="game", ty="&mut crate::game::Game<'_>", value="&mut *self" },{ name="alpha", ty="f64", value="alpha" }]
+
+[[injection]]
+id = "list"
+hook = "mods"
+hook_version = 1
+kind = "HEAD"
+helper = "list.rs"
+bindings = [
+  { name = "mods", ty = "&mut Vec<crate::game::native_hooks::NativeMod>", value = "&mut *mods" },
+]
+
+[[injection]]
+id = "settings"
+hook = "settings"
+hook_version = 1
+kind = "HEAD"
+helper = "settings.rs"
+bindings = [
+  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+  { name = "mod_id", ty = "&str", value = "mod_id" },
+  { name = "buttons", ty = "&mut Vec<String>", value = "&mut *buttons" },
+]
+
+[[injection]]
+id = "click"
+hook = "settings_click"
+hook_version = 1
+kind = "HEAD"
+helper = "click.rs"
+bindings = [
+  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+  { name = "mod_id", ty = "&str", value = "mod_id" },
+  { name = "button", ty = "usize", value = "button" },
+]
