@@ -124,15 +124,15 @@ fn prepare_session() -> Result<(), String> {
     }
     let string = |text: &[u8]| unsafe {
         objc_msgSend(
-            objc_getClass(b"NSString\0".as_ptr()),
-            sel_registerName(b"stringWithUTF8String:\0".as_ptr()),
+            objc_getClass(b"NSString\0".as_ptr() as *const c_char),
+            sel_registerName(b"stringWithUTF8String:\0".as_ptr() as *const c_char),
             text.as_ptr() as *const c_char,
         )
     };
     unsafe {
         let session = objc_msgSend(
-            objc_getClass(b"AVAudioSession\0".as_ptr()),
-            sel_registerName(b"sharedInstance\0".as_ptr()),
+            objc_getClass(b"AVAudioSession\0".as_ptr() as *const c_char),
+            sel_registerName(b"sharedInstance\0".as_ptr() as *const c_char),
         );
         if session.is_null() {
             return Err("no audio session".into());
@@ -142,7 +142,7 @@ fn prepare_session() -> Result<(), String> {
         // voice path (echo off, the call's own tuning).
         objc_msgSend(
             session,
-            sel_registerName(b"setCategory:mode:options:error:\0".as_ptr()),
+            sel_registerName(b"setCategory:mode:options:error:\0".as_ptr() as *const c_char),
             string(b"AVAudioSessionCategoryPlayAndRecord\0"),
             string(b"AVAudioSessionModeVoiceChat\0"),
             0usize,
@@ -153,7 +153,7 @@ fn prepare_session() -> Result<(), String> {
         }
         objc_msgSend(
             session,
-            sel_registerName(b"setActive:error:\0".as_ptr()),
+            sel_registerName(b"setActive:error:\0".as_ptr() as *const c_char),
             1usize,
             &mut err as *mut *mut c_void,
         );

@@ -1,28 +1,19 @@
 [mod]
 id = "holdmy"
-version = "1.0.1"
+version = "1.0.2"
 priority = 100
 
-# Pinned: it replaces the first-person hand renderer's geometry, which is a
-# game function, not a stable hook point.
+# Pinned: the hand renderer (a later version of this mod) replaces a game
+# function, not a stable hook point; the settings below only read hooks.
 [compatibility]
 horizon_revision = "fdc87aecdbd116bf1e08adcd062fcbaea8c2e2ca"
 
-# The parameterized hand renderer and the settings' logic.
+# The settings' logic.
 [[module]]
 id = "hands"
 file = "crates/horizon-client/src/game.rs"
 name = "holdmy_hands"
 source = "hands.rs"
-
-# First-person hands and held items, drawn at the sizes the player set.
-[[injection]]
-id = "hand_geometry"
-kind = "HEAD"
-cancellable = true
-target = "horizon_client::game::Game<'_>::hand_geometry"
-helper = "render.rs"
-bindings = [{ name="game", ty="&mut crate::game::Game<'_>", value="&mut *self" },{ name="alpha", ty="f64", value="alpha" }]
 
 [[injection]]
 id = "list"
