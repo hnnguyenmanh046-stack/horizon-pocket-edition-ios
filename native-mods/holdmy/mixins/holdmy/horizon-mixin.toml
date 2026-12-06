@@ -1,6 +1,6 @@
 [mod]
 id = "holdmy"
-version = "1.0.0"
+version = "1.0.1"
 priority = 100
 
 # Pinned: it replaces the first-person hand renderer's geometry, which is a

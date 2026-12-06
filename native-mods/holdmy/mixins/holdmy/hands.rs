@@ -1,8 +1,8 @@
-//! The first-person hands and held items, drawn at the sizes the player set:
-//! the game's `hand_geometry` (MIT), with the arm's model-space length and
-//! thickness and the held item's scale made into settings. The arm's model
-//! axes are rigid in its pose matrix, so scaling model Y lengthens the arm
-//! and model X/Z thicken it; the item scales about its hand anchor.
+// The first-person hands and held items, drawn at the sizes the player set:
+// the game's `hand_geometry` (MIT), with the arm's model-space length and
+// thickness and the held item's scale made into settings. The arm's model
+// axes are rigid in its pose matrix, so scaling model Y lengthens the arm
+// and model X/Z thicken it; the item scales about its hand anchor.
 use super::*;
 
 pub const ID: &str = "holdmy";
