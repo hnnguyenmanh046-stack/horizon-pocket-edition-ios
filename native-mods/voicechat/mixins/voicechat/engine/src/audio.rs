@@ -112,6 +112,58 @@ fn choose(
         .or(default.filter(|d| usable(d.sample_format())))
 }
 
+// iOS: the audio session must allow recording before any input device
+// lists itself. Plain objc FFI — no new crates.
+#[cfg(target_os = "ios")]
+fn prepare_session() -> Result<(), String> {
+    use std::ffi::{c_char, c_void};
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *const c_char;
+        fn objc_msgSend(receiver: *mut c_void, sel: *const c_char, ...) -> *mut c_void;
+    }
+    let string = |text: &[u8]| unsafe {
+        objc_msgSend(
+            objc_getClass(b"NSString\0".as_ptr()),
+            sel_registerName(b"stringWithUTF8String:\0".as_ptr()),
+            text.as_ptr() as *const c_char,
+        )
+    };
+    unsafe {
+        let session = objc_msgSend(
+            objc_getClass(b"AVAudioSession\0".as_ptr()),
+            sel_registerName(b"sharedInstance\0".as_ptr()),
+        );
+        if session.is_null() {
+            return Err("no audio session".into());
+        }
+        let mut err: *mut c_void = std::ptr::null_mut();
+        // PlayAndRecord + VoiceChat: the mic in, the speaker out, the
+        // voice path (echo off, the call's own tuning).
+        objc_msgSend(
+            session,
+            sel_registerName(b"setCategory:mode:options:error:\0".as_ptr()),
+            string(b"AVAudioSessionCategoryPlayAndRecord\0"),
+            string(b"AVAudioSessionModeVoiceChat\0"),
+            0usize,
+            &mut err as *mut *mut c_void,
+        );
+        if !err.is_null() {
+            return Err("the audio session refuses recording".into());
+        }
+        objc_msgSend(
+            session,
+            sel_registerName(b"setActive:error:\0".as_ptr()),
+            1usize,
+            &mut err as *mut *mut c_void,
+        );
+        if !err.is_null() {
+            return Err("the audio session refuses to start".into());
+        }
+        Ok(())
+    }
+}
+
 fn open_output(host: &cpal::Host, mixer: Arc<Mutex<Mixer>>) -> Result<(Stream, String), String> {
     let device = host.default_output_device().ok_or("no speakers")?;
     let name = device.name().unwrap_or_else(|_| "speakers".into());
@@ -163,6 +215,12 @@ fn output<T: SizedSample + Send + 'static>(
 }
 
 fn open_input(host: &cpal::Host, mic: Arc<MicQueue>) -> Result<(Stream, String), String> {
+    // iOS keeps its microphone closed until the app's audio session says it
+    // records: without the session set, no input lists itself (a phone call,
+    // which sets the session up for its own voice path, is why the mic
+    // suddenly works then).
+    #[cfg(target_os = "ios")]
+    prepare_session()?;
     let device = host.default_input_device().ok_or("no microphone")?;
     let name = device.name().unwrap_or_else(|_| "microphone".into());
     let configs = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();
