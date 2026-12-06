@@ -225,10 +225,14 @@ impl Game<'_> {
     /// with no mod listening to a render hook, so nothing is built then.
     pub(super) fn screen_render_view(&self, batch: &HudBatch) -> Option<mod_api::ScreenView<'_>> {
         let screen = self.screen;
+        // A mod's own screen always builds a view: its draw hook and its guard
+        // on the open owner decide what draws, so the registry's say-so must
+        // not leave the owner staring at an empty screen.
+        let ours = screen == Screen::Mod && self.native_mod_screen.is_some();
         if screen == Screen::Playing
             || self.server_packs.prompt.is_some()
             || self.book.is_some()
-            || !self.screen_render_listened()
+            || (!self.screen_render_listened() && !ours)
         {
             return None;
         }
