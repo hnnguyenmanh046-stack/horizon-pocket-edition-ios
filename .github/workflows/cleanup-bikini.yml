@@ -8,9 +8,18 @@ name: cleanup-bikini
 #     holdmy, goodplace/, emote_wave/, movescam/, src/, pack.mcmeta, horizon-mod.toml)
 # GIỮ NGUYÊN: mọi mod khác trong native-mods/, wasm-forge/ + 2 zip mod,
 # .github/workflows/, crates/, mods/ và toàn bộ mã nguồn game.
+#
+# Chạy 2 kiểu:
+#   - workflow_dispatch: bấm Run workflow bằng tay (chỉ hiện khi file nằm cả ở
+#     branch mặc định — main)
+#   - push: CHỈ khi chính file này được thêm/sửa trên branch bikini → commit
+#     là tự chạy, không cần bấm nút gì cả
 
 on:
   workflow_dispatch:
+  push:
+    branches: [bikini]
+    paths: ['.github/workflows/cleanup-bikini.yml']
 
 permissions:
   contents: write
@@ -25,6 +34,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: bikini
 
       - name: Remove the leftovers
         run: |
