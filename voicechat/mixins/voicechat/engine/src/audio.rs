@@ -67,7 +67,7 @@ impl AudioIo {
                     }
                 };
                 eprintln!("voicechat: audio thread: opening the input (microphone)");
-                let (input, in_info) = match open_input(&host, mic) {
+                let (mut input, mut in_info) = match open_input(&host, mic.clone()) {
                     Ok((s, name)) => {
                         eprintln!("voicechat: audio thread: input ok ({name})");
                         (Some(s), Ok(name))
@@ -78,8 +78,36 @@ impl AudioIo {
                     }
                 };
                 eprintln!("voicechat: audio thread: streams settled");
-                *devices.lock().unwrap() = Devices { input: in_info, output: out_info };
+                *devices.lock().unwrap() =
+                    Devices { input: in_info.clone(), output: out_info.clone() };
+                // A session that became ready after this thread started (the
+                // switch flipped mid-join), or a permission answered late,
+                // deserves more tries: the input is reopened up to five
+                // times, two seconds apart, while it has no stream.
+                let mut tries = 0;
                 while !flag.load(Ordering::Relaxed) {
+                    if input.is_none() && tries < 5 && session_ready() {
+                        tries += 1;
+                        std::thread::sleep(Duration::from_millis(2000));
+                        if flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        eprintln!("voicechat: audio thread: retrying the input ({tries})");
+                        match open_input(&host, mic.clone()) {
+                            Ok((s, name)) => {
+                                eprintln!("voicechat: audio thread: input ok ({name})");
+                                in_info = Ok(name);
+                                input = Some(s);
+                            }
+                            Err(e) => {
+                                eprintln!("voicechat: audio thread: input failed: {e}");
+                                in_info = Err(e);
+                            }
+                        }
+                        *devices.lock().unwrap() =
+                            Devices { input: in_info.clone(), output: out_info.clone() };
+                        continue;
+                    }
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 drop(input);
@@ -132,9 +160,74 @@ fn choose(
 // starts. Done once — success or a recorded failure is final, so the
 // frame hook can call this every frame for free.
 #[cfg(target_os = "ios")]
+static SESSION: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the session has been configured: the input stream is worth
+/// opening or retrying.
+#[cfg(target_os = "ios")]
+pub fn session_ready() -> bool {
+    SESSION.load(std::sync::atomic::Ordering::Relaxed) == 1
+}
+
+// The microphone permission's answer, from the request's callback only.
+#[cfg(target_os = "ios")]
+static GRANTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    // The class object every global block literal's isa points at.
+    static _NSConcreteGlobalBlock: std::ffi::c_void;
+}
+
+// The ask takes an Objective-C block, which the plain FFI has no syntax
+// for: a global block literal is built here by hand — the five fields the
+// runtime reads, its invoke storing the answer.
+#[cfg(target_os = "ios")]
+#[repr(C)]
+struct Block {
+    isa: *mut std::ffi::c_void,
+    flags: i32,
+    reserved: i32,
+    invoke: extern "C" fn(*mut Block, i32),
+    descriptor: *const BlockDescriptor,
+}
+
+#[cfg(target_os = "ios")]
+#[repr(C)]
+struct BlockDescriptor {
+    reserved: usize,
+    size: usize,
+    copy: Option<unsafe extern "C" fn(*mut Block, *mut Block)>,
+    dispose: Option<unsafe extern "C" fn(*mut Block)>,
+}
+
+#[cfg(target_os = "ios")]
+extern "C" fn permission_invoke(_block: *mut Block, granted: i32) {
+    let answer = if granted != 0 { 2 } else { 1 };
+    eprintln!("voicechat: microphone permission callback: granted={granted}");
+    GRANTED.store(answer, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "ios")]
+static PERMISSION_DESCRIPTOR: BlockDescriptor = BlockDescriptor {
+    reserved: 0,
+    size: std::mem::size_of::<Block>(),
+    copy: None,
+    dispose: None,
+};
+
+#[cfg(target_os = "ios")]
+static PERMISSION_BLOCK: Block = Block {
+    isa: std::ptr::addr_of!(_NSConcreteGlobalBlock).cast_mut(),
+    flags: 1 << 28,
+    reserved: 0,
+    invoke: permission_invoke,
+    descriptor: &PERMISSION_DESCRIPTOR,
+};
+
+#[cfg(target_os = "ios")]
 pub fn ensure_session_on_main() {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    static SESSION: AtomicU8 = AtomicU8::new(0);
+    use std::sync::atomic::Ordering;
     match SESSION.load(Ordering::Relaxed) {
         1 | 2 => return,
         _ => {}
@@ -182,23 +275,10 @@ fn prepare_session() -> Result<(), String> {
         if session.is_null() {
             return Err("no audio session".into());
         }
-        // The microphone permission: 0 undecided, 1 refused, 2 granted.
-        // Opening an input stream without 2 can take the app down, so
-        // refuse here and point at Settings instead.
-        let permission = objc_msgSend(
-            session,
-            sel_registerName(b"recordPermission\0".as_ptr() as *const c_char),
-        ) as usize;
-        eprintln!("voicechat: session: mic permission = {permission}");
-        if permission != 2 {
-            return Err(
-                "the microphone is not granted: allow it in Settings > HorizonPE > Microphone, then turn this switch on again"
-                    .into(),
-            );
-        }
         let mut err: *mut c_void = std::ptr::null_mut();
-        // PlayAndRecord + VoiceChat: the mic in, the speaker out, the
-        // voice path (echo off, the call's own tuning).
+        // PlayAndRecord + VoiceChat FIRST: the category stands even before
+        // the microphone is granted, and cpal lists an input only once a
+        // recording-capable session is active.
         eprintln!("voicechat: session: setCategory playandrecord/videochat");
         objc_msgSend(
             session,
@@ -221,6 +301,16 @@ fn prepare_session() -> Result<(), String> {
         if !err.is_null() {
             return Err("the audio session refuses to start".into());
         }
+        // Ask for the microphone: iOS shows its prompt when the answer is
+        // undetermined, and fires the callback at once when the player has
+        // already answered. The callback's BOOL is what is read — the
+        // recordPermission code's raw values are not a contract.
+        eprintln!("voicechat: session: asking for the microphone permission");
+        objc_msgSend(
+            session,
+            sel_registerName(b"requestRecordPermission:\0".as_ptr() as *const c_char),
+            &PERMISSION_BLOCK as *const Block as *mut c_void,
+        );
         Ok(())
     }
 }
