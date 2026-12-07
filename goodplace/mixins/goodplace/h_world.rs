@@ -29,7 +29,7 @@ fn goodplace_world(
             let (x0, y0, z0) = (x + lo, y + lo, z + lo);
             let (x1, y1, z1) = (x0 + s, y0 + s, z0 + s);
             // Four corners per face, wound so each face points outward.
-            let face = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], color: u32| {
+            let mut face = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3], color: u32| {
                 quads.push(WorldQuad::new([a, b, c, d], color, WorldDepth::Tested));
             };
             face([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], m::TOP);

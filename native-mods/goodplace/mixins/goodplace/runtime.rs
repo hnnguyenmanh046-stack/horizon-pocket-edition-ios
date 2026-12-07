@@ -4,7 +4,7 @@
 // shaded quads for now; the textured copy waits on the render-pipeline API.
 pub const ID: &str = "goodplace";
 pub const NAME: &str = "Good Place";
-pub const VERSION: &str = "0.1.1";
+pub const VERSION: &str = "0.1.2";
 pub const DESCRIPTION: &str = "Placing a block makes it pop: a ghost cube drops onto it.";
 
 /// The animation lasts this many ticks.
