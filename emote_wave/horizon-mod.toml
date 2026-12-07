@@ -1,7 +1,0 @@
-id = "emote_wave"
-name = "Emote Wave"
-version = "0.1.0"
-description = "Hold a stick in your main hand and the arm waves — the first wasm emote."
-api = "0.2"
-side = "client"
-capabilities = ["registries"]
