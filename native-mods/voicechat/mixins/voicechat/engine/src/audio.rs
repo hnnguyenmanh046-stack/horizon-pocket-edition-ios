@@ -185,7 +185,10 @@ fn prepare_session() -> Result<(), String> {
         // The microphone permission: 0 undecided, 1 refused, 2 granted.
         // Opening an input stream without 2 can take the app down, so
         // refuse here and point at Settings instead.
-        let permission = objc_msgSend(session, sel_registerName(b"recordPermission\0")) as usize;
+        let permission = objc_msgSend(
+            session,
+            sel_registerName(b"recordPermission\0".as_ptr() as *const c_char),
+        ) as usize;
         eprintln!("voicechat: session: mic permission = {permission}");
         if permission != 2 {
             return Err(

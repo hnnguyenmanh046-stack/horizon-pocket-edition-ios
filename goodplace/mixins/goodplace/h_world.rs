@@ -6,7 +6,7 @@ fn goodplace_world(
     draw: &mut horizon_client::world_geometry::WorldGeometry,
 ) {
     use crate::game::native_goodplace as m;
-    use horizon_client::world_geometry::{WorldDepth, WorldQuad};
+    use mod_api::{WorldDepth, WorldQuad};
     if !game.native_on(m::ID) {
         return;
     }
