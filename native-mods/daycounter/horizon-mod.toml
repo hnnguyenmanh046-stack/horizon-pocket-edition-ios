@@ -1,7 +1,0 @@
-id = "daycounter"
-name = "Day Counter"
-version = "1.0.0"
-description = "A day counter above the hotbar, in real time: the days played tick up every second, like the Day Counter datapack. The count is the session's: it starts over when the server restarts."
-api = "0.2"
-side = "both"
-capabilities = ["registries"]
