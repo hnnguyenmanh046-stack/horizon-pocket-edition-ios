@@ -1,0 +1,55 @@
+name: cleanup-bikini
+
+# Dọn repo bikini để khớp cấu hình voice đang chạy tốt ở vetcuongje-boop:
+#   - bỏ mod voicechat cũ (263 file — nó TRÙNG với engine voice có sẵn trong game,
+#     2 hệ voice cùng mở mic là xung đột; bên kia chạy được là vì KHÔNG có mod này)
+#   - bỏ mod movescam (đã bị xóa chủ đích nhưng pack zip cũ up lại đã hồi sinh nó)
+#   - bỏ rác root do các lần upload zip cũ để lại (voicechat/, mixins/ có cả rác
+#     holdmy, goodplace/, emote_wave/, movescam/, src/, pack.mcmeta, horizon-mod.toml)
+# GIỮ NGUYÊN: mọi mod khác trong native-mods/, wasm-forge/ + 2 zip mod,
+# .github/workflows/, crates/, mods/ và toàn bộ mã nguồn game.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cleanup-bikini
+  cancel-in-progress: false
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Remove the leftovers
+        run: |
+          set -euo pipefail
+          git rm -rq --ignore-unmatch \
+            native-mods/voicechat \
+            native-mods/movescam \
+            voicechat \
+            mixins \
+            emote_wave \
+            goodplace \
+            movescam \
+            src \
+            pack.mcmeta \
+            horizon-mod.toml
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          if git diff --cached --quiet; then
+            echo "Nothing to remove — the tree is already clean."
+          else
+            git commit -qm "Clean up: drop the old voicechat/movescam mods and root zip leftovers (voice = engine only)"
+            git push
+            echo "Cleaned."
+          fi
