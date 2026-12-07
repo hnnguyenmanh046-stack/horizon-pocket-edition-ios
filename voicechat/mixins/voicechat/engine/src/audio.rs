@@ -55,14 +55,29 @@ impl AudioIo {
             .name("voicechat-audio".into())
             .spawn(move || {
                 let host = cpal::default_host();
+                eprintln!("voicechat: audio thread: opening the output");
                 let (output, out_info) = match open_output(&host, mixer) {
-                    Ok((s, name)) => (Some(s), Ok(name)),
-                    Err(e) => (None, Err(e)),
+                    Ok((s, name)) => {
+                        eprintln!("voicechat: audio thread: output ok ({name})");
+                        (Some(s), Ok(name))
+                    }
+                    Err(e) => {
+                        eprintln!("voicechat: audio thread: output failed: {e}");
+                        (None, Err(e))
+                    }
                 };
+                eprintln!("voicechat: audio thread: opening the input (microphone)");
                 let (input, in_info) = match open_input(&host, mic) {
-                    Ok((s, name)) => (Some(s), Ok(name)),
-                    Err(e) => (None, Err(e)),
+                    Ok((s, name)) => {
+                        eprintln!("voicechat: audio thread: input ok ({name})");
+                        (Some(s), Ok(name))
+                    }
+                    Err(e) => {
+                        eprintln!("voicechat: audio thread: input failed: {e}");
+                        (None, Err(e))
+                    }
                 };
+                eprintln!("voicechat: audio thread: streams settled");
                 *devices.lock().unwrap() = Devices { input: in_info, output: out_info };
                 while !flag.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(50));
@@ -124,14 +139,21 @@ pub fn ensure_session_on_main() {
         1 | 2 => return,
         _ => {}
     }
+    eprintln!("voicechat: session: preparing on the main thread");
     let result = std::panic::catch_unwind(prepare_session);
     match result {
-        Ok(Ok(())) => SESSION.store(1, Ordering::Relaxed),
+        Ok(Ok(())) => {
+            SESSION.store(1, Ordering::Relaxed);
+            eprintln!("voicechat: session: ready");
+        }
         Ok(Err(error)) => {
             SESSION.store(2, Ordering::Relaxed);
             eprintln!("voicechat: the audio session: {error}");
         }
-        Err(_) => SESSION.store(2, Ordering::Relaxed),
+        Err(_) => {
+            SESSION.store(2, Ordering::Relaxed);
+            eprintln!("voicechat: session: prepare panicked");
+        }
     }
 }
 
@@ -160,9 +182,21 @@ fn prepare_session() -> Result<(), String> {
         if session.is_null() {
             return Err("no audio session".into());
         }
+        // The microphone permission: 0 undecided, 1 refused, 2 granted.
+        // Opening an input stream without 2 can take the app down, so
+        // refuse here and point at Settings instead.
+        let permission = objc_msgSend(session, sel_registerName(b"recordPermission\0")) as usize;
+        eprintln!("voicechat: session: mic permission = {permission}");
+        if permission != 2 {
+            return Err(
+                "the microphone is not granted: allow it in Settings > HorizonPE > Microphone, then turn this switch on again"
+                    .into(),
+            );
+        }
         let mut err: *mut c_void = std::ptr::null_mut();
         // PlayAndRecord + VoiceChat: the mic in, the speaker out, the
         // voice path (echo off, the call's own tuning).
+        eprintln!("voicechat: session: setCategory playandrecord/videochat");
         objc_msgSend(
             session,
             sel_registerName(b"setCategory:mode:options:error:\0".as_ptr() as *const c_char),
@@ -174,6 +208,7 @@ fn prepare_session() -> Result<(), String> {
         if !err.is_null() {
             return Err("the audio session refuses recording".into());
         }
+        eprintln!("voicechat: session: activating");
         objc_msgSend(
             session,
             sel_registerName(b"setActive:error:\0".as_ptr() as *const c_char),
@@ -243,10 +278,17 @@ fn open_input(host: &cpal::Host, mic: Arc<MicQueue>) -> Result<(Stream, String),
     // (`ensure_session_on_main`, from the frame hook) — doing it here, on the
     // audio thread as a server's voice starts, took the app down.
     let device = host.default_input_device().ok_or("no microphone")?;
+    eprintln!("voicechat: input: device found");
     let name = device.name().unwrap_or_else(|_| "microphone".into());
     let configs = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();
     let supported = choose(configs, device.default_input_config().ok()).ok_or("no usable microphone format")?;
     let config: StreamConfig = supported.config();
+    eprintln!(
+        "voicechat: input: format {} at {} Hz, {} channels",
+        supported.sample_format(),
+        config.sample_rate.0,
+        config.channels,
+    );
     let stream = match supported.sample_format() {
         SampleFormat::F32 => input::<f32>(&device, &config, mic, |v| v),
         SampleFormat::I16 => input::<i16>(&device, &config, mic, |v| v as f32 / 32768.0),
@@ -254,7 +296,9 @@ fn open_input(host: &cpal::Host, mic: Arc<MicQueue>) -> Result<(Stream, String),
         SampleFormat::U16 => input::<u16>(&device, &config, mic, |v| v as f32 / 32768.0 - 1.0),
         _ => return Err("no usable microphone format".into()),
     }?;
+    eprintln!("voicechat: input: stream built");
     stream.play().map_err(|e| e.to_string())?;
+    eprintln!("voicechat: input: playing");
     Ok((stream, name))
 }
 

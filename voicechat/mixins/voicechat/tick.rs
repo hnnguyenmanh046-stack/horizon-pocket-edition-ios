@@ -16,11 +16,18 @@ fn voicechat_tick(game: &mut crate::game::Game<'_>) {
     // server, before any voice capture opens. The switch in Options > Mods
     // > Voice Chat turns it off for a device that chokes on it.
     #[cfg(target_os = "ios")]
-    if game
-        .native_setting(vc::ID, "ios_session")
-        .map_or(false, |v| v.trim() == "on")
     {
-        vc::audio::ensure_session_on_main();
+        // The sound card (capture and playback streams) follows the same
+        // switch: with the session off, AudioIo::start must not open any
+        // stream at all, or a device without a recording-capable session
+        // aborts at join. Turning the switch on lets both run again.
+        let session_on = game
+            .native_setting(vc::ID, "ios_session")
+            .map_or(false, |v| v.trim() == "on");
+        vc::use_sound_card(session_on);
+        if session_on {
+            vc::audio::ensure_session_on_main();
+        }
     }
     let address = r.session.address.clone();
     let players: Vec<(u128, [f64; 3])> = r

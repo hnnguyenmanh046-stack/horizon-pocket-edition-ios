@@ -1,6 +1,6 @@
 [mod]
 id = "movescam"
-version = "1.0.0"
+version = "1.1.0"
 priority = 100
 
 # Pinned: the camera hooks read the game's camera functions, not stable
@@ -73,4 +73,20 @@ bindings = [
   { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
   { name = "mod_id", ty = "&str", value = "mod_id" },
   { name = "button", ty = "usize", value = "button" },
+]
+
+# The camera's pose each frame (the catalog's camera_pose hook, API 402):
+# the idle orbit rotates the picture around the player and eases back as
+# they move. Non-finite keeps the game's own pose.
+[[injection]]
+id = "camera_pose"
+hook = "camera_pose"
+hook_version = 1
+kind = "HEAD"
+helper = "pose.rs"
+bindings = [
+  { name = "game", ty = "&crate::game::Game<'_>", value = "&*self" },
+  { name = "position", ty = "&mut [f64; 3]", value = "&mut *position" },
+  { name = "yaw", ty = "&mut f32", value = "&mut *yaw" },
+  { name = "pitch", ty = "&mut f32", value = "&mut *pitch" },
 ]
