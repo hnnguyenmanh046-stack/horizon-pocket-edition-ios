@@ -1,0 +1,17 @@
+[package]
+name = "voicechat-engine"
+version = "1.0.16"
+edition = "2024"
+license = "MIT"
+description = "An unofficial Simple Voice Chat protocol client for Horizon: protocol, Opus and audio"
+publish = false
+
+# Only crates in Horizon's Cargo.lock, by version requirement.
+[dependencies]
+cpal = "0.16"
+ring = "0.17"
+
+[build-dependencies]
+# The vendored Opus in `opus-c/` (see build.rs), for iOS where no system
+# libopus exists to load at runtime.
+cc = "1"
