@@ -192,6 +192,11 @@ struct Block {
     descriptor: *const BlockDescriptor,
 }
 
+// The global permission block: immutable, and it only holds the runtime's own
+// addresses (the isa and the descriptor) with a plain function pointer, so the
+// threads that share it can read it safely.
+unsafe impl Sync for Block {}
+
 #[cfg(target_os = "ios")]
 #[repr(C)]
 struct BlockDescriptor {
