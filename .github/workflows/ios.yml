@@ -259,27 +259,6 @@ jobs:
           rustup component add rust-src
           rustup target add wasm32-unknown-unknown
           cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
-      - name: Build the day counter wasm mod
-        run: |
-          set -euo pipefail
-          cargo build --locked -p cargo-horizon-mod --release
-          cd native-mods/daycounter
-          "$GITHUB_WORKSPACE/target/release/cargo-horizon-mod" build --wasm
-          cd ../..
-          wasm=$(find native-mods/daycounter -name mod.wasm | head -1)
-          test -n "$wasm" || { echo "::error::the day counter built no mod.wasm"; exit 1; }
-          echo "the mod built: $wasm"
-          mkdir -p "$RUNNER_TEMP/daycounter"
-          cp native-mods/daycounter/horizon-mod.toml "$RUNNER_TEMP/daycounter/"
-          cp "$wasm" "$RUNNER_TEMP/daycounter/mod.wasm"
-          (cd "$RUNNER_TEMP/daycounter" && zip -q "$RUNNER_TEMP/daycounter-wasm.zip" horizon-mod.toml mod.wasm)
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: daycounter-wasm
-          path: ${{ runner.temp }}/daycounter-wasm.zip
-          retention-days: 90
-          if-no-files-found: ignore
       - name: Keep the lockfile the build resolved
         if: ${{ always() && !inputs.mods && !inputs.catalog_mods }}
         run: |
