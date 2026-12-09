@@ -1,0 +1,86 @@
+[mod]
+id = "reanimated"
+version = "1.0.0"
+priority = 100
+
+# ReAnimated: screens animate in. A clean-room port of RBXLU's ReAnimated
+# (MIT): the screen's own vertices are transformed per frame between the
+# render hooks (native_screen_render_pre records where the screen's drawing
+# starts in the batch; native_screen_render_post moves, scales and fades
+# exactly that range), with presets, a speed setting and a settings page.
+[compatibility]
+horizon_revision = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a"
+
+[[module]]
+id = "runtime"
+file = "crates/horizon-client/src/game.rs"
+name = "official_reanimated"
+source = "runtime.rs"
+
+# A screen is about to open (setScreen): the next render is its first frame.
+[[injection]]
+id = "opening"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_screen_opening"
+helper = "opening.rs"
+bindings = [
+  { name = "new", ty = "&crate::game::native_hooks::NativeScreenView<'_>", value = "new" },
+]
+
+# The screen's render, before it draws: note where its drawing starts.
+[[injection]]
+id = "pre"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_screen_render_pre"
+helper = "pre.rs"
+bindings = [
+  { name = "game", ty = "&crate::game::Game<'_>", value = "&*self" },
+  { name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *batch" },
+  { name = "screen", ty = "&crate::game::native_hooks::NativeScreenView<'_>", value = "screen" },
+]
+
+# After everything the screen drew: transform its vertices for this frame.
+[[injection]]
+id = "post"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_screen_render_post"
+helper = "post.rs"
+bindings = [
+  { name = "game", ty = "&crate::game::Game<'_>", value = "&*self" },
+  { name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *batch" },
+  { name = "screen", ty = "&crate::game::native_hooks::NativeScreenView<'_>", value = "screen" },
+]
+
+# The mod's row in Options > Mods.
+[[injection]]
+id = "list"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_mods"
+helper = "list.rs"
+bindings = [
+  { name = "mods", ty = "&mut Vec<crate::game::native_hooks::NativeMod>", value = "&mut *mods" },
+]
+
+# The mod's page (Options > Mods > ReAnimated).
+[[injection]]
+id = "settings"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_settings"
+helper = "settings.rs"
+bindings = [
+  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+  { name = "mod_id", ty = "&str", value = "mod_id" },
+  { name = "buttons", ty = "&mut Vec<String>", value = "&mut *buttons" },
+]
+
+# A click on the mod's page.
+[[injection]]
+id = "click"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_settings_click"
+helper = "click.rs"
+bindings = [
+  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+  { name = "mod_id", ty = "&str", value = "mod_id" },
+  { name = "button", ty = "usize", value = "button" },
+]
