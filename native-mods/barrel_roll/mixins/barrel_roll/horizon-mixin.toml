@@ -46,7 +46,6 @@ kind = "HEAD"
 target = "horizon_client::game::native_hooks::Game<'_>::native_input_key"
 helper = "key.rs"
 bindings = [
-  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
   { name = "key", ty = "&str", value = "key" },
   { name = "action", ty = "mod_api::KeyAction", value = "action" },
 ]
