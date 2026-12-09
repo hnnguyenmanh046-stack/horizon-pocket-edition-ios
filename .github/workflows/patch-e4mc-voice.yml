@@ -1,22 +1,22 @@
 name: patch-e4mc-voice
 
-# Voice chat over e4mc: engine voice's frames ride the game connection as custom
-# payloads, which the e4mc relay already forwards — the only gates are:
-#   1. lan/voice.rs: WANTED starts false (only a Friends host turns it on) → a world
-#      opened to LAN (e4mc's) never carries voices. Start it true: every world offers.
-#   2. voice.rs voice_offered(): required a Friends session → a guest who joined by
-#      Direct Connection could never answer the offer. The offer itself is the check.
-#   3. voice.rs tick_voice(): bailed out unless a Friends session was active → same
-#      world-join restriction. Now it runs in any joined world; without a connection
-#      it still stops as before.
-#   4. voice.rs tick_voice(): a world without the Friends screen has no Voice Chat
-#      button to press, so the host's offer is the ask: listen and talk from it.
-# Friends worlds behave exactly as they did (they set WANTED true themselves, and
-# their Voice Chat button still works). Servers without the voice channel (KingMC)
-# never offer, so nothing changes there. A Java player joining e4mc still has no
-# voice — the frames are Horizon's own protocol.
+# Voice chat over e4mc: the engine's voice frames ride the game connection as
+# custom payloads, which the e4mc relay already forwards - the only gates are
+# four small ones in the engine, applied here by a python patch (kept as base64
+# so the YAML cannot break on the code's indentation):
+#   1. lan/voice.rs: WANTED starts false (only a Friends host turned it on) ->
+#      a world opened to LAN (e4mc's) never carried voices. Start it true.
+#   2. voice.rs voice_offered(): required a Friends session -> a guest who joined
+#      by Direct Connection could never answer the offer. The offer itself is it.
+#   3. voice.rs tick_voice(): bailed out unless a Friends session was active.
+#      Now it runs in any joined world; without a connection it still stops.
+#   4. voice.rs tick_voice(): a world without the Friends screen has no Voice
+#      Chat button to press, so the host's offer is the ask: listen and talk.
+# Friends worlds behave as they did. Servers without the voice channel (KingMC)
+# never offer, so nothing changes there. A Java player joining e4mc still has
+# no voice - the frames are Horizon's own protocol.
 #
-# Runs when this file is added or changed on bikini (a commit is enough), or by hand.
+# Runs when this file is added or changed on bikini (a commit is enough).
 
 on:
   workflow_dispatch:
@@ -41,82 +41,58 @@ jobs:
           ref: bikini
 
       - name: Apply the four engine edits
+        env:
+          PATCH_PY_B64: |
+            aW1wb3J0IHN5cwoKViA9ICdjcmF0ZXMvaG9yaXpvbi1jbGllbnQvc3JjL2dhbWUvcG9ja2V0L3Zv
+            aWNlLnJzJwpMID0gJ2NyYXRlcy9ob3Jpem9uLWNsaWVudC9zcmMvbGFuL3ZvaWNlLnJzJwoKZGVm
+            IGVkaXQocGF0aCwgb2xkLCBuZXcsIHRhZyk6CiAgICB0ZXh0ID0gb3BlbihwYXRoLCBlbmNvZGlu
+            Zz0ndXRmLTgnKS5yZWFkKCkKICAgIGlmIG5ldyBpbiB0ZXh0IGFuZCBvbGQgbm90IGluIHRleHQ6
+            CiAgICAgICAgcHJpbnQoZicgIHt0YWd9OiBhbHJlYWR5IHBhdGNoZWQnKQogICAgICAgIHJldHVy
+            bgogICAgY291bnQgPSB0ZXh0LmNvdW50KG9sZCkKICAgIGlmIGNvdW50ICE9IDE6CiAgICAgICAg
+            cHJpbnQoZic6OmVycm9yOjp7dGFnfTogZXhwZWN0ZWQgdGhlIGJsb2NrIG9uY2UgaW4ge3BhdGh9
+            LCBmb3VuZCB7Y291bnR9JykKICAgICAgICBzeXMuZXhpdCgxKQogICAgb3BlbihwYXRoLCAndycs
+            IGVuY29kaW5nPSd1dGYtOCcpLndyaXRlKHRleHQucmVwbGFjZShvbGQsIG5ldywgMSkpCiAgICBw
+            cmludChmJyAge3RhZ306IHBhdGNoZWQnKQoKIyAxKSBldmVyeSB3b3JsZCBjYXJyaWVzIHZvaWNl
+            cyAoYSBGcmllbmRzIGhvc3Qgc3RpbGwgc2V0cyBpdCB0cnVlIGl0c2VsZikKZWRpdChMLAogICAg
+            J3N0YXRpYyBXQU5URUQ6IEF0b21pY0Jvb2wgPSBBdG9taWNCb29sOjpuZXcoZmFsc2UpOycsCiAg
+            ICAnc3RhdGljIFdBTlRFRDogQXRvbWljQm9vbCA9IEF0b21pY0Jvb2w6Om5ldyh0cnVlKTsnLAog
+            ICAgJ1dBTlRFRCBkZWZhdWx0IG9uJykKCiMgMikgdGhlIGhvc3QncyBvZmZlciBpcyB0aGUgY2hl
+            Y2ssIG5vdCB0aGUgRnJpZW5kcyBzZXNzaW9uCmVkaXQoViwKICAgICIiIiAgICAgICAgc2VsZi5z
+            aGFyZWRfYWN0aXZlKCkKICAgICAgICAgICAgJiYgc2VsZgogICAgICAgICAgICAgICAgLnJlbW90
+            ZQogICAgICAgICAgICAgICAgLmFzX3JlZigpCiAgICAgICAgICAgICAgICAuaXNfc29tZV9hbmQo
+            fHJ8IHIuc2Vzc2lvbi52b2ljZS5vZmZlcmVkKCkpIiIiLAogICAgIiIiICAgICAgICBzZWxmLnJl
+            bW90ZQogICAgICAgICAgICAuYXNfcmVmKCkKICAgICAgICAgICAgLmlzX3NvbWVfYW5kKHxyfCBy
+            LnNlc3Npb24udm9pY2Uub2ZmZXJlZCgpKSIiIiwKICAgICd2b2ljZV9vZmZlcmVkIGdhdGUnKQoK
+            IyAzKSB2b2ljZSBydW5zIGluIGFueSBqb2luZWQgd29ybGQ7IHRoZSBtZW51IHN0aWxsIHN0b3Bz
+            IGl0IGFzIGJlZm9yZQplZGl0KFYsCiAgICAiIiIgICAgICAgIC8vIE9ubHkgaW4gYSBzaGFyZWQg
+            d29ybGQsIGFuZCBvbmx5IHdoaWxlIGl0cyBzZXNzaW9uIGxhc3RzLgogICAgICAgIGlmICFzZWxm
+            LnNoYXJlZF9hY3RpdmUoKSB7CiAgICAgICAgICAgIGlmIHNlbGYudm9pY2UuZW5hYmxlZCB8fCBz
+            ZWxmLnZvaWNlLmxpbmsuaXNfc29tZSgpIHsKICAgICAgICAgICAgICAgIHNlbGYudm9pY2UucmVz
+            ZXQoKTsKICAgICAgICAgICAgfQogICAgICAgICAgICBzZWxmLnZvaWNlLnNhdmUoZmFsc2UpOwog
+            ICAgICAgICAgICByZXR1cm47CiAgICAgICAgfSIiIiwKICAgICIiIiAgICAgICAgLy8gT25seSBp
+            biBhIHdvcmxkIHRoaXMgZ2FtZSBoYXMgam9pbmVkOyB0aGUgbWVudSBzdG9wcyBpdCBhcyBiZWZv
+            cmUuCiAgICAgICAgaWYgc2VsZi5yZW1vdGUuaXNfbm9uZSgpIHsKICAgICAgICAgICAgaWYgc2Vs
+            Zi52b2ljZS5lbmFibGVkIHx8IHNlbGYudm9pY2UubGluay5pc19zb21lKCkgewogICAgICAgICAg
+            ICAgICAgc2VsZi52b2ljZS5yZXNldCgpOwogICAgICAgICAgICB9CiAgICAgICAgICAgIHNlbGYu
+            dm9pY2Uuc2F2ZShmYWxzZSk7CiAgICAgICAgICAgIHJldHVybjsKICAgICAgICB9IiIiLAogICAg
+            J3RpY2tfdm9pY2UgZ2F0ZScpCgojIDQpIG5vIFZvaWNlIENoYXQgYnV0dG9uIGluIGEgTEFOL2U0
+            bWMgd29ybGQ6IHRoZSBvZmZlciBpcyB0aGUgYXNrCmVkaXQoViwKICAgICIiIiAgICAgICAgbGV0
+            IFNvbWUobGluaykgPSBzZWxmLnZvaWNlLmxpbmsuY2xvbmUoKSBlbHNlIHsiIiIsCiAgICAiIiIg
+            ICAgICAgIC8vIEEgd29ybGQgd2l0aG91dCB0aGUgRnJpZW5kcyBzY3JlZW4gKGEgTEFOIHdvcmxk
+            LCBlNG1jJ3MgaW5jbHVkZWQpIGhhcwogICAgICAgIC8vIG5vIFZvaWNlIENoYXQgYnV0dG9uIHRv
+            IHByZXNzOiB0aGUgaG9zdCdzIG9mZmVyIGlzIHRoZSBhc2suIExpc3RlbiBhbmQKICAgICAgICAv
+            LyB0YWxrIGFzIHNvb24gYXMgaXQgYXJyaXZlczsgaU9TIGFza3MgZm9yIHRoZSBtaWNyb3Bob25l
+            IG9uY2UuCiAgICAgICAgaWYgIXNlbGYuc2hhcmVkX2FjdGl2ZSgpCiAgICAgICAgICAgICYmICFz
+            ZWxmLnZvaWNlLmVuYWJsZWQKICAgICAgICAgICAgJiYgbGluay5hc19yZWYoKS5pc19zb21lX2Fu
+            ZCh8bHwgbC5vZmZlcmVkKCkpCiAgICAgICAgewogICAgICAgICAgICBzZWxmLnZvaWNlX3NldF9l
+            bmFibGVkKHRydWUpOwogICAgICAgICAgICBzZWxmLnZvaWNlX3NldF9taWModHJ1ZSk7CiAgICAg
+            ICAgfQogICAgICAgIGxldCBTb21lKGxpbmspID0gc2VsZi52b2ljZS5saW5rLmNsb25lKCkgZWxz
+            ZSB7IiIiLAogICAgJ2F1dG8tam9pbiBvbiBvZmZlcicpCgpwcmludCgnQWxsIGZvdXIgZWRpdHMg
+            YXJlIGluLicpCg==
         run: |
           set -euo pipefail
-          python3 <<'PY'
-          import sys
-
-          V = 'crates/horizon-client/src/game/pocket/voice.rs'
-          L = 'crates/horizon-client/src/lan/voice.rs'
-
-          def edit(path, old, new, tag):
-              text = open(path, encoding='utf-8').read()
-              if new in text and old not in text:
-                  print(f'  {tag}: already patched')
-                  return
-              count = text.count(old)
-              if count != 1:
-                  print(f'::error::{tag}: expected the block once in {path}, found {count}')
-                  sys.exit(1)
-              open(path, 'w', encoding='utf-8').write(text.replace(old, new, 1))
-              print(f'  {tag}: patched')
-
-          # 1) every world carries voices (a Friends host still sets it true itself)
-          edit(L,
-              'static WANTED: AtomicBool = AtomicBool::new(false);',
-              'static WANTED: AtomicBool = AtomicBool::new(true);',
-              'WANTED default on')
-
-          # 2) the host's offer is the check, not the Friends session
-          edit(V,
-              '''        self.shared_active()
-            && self
-                .remote
-                .as_ref()
-                .is_some_and(|r| r.session.voice.offered())''',
-              '''        self.remote
-            .as_ref()
-            .is_some_and(|r| r.session.voice.offered())''',
-              'voice_offered gate')
-
-          # 3) voice runs in any joined world; the menu still stops it as before
-          edit(V,
-              '''        // Only in a shared world, and only while its session lasts.
-        if !self.shared_active() {
-            if self.voice.enabled || self.voice.link.is_some() {
-                self.voice.reset();
-            }
-            self.voice.save(false);
-            return;
-        }''',
-              '''        // Only in a world this game has joined; the menu stops it as before.
-        if self.remote.is_none() {
-            if self.voice.enabled || self.voice.link.is_some() {
-                self.voice.reset();
-            }
-            self.voice.save(false);
-            return;
-        }''',
-              'tick_voice gate')
-
-          # 4) no Voice Chat button in a LAN/e4mc world: the offer is the ask
-          edit(V,
-              '''        let Some(link) = self.voice.link.clone() else {''',
-              '''        // A world without the Friends screen (a LAN world, e4mc's included) has
-        // no Voice Chat button to press: the host's offer is the ask. Listen and
-        // talk as soon as it arrives; iOS asks for the microphone once.
-        if !self.shared_active()
-            && !self.voice.enabled
-            && link.as_ref().is_some_and(|l| l.offered())
-        {
-            self.voice_set_enabled(true);
-            self.voice_set_mic(true);
-        }
-        let Some(link) = self.voice.link.clone() else {''',
-              'auto-join on offer')
-
-          print('All four edits are in.')
-          PY
+          printf '%s' "$PATCH_PY_B64" | base64 -d > /tmp/patch.py
+          python3 /tmp/patch.py
 
       - name: Commit and push
         run: |
@@ -124,7 +100,7 @@ jobs:
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           if git diff --quiet; then
-            echo "Nothing to change — already patched."
+            echo "Nothing to change - already patched."
           else
             git add -A
             git commit -qm "e4mc voice: every world carries voices; Horizon players join when the host offers"
