@@ -81,7 +81,7 @@ fn rng() -> u32 {
 }
 
 /// The vertical fall of the last tick, for the landing puff.
-static PREV_FALL: Mutex<f32> = Mutex::new(0.0);
+static PREV_FALL: Mutex<f64> = Mutex::new(0.0);
 
 fn spawn(game: &mut Game<'_>, ty: &str, p: [f64; 3], v: [f64; 3]) {
     game.particles.create(&ParticleOptions::named(ty), p, v);
@@ -208,6 +208,9 @@ fn mobs(game: &mut Game<'_>, n: u32) {
     if !BURNING.load(Ordering::Relaxed) && !SLIME.load(Ordering::Relaxed) {
         return;
     }
+    // The spawns this tick asks for, gathered while the mobs borrow, then
+    // spawned once the borrow is done (`spawn` needs the game itself).
+    let mut adds: Vec<(String, [f64; 3], [f64; 3])> = Vec::new();
     for m in game.mobs.iter_mut() {
         if m.removed {
             continue;
@@ -218,14 +221,9 @@ fn mobs(game: &mut Game<'_>, n: u32) {
 
         if BURNING.load(Ordering::Relaxed) && m.is_on_fire() && (n + id) % 6 == 0 {
             let r = rng();
-            spawn(
-                game,
-                "minecraft:flame",
-                [at.x + (r % 9) as f64 / 20.0 - 0.2, at.y + 0.4, at.z + (r % 7) as f64 / 20.0 - 0.15],
-                [0.0, 0.02, 0.0],
-            );
+            adds.push(("minecraft:flame".into(), [at.x + (r % 9) as f64 / 20.0 - 0.2, at.y + 0.4, at.z + (r % 7) as f64 / 20.0 - 0.15], [0.0, 0.02, 0.0]));
             if (n + id) % 12 == 0 {
-                spawn(game, "minecraft:smoke", [at.x, at.y + 1.0, at.z], [0.0, 0.04, 0.0]);
+                adds.push(("minecraft:smoke".into(), [at.x, at.y + 1.0, at.z], [0.0, 0.04, 0.0]));
             }
         }
         if BURNING.load(Ordering::Relaxed)
@@ -233,7 +231,7 @@ fn mobs(game: &mut Game<'_>, n: u32) {
             && m.extra.flag
             && (n + id) % 9 == 0
         {
-            spawn(game, "minecraft:small_flame", [at.x, at.y + 0.9, at.z], [0.0, 0.01, 0.0]);
+            adds.push(("minecraft:small_flame".into(), [at.x, at.y + 0.9, at.z], [0.0, 0.01, 0.0]));
         }
 
         if SLIME.load(Ordering::Relaxed)
@@ -241,12 +239,7 @@ fn mobs(game: &mut Game<'_>, n: u32) {
             && m.kind.id.contains("slime")
             && (n + id) % 8 == 0
         {
-            spawn(
-                game,
-                "minecraft:item_slime",
-                [at.x, at.y + 0.06, at.z],
-                [0.0, 0.01, 0.0],
-            );
+            adds.push(("minecraft:item_slime".into(), [at.x, at.y + 0.06, at.z], [0.0, 0.01, 0.0]));
         }
 
         // A hard landing, seen as a big drop since the last tick onto the
@@ -256,8 +249,11 @@ fn mobs(game: &mut Game<'_>, n: u32) {
             && m.previous.y - at.y > 0.35
             && (n + id) % 2 == 0
         {
-            spawn(game, "minecraft:cloud", [at.x, at.y + 0.1, at.z], [0.0, 0.01, 0.0]);
+            adds.push(("minecraft:cloud".into(), [at.x, at.y + 0.1, at.z], [0.0, 0.01, 0.0]));
         }
+    }
+    for (ty, at, v) in &adds {
+        spawn(game, ty, *at, *v);
     }
 }
 
@@ -267,7 +263,7 @@ fn blocks(game: &mut Game<'_>, n: u32, px: i32, py: i32, pz: i32) {
     if !SPARKLE.load(Ordering::Relaxed) && !FIRE.load(Ordering::Relaxed) {
         return;
     }
-    for i in 0..12 {
+    for _ in 0..12 {
         let r = rng();
         let ox = (r % 29) as i32 - 14;
         let oy = ((r >> 5) % 21) as i32 - 12;
@@ -281,7 +277,7 @@ fn blocks(game: &mut Game<'_>, n: u32, px: i32, py: i32, pz: i32) {
 
         if SPARKLE.load(Ordering::Relaxed)
             && n % 2 == 0
-            && SPARKLE_BLOCKS.contains(&name.as_str())
+            && SPARKLE_BLOCKS.contains(&&*name)
             && rng() % 100 < 9
         {
             spawn(
@@ -294,7 +290,7 @@ fn blocks(game: &mut Game<'_>, n: u32, px: i32, py: i32, pz: i32) {
         }
 
         if FIRE.load(Ordering::Relaxed)
-            && (FIRE_BLOCKS.contains(&name.as_str()) || name_ends_torch(&name))
+            && (FIRE_BLOCKS.contains(&&*name) || name_ends_torch(&name))
             && rng() % 100 < 11
         {
             spawn(
@@ -336,15 +332,12 @@ pub(super) fn page(game: &Game<'_>, mod_id: &str, labels: &mut Vec<String>) {
         return;
     }
     load_settings(game);
-    let vi = vietnamese();
-    let row = |on: bool, vi: &str, en: &str| -> String {
-        let state = if on { "BẬT" } else { "TẮT" };
-        let state = if on || !vi.starts_with('/') { state } else { "OFF" };
+    let row = |on: bool, vi_label: &str, en_label: &str| -> String {
         if vietnamese() {
-            format!("{vi}: {state}")
+            format!("{vi_label}: {state}")
         } else {
             let state = if on { "ON" } else { "OFF" };
-            format!("{en}: {state}")
+            format!("{en_label}: {state}")
         }
     };
     labels.push(row(DUST.load(Ordering::Relaxed), "Bụi chạy", "Sprint dust"));

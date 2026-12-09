@@ -124,7 +124,8 @@ pub(super) fn pre(game: &Game<'_>, batch_len: usize, screen_id: &str) {
 
 /// After everything the screen drew: transform the vertices it pushed, from
 /// the pre hook's mark, by the preset's curve at this tick.
-pub(super) fn post(batch: &mut HudBatch, screen_id: &str) {
+pub(super) fn post(game: &Game<'_>, batch: &mut HudBatch, screen_id: &str) {
+    let _ = game;
     if !ON.load(Ordering::Relaxed) {
         return;
     }

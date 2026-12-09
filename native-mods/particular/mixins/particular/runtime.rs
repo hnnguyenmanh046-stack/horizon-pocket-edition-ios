@@ -90,7 +90,7 @@ impl ParticleProvider for Leaf {
         p.position[0] += p.state[0].cos() * 0.02 + p.velocity[0];
         p.position[1] -= p.state[1];
         p.position[2] += (p.state[0] * 0.63).sin() * 0.014 + p.velocity[2];
-        p.size = 0.075 + (p.state[0] * 1.3).sin().abs() * 0.02;
+        p.size = 0.075 + (p.state[0] * 1.3).sin().abs() as f32 * 0.02;
         p.rgba = [self.tint[0], self.tint[1], self.tint[2], fade(p, 8)];
     }
 }
@@ -119,7 +119,7 @@ impl ParticleProvider for BigLeaf {
         p.state[1] = (p.state[1] + 0.002).min(0.035);
         p.position[0] += (p.state[0] * 0.9).sin() * 0.03;
         p.position[1] -= p.state[1];
-        p.size = 0.14 + (p.state[0] * 0.9).cos().abs() * 0.02;
+        p.size = 0.14 + (p.state[0] * 0.9).cos().abs() as f32 * 0.02;
         p.rgba = [self.tint[0], self.tint[1], self.tint[2], fade(p, 12)];
     }
 }
@@ -136,8 +136,8 @@ impl ParticleProvider for Firefly {
         p.position[2] += p.state[2].cos() * 0.02 + p.velocity[2];
         p.state[1] += 0.013;
         let glow = (p.state[0].sin() * 0.5 + 0.5).powi(2);
-        p.rgba = [1.0, 0.92, 0.45, (0.25 + 0.75 * glow) * fade(p, 20)];
-        p.size = 0.06 + glow * 0.02;
+        p.rgba = [1.0, 0.92, 0.45, ((0.25 + 0.75 * glow) * f64::from(fade(p, 20))) as f32];
+        p.size = 0.06 + glow as f32 * 0.02;
     }
 }
 
@@ -174,8 +174,8 @@ struct Ripple;
 
 impl ParticleProvider for Ripple {
     fn tick(&self, p: &mut ModParticle) {
-        p.size = 0.04 + f64::from(p.age) * 0.014;
-        p.rgba = [0.9, 0.95, 1.0, (1.0 - f32::from(p.age) / p.lifetime.max(1) as f32).clamp(0.0, 1.0) * 0.7];
+        p.size = 0.04 + p.age as f32 * 0.014;
+        p.rgba = [0.9, 0.95, 1.0, (1.0 - p.age as f32 / p.lifetime.max(1) as f32).clamp(0.0, 1.0) * 0.7];
     }
 }
 
@@ -202,7 +202,7 @@ impl ParticleProvider for Bubble {
         p.position[0] += (p.state[0] * 1.3).sin() * 0.01 + p.velocity[0];
         p.position[1] += 0.035;
         p.position[2] += (p.state[0] * 1.1).cos() * 0.01 + p.velocity[2];
-        p.size = 0.05 + (p.state[0] * 2.0).sin().abs() * 0.015;
+        p.size = 0.05 + (p.state[0] * 2.0).sin().abs() as f32 * 0.015;
         p.rgba = [0.72, 0.4, 0.9, fade(p, 6)];
     }
 }
@@ -282,7 +282,7 @@ pub(super) fn tick(game: &mut Game<'_>) {
             && &name[name.len() - 7..] == "_leaves"
             && rng % 100 < 10
         {
-            let ty = match name.as_str() {
+            let ty = match &*name {
                 "minecraft:cherry_leaves" => "particular:leaf_cherry",
                 "minecraft:spruce_leaves" => "particular:leaf_conifer",
                 "minecraft:azalea_leaves" | "minecraft:flowering_azalea_leaves" => "particular:leaf_big",
@@ -304,7 +304,7 @@ pub(super) fn tick(game: &mut Game<'_>) {
             && night
             && rng % 100 < 7
             && matches!(
-                name.as_str(),
+                &*name,
                 "minecraft:grass_block"
                     | "minecraft:poppy"
                     | "minecraft:dandelion"
@@ -319,9 +319,9 @@ pub(super) fn tick(game: &mut Game<'_>) {
 
         // Water: cascades on a falling column's face, sprays and ripples at its
         // base, a ripple on still water now and then.
-        if s.water && name == "minecraft:water" {
-            let falls = above_name == "minecraft:water";
-            if !falls && below_name == "minecraft:water" && rng % 100 < 22 {
+        if s.water && &*name == "minecraft:water" {
+            let falls = &*above_name == "minecraft:water";
+            if !falls && &*below_name == "minecraft:water" && rng % 100 < 22 {
                 // A column's top: droplets torn off its face.
                 let side = rng % 4;
                 let (dx, dz) = match side {
@@ -331,7 +331,7 @@ pub(super) fn tick(game: &mut Game<'_>) {
                     _ => (0.0, -0.45),
                 };
                 spawn(game, "particular:cascade", [cx + dx, cy + 0.7, cz + dz], [0.0, -0.42, 0.0]);
-            } else if falls && below_name != "minecraft:water" && rng % 100 < 30 {
+            } else if falls && &*below_name != "minecraft:water" && rng % 100 < 30 {
                 // A column's base: spray thrown up, a ring on the pool.
                 let a = (rng % 360) as f64 / 57.29;
                 spawn(
@@ -354,7 +354,7 @@ pub(super) fn tick(game: &mut Game<'_>) {
         if s.caves {
             if name.contains("pointed_dripstone") && rng % 100 < 12 {
                 spawn(game, "particular:dust", [cx, cy + 0.8, cz], [0.0, 0.0, 0.0]);
-            } else if name == "minecraft:ender_chest" && rng % 100 < 5 {
+            } else if &*name == "minecraft:ender_chest" && rng % 100 < 5 {
                 spawn(game, "particular:bubble", [cx, cy + 1.0, cz], [0.0, 0.0, 0.0]);
             }
         }
