@@ -1065,16 +1065,6 @@ impl Game<'_> {
                 self.voice.link = Some(link);
             }
         }
-        // A world without the Friends screen (a LAN world, e4mc's included) has
-        // no Voice Chat button to press: the host's offer is the ask. Listen and
-        // talk as soon as it arrives; iOS asks for the microphone once.
-        if !self.shared_active()
-            && !self.voice.enabled
-            && link.as_ref().is_some_and(|l| l.offered())
-        {
-            self.voice_set_enabled(true);
-            self.voice_set_mic(true);
-        }
         let Some(link) = self.voice.link.clone() else {
             // Between two hosts: a microphone that was live waits a while for the next.
             if self
@@ -1092,6 +1082,13 @@ impl Game<'_> {
             }
             return;
         };
+        // A world without the Friends screen (a LAN world, e4mc's included) has
+        // no Voice Chat button to press: the host's offer is the ask. Listen and
+        // talk as soon as it arrives; iOS asks for the microphone once.
+        if !self.shared_active() && !self.voice.enabled && link.offered() {
+            self.voice_set_enabled(true);
+            self.voice_set_mic(true);
+        }
         // The host carries voices: this game says it does too, once.
         if link.offered()
             && !self.voice.joined
