@@ -4248,8 +4248,12 @@ mod classic_tests {
             let buttons = title.buttons(w, h);
             let cx = (w / 2.0).floor();
             let y = (h / 4.0).floor() + 48.0;
-            // Starling: no Mods icon (Options > Mods), the three centred as in 0.8.0.
-            assert!(!buttons.iter().any(|b| b.id == 9));
+            // The lobby: the play button, the Skin row and the mod list right
+            // on the title (id 9's arm routes to the mods page), and no quit.
+            assert!(buttons.iter().any(|b| b.id == 1));
+            assert!(buttons.iter().any(|b| b.id == 80));
+            assert!(buttons.iter().any(|b| b.id == 9));
+            assert!(!buttons.iter().any(|b| b.id == 2));
             for (id, x, enabled, icon) in [
                 (5, cx - 34.0, true, "friends/friends"),
                 (6, cx - 10.0, true, "icon/language"),
@@ -4258,10 +4262,10 @@ mod classic_tests {
                 let b = buttons.iter().find(|b| b.id == id).unwrap();
                 assert_eq!(
                     (b.x, b.y, b.w, b.enabled, b.icon),
-                    (x, y + 72.0, 20.0, enabled, Some((icon, 15.0)))
+                    (x, y + 96.0, 20.0, enabled, Some((icon, 15.0)))
                 );
                 assert_eq!(
-                    title.click(x + 10.0, y + 82.0, (w, h)),
+                    title.click(x + 10.0, y + 106.0, (w, h)),
                     match id {
                         6 => (Action::Language, true),
                         7 => (Action::Accessibility, true),
@@ -4276,16 +4280,16 @@ mod classic_tests {
                     title.mode = Mode::Main;
                 }
             }
-            for id in [2, 3] {
-                assert_eq!(buttons.iter().find(|b| b.id == id).unwrap().y, y + 96.0);
+            for id in [3, 9] {
+                assert_eq!(buttons.iter().find(|b| b.id == id).unwrap().y, y + 72.0);
             }
             // The four-pixel gaps around icons must not activate a button.
             assert_eq!(
-                title.click(cx + 12.0, y + 82.0, (w, h)),
+                title.click(cx + 12.0, y + 106.0, (w, h)),
                 (Action::None, false)
             );
             assert_eq!(
-                title.click(cx + 24.0, y + 92.0, (w, h)),
+                title.click(cx + 24.0, y + 116.0, (w, h)),
                 (Action::None, false)
             );
         }

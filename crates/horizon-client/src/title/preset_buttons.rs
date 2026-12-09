@@ -19,21 +19,29 @@ impl Title {
         };
         match &self.mode {
             Mode::Main => {
+                // The lobby: the title as a launcher's home. The big play
+                // button opens the world list (or Create New World when none
+                // exists, enter_singleplayer), and the rows under it reach
+                // the accounts-and-skins screen, multiplayer, the mod list
+                // (id 9's click arm and tooltip are the engine's own) and
+                // the options. The quit button goes: an iOS app has no exit.
                 let cx = (w / 2.0).floor();
+                let vi = crate::lang::code().to_ascii_lowercase().starts_with("vi");
                 let y = (h / 4.0).floor() + 48.0;
                 let mut buttons = vec![
                     b(
                         cx - 100.0,
                         y,
                         200.0,
-                        &lang::get_or("menu.singleplayer", "Singleplayer"),
+                        if vi { "CHƠI" } else { "PLAY" },
                         true,
                         1,
                     ),
+                    b(cx - 100.0, y + 24.0, 98.0, "Skin", true, 80),
                     b(
-                        cx - 100.0,
+                        cx + 2.0,
                         y + 24.0,
-                        200.0,
+                        98.0,
                         &lang::get_or("menu.multiplayer", "Multiplayer"),
                         self.allows_multiplayer,
                         4,
@@ -60,7 +68,7 @@ impl Title {
                     ),
                     b(
                         cx - 100.0,
-                        y + 96.0,
+                        y + 72.0,
                         98.0,
                         &lang::get_or("menu.options", "Options..."),
                         true,
@@ -69,17 +77,16 @@ impl Title {
                     .does(crate::widgets::Action::Options),
                     b(
                         cx + 2.0,
-                        y + 96.0,
+                        y + 72.0,
                         98.0,
-                        &lang::get_or("menu.quit", "Quit Game"),
+                        if vi { "Mod" } else { "Mods" },
                         true,
-                        2,
-                    )
-                    .does(crate::widgets::Action::Exit),
+                        9,
+                    ),
                 ];
                 // CommonButtons' icon buttons; Horizon's Join a Friend (an
-                // invite code) sits behind vanilla's Friends button. Starling keeps its Mods in
-                // Options > Mods (the switches and Compile), as in 0.8.0: three icons, centred.
+                // invite code) sits behind vanilla's Friends button: three
+                // icons, centred, one row under the options.
                 for (i, (key, plain, id, icon)) in [
                     ("gui.friends.open", "Friends", 5, "friends/friends"),
                     ("options.language", "Language...", 6, "icon/language"),
@@ -95,7 +102,7 @@ impl Title {
                 {
                     let mut button = b(
                         cx - 34.0 + i as f32 * 24.0,
-                        y + 72.0,
+                        y + 96.0,
                         20.0,
                         &lang::get_or(key, plain),
                         id != 5 || crate::net::joins_friends(),
@@ -104,13 +111,12 @@ impl Title {
                     button.icon = Some((icon, 15.0));
                     buttons.push(button);
                 }
-                // Starling's account, where the game signs in itself: in the top left corner,
-                // clear of the logo, so vanilla's buttons stay as they are.
+                // Starling's account label stays in the top left corner, clear
+                // of the logo, when someone is signed in; it opens the same
+                // accounts screen the Skin row does.
                 if crate::accounts::in_game() {
                     buttons.push(b(4.0, 4.0, 120.0, &account::main_label(), true, 80));
                 }
-                // Starling on Android: the way back to the launcher is the control hub's "H"
-                // (android_control_ui's Launcher), from any screen.
                 buttons
             }
             Mode::Select { worlds, selected } => {
