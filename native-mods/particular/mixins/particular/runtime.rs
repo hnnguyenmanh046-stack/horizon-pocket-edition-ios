@@ -1,10 +1,10 @@
-//! Particular: the ambience particles. Clean-room port of Chailotl's Particular
-//! (LGPL-3.0) onto Horizon's own particle API: the mod's particle types are
-//! registered once (`register_particle_providers`), each with its own
-//! `ParticleProvider` that moves its particles, and the ambient spawner samples
-//! the world around the player every frame (`tick_particles`), spawning leaves
-//! under canopies, fireflies at night, cascades and sprays at waterfalls,
-//! ripples on still water, cave dust at dripstone and bubbles at ender chests.
+// Particular: the ambience particles. Clean-room port of Chailotl's Particular
+// (LGPL-3.0) onto Horizon's own particle API: the mod's particle types are
+// registered once (`register_particle_providers`), each with its own
+// `ParticleProvider` that moves its particles, and the ambient spawner samples
+// the world around the player every frame (`tick_particles`), spawning leaves
+// under canopies, fireflies at night, cascades and sprays at waterfalls,
+// ripples on still water, cave dust at dripstone and bubbles at ender chests.
 use super::Game;
 use horizon_client::particles::ParticleOptions;
 use mod_api::{ModParticle, ParticleProvider, ParticleProviders};
