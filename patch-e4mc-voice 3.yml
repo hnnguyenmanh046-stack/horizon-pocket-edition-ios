@@ -1,0 +1,121 @@
+name: patch-e4mc-voice
+
+# v3: fixes the v2 patch's own compile error (E0382 - the auto-join used `link`
+# after it was moved into the if-let). The four edits are the same design:
+#   1. lan/voice.rs: WANTED starts true - every world carries voices.
+#   2. voice_offered(): the host's offer is the check, not the Friends session.
+#   3. tick_voice(): voice runs in any joined world.
+#   4. auto-join on the offer, now placed AFTER the link binding (where `link`
+#      is the fresh clone) and the v2 block before the binding is removed first.
+# The python patch rides as base64 so the YAML cannot break on indentation.
+# Runs when this file is added or changed on bikini (a commit is enough).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bikini]
+    paths: ['.github/workflows/patch-e4mc-voice.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: patch-e4mc-voice
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+
+      - name: Apply the engine edits
+        env:
+          PATCH_PY_B64: |
+            aW1wb3J0IHN5cwoKViA9ICdjcmF0ZXMvaG9yaXpvbi1jbGllbnQvc3JjL2dhbWUvcG9ja2V0L3Zv
+            aWNlLnJzJwpMID0gJ2NyYXRlcy9ob3Jpem9uLWNsaWVudC9zcmMvbGFuL3ZvaWNlLnJzJwoKZGVm
+            IGxvYWQocCk6CiAgICByZXR1cm4gb3BlbihwLCBlbmNvZGluZz0ndXRmLTgnKS5yZWFkKCkKCmRl
+            ZiBzYXZlKHAsIHQpOgogICAgb3BlbihwLCAndycsIGVuY29kaW5nPSd1dGYtOCcpLndyaXRlKHQp
+            CgpkZWYgZmFpbCh0YWcsIG1zZyk6CiAgICBwcmludChmJzo6ZXJyb3I6Ont0YWd9OiB7bXNnfScp
+            CiAgICBzeXMuZXhpdCgxKQoKIyAxKSBXQU5URUQ6IGV2ZXJ5IHdvcmxkIGNhcnJpZXMgdm9pY2Vz
+            IChpZGVtcG90ZW50KQpsID0gbG9hZChMKQppZiAnc3RhdGljIFdBTlRFRDogQXRvbWljQm9vbCA9
+            IEF0b21pY0Jvb2w6Om5ldyh0cnVlKTsnIGluIGw6CiAgICBwcmludCgnICBXQU5URUQgZGVmYXVs
+            dCBvbjogYWxyZWFkeSBwYXRjaGVkJykKZWxzZToKICAgIG9sZCA9ICdzdGF0aWMgV0FOVEVEOiBB
+            dG9taWNCb29sID0gQXRvbWljQm9vbDo6bmV3KGZhbHNlKTsnCiAgICBpZiBsLmNvdW50KG9sZCkg
+            IT0gMToKICAgICAgICBmYWlsKCdXQU5URUQnLCBmJ2ZvdW5kIHtsLmNvdW50KG9sZCl9JykKICAg
+            IHNhdmUoTCwgbC5yZXBsYWNlKG9sZCwgJ3N0YXRpYyBXQU5URUQ6IEF0b21pY0Jvb2wgPSBBdG9t
+            aWNCb29sOjpuZXcodHJ1ZSk7JywgMSkpCiAgICBwcmludCgnICBXQU5URUQgZGVmYXVsdCBvbjog
+            cGF0Y2hlZCcpCgojIDIpIHZvaWNlX29mZmVyZWQ6IHRoZSBvZmZlciBpcyB0aGUgY2hlY2sgKGlk
+            ZW1wb3RlbnQpCnYgPSBsb2FkKFYpCm5ldzIgPSAnJycgICAgICAgIHNlbGYucmVtb3RlCiAgICAg
+            ICAgICAgIC5hc19yZWYoKQogICAgICAgICAgICAuaXNfc29tZV9hbmQofHJ8IHIuc2Vzc2lvbi52
+            b2ljZS5vZmZlcmVkKCkpJycnCmlmIG5ldzIgaW4gdjoKICAgIHByaW50KCcgIHZvaWNlX29mZmVy
+            ZWQgZ2F0ZTogYWxyZWFkeSBwYXRjaGVkJykKZWxzZToKICAgIG9sZDIgPSAnJycgICAgICAgIHNl
+            bGYuc2hhcmVkX2FjdGl2ZSgpCiAgICAgICAgICAgICYmIHNlbGYKICAgICAgICAgICAgICAgIC5y
+            ZW1vdGUKICAgICAgICAgICAgICAgIC5hc19yZWYoKQogICAgICAgICAgICAgICAgLmlzX3NvbWVf
+            YW5kKHxyfCByLnNlc3Npb24udm9pY2Uub2ZmZXJlZCgpKScnJwogICAgaWYgdi5jb3VudChvbGQy
+            KSAhPSAxOgogICAgICAgIGZhaWwoJ3ZvaWNlX29mZmVyZWQnLCBmJ2ZvdW5kIHt2LmNvdW50KG9s
+            ZDIpfScpCiAgICBzYXZlKFYsIHYucmVwbGFjZShvbGQyLCBuZXcyLCAxKSkKICAgIHByaW50KCcg
+            IHZvaWNlX29mZmVyZWQgZ2F0ZTogcGF0Y2hlZCcpCgojIDMpIHRpY2tfdm9pY2U6IGFueSBqb2lu
+            ZWQgd29ybGQgKGlkZW1wb3RlbnQpCnYgPSBsb2FkKFYpCm5ldzMgPSAnJycgICAgICAgIC8vIE9u
+            bHkgaW4gYSB3b3JsZCB0aGlzIGdhbWUgaGFzIGpvaW5lZDsgdGhlIG1lbnUgc3RvcHMgaXQgYXMg
+            YmVmb3JlLgogICAgICAgIGlmIHNlbGYucmVtb3RlLmlzX25vbmUoKSB7JycnCmlmIG5ldzMgaW4g
+            djoKICAgIHByaW50KCcgIHRpY2tfdm9pY2UgZ2F0ZTogYWxyZWFkeSBwYXRjaGVkJykKZWxzZToK
+            ICAgIG9sZDMgPSAnJycgICAgICAgIC8vIE9ubHkgaW4gYSBzaGFyZWQgd29ybGQsIGFuZCBvbmx5
+            IHdoaWxlIGl0cyBzZXNzaW9uIGxhc3RzLgogICAgICAgIGlmICFzZWxmLnNoYXJlZF9hY3RpdmUo
+            KSB7JycnCiAgICBpZiB2LmNvdW50KG9sZDMpICE9IDE6CiAgICAgICAgZmFpbCgndGlja192b2lj
+            ZScsIGYnZm91bmQge3YuY291bnQob2xkMyl9JykKICAgIHNhdmUoViwgdi5yZXBsYWNlKG9sZDMs
+            IG5ldzMsIDEpKQogICAgcHJpbnQoJyAgdGlja192b2ljZSBnYXRlOiBwYXRjaGVkJykKCiMgNGEp
+            IHJlbW92ZSB0aGUgYnJva2VuIGF1dG8tam9pbiAodjIgcHV0IGl0IGJlZm9yZSB0aGUgbGluayBi
+            aW5kaW5nLCB3aGVyZQojIGBsaW5rYCBoYWQgYmVlbiBtb3ZlZDsgaGVyZSBpdCBpcyBvbmx5IGEg
+            bm8tb3AgaWYgaXQgaXMgbm90IHRoZXJlKQp2ID0gbG9hZChWKQpCUk9LRU4gPSAnJycgICAgICAg
+            IC8vIEEgd29ybGQgd2l0aG91dCB0aGUgRnJpZW5kcyBzY3JlZW4gKGEgTEFOIHdvcmxkLCBlNG1j
+            J3MgaW5jbHVkZWQpIGhhcwogICAgICAgIC8vIG5vIFZvaWNlIENoYXQgYnV0dG9uIHRvIHByZXNz
+            OiB0aGUgaG9zdCdzIG9mZmVyIGlzIHRoZSBhc2suIExpc3RlbiBhbmQKICAgICAgICAvLyB0YWxr
+            IGFzIHNvb24gYXMgaXQgYXJyaXZlczsgaU9TIGFza3MgZm9yIHRoZSBtaWNyb3Bob25lIG9uY2Uu
+            CiAgICAgICAgaWYgIXNlbGYuc2hhcmVkX2FjdGl2ZSgpCiAgICAgICAgICAgICYmICFzZWxmLnZv
+            aWNlLmVuYWJsZWQKICAgICAgICAgICAgJiYgbGluay5hc19yZWYoKS5pc19zb21lX2FuZCh8bHwg
+            bC5vZmZlcmVkKCkpCiAgICAgICAgewogICAgICAgICAgICBzZWxmLnZvaWNlX3NldF9lbmFibGVk
+            KHRydWUpOwogICAgICAgICAgICBzZWxmLnZvaWNlX3NldF9taWModHJ1ZSk7CiAgICAgICAgfQog
+            ICAgICAgIGxldCBTb21lKGxpbmspID0gc2VsZi52b2ljZS5saW5rLmNsb25lKCkgZWxzZSB7Jycn
+            CmlmIEJST0tFTiBpbiB2OgogICAgdiA9IHYucmVwbGFjZShCUk9LRU4sICcgICAgICAgIGxldCBT
+            b21lKGxpbmspID0gc2VsZi52b2ljZS5saW5rLmNsb25lKCkgZWxzZSB7JywgMSkKICAgIHNhdmUo
+            ViwgdikKICAgIHByaW50KCcgIGJyb2tlbiBhdXRvLWpvaW46IHJlbW92ZWQnKQplbHNlOgogICAg
+            cHJpbnQoJyAgYnJva2VuIGF1dG8tam9pbjogbm90IHByZXNlbnQgKGZpbmUpJykKCiMgNGIpIGF1
+            dG8tam9pbiBhZ2FpbiwgQUZURVIgdGhlIGxldC1lbHNlIGJpbmRpbmcsIHdoZXJlIGBsaW5rYCBp
+            cyB0aGUgY2xvbmUKdiA9IGxvYWQoVikKQVVUTyA9ICcnJyAgICAgICAgLy8gQSB3b3JsZCB3aXRo
+            b3V0IHRoZSBGcmllbmRzIHNjcmVlbiAoYSBMQU4gd29ybGQsIGU0bWMncyBpbmNsdWRlZCkgaGFz
+            CiAgICAgICAgLy8gbm8gVm9pY2UgQ2hhdCBidXR0b24gdG8gcHJlc3M6IHRoZSBob3N0J3Mgb2Zm
+            ZXIgaXMgdGhlIGFzay4gTGlzdGVuIGFuZAogICAgICAgIC8vIHRhbGsgYXMgc29vbiBhcyBpdCBh
+            cnJpdmVzOyBpT1MgYXNrcyBmb3IgdGhlIG1pY3JvcGhvbmUgb25jZS4KICAgICAgICBpZiAhc2Vs
+            Zi5zaGFyZWRfYWN0aXZlKCkgJiYgIXNlbGYudm9pY2UuZW5hYmxlZCAmJiBsaW5rLm9mZmVyZWQo
+            KSB7CiAgICAgICAgICAgIHNlbGYudm9pY2Vfc2V0X2VuYWJsZWQodHJ1ZSk7CiAgICAgICAgICAg
+            IHNlbGYudm9pY2Vfc2V0X21pYyh0cnVlKTsKICAgICAgICB9CiAgICAgICAgLy8gVGhlIGhvc3Qg
+            Y2FycmllcyB2b2ljZXM6IHRoaXMgZ2FtZSBzYXlzIGl0IGRvZXMgdG9vLCBvbmNlLicnJwppZiBB
+            VVRPIGluIHY6CiAgICBwcmludCgnICBhdXRvLWpvaW4gb24gb2ZmZXI6IGFscmVhZHkgcGF0Y2hl
+            ZCcpCmVsc2U6CiAgICBhbmNob3IgPSAnICAgICAgICAvLyBUaGUgaG9zdCBjYXJyaWVzIHZvaWNl
+            czogdGhpcyBnYW1lIHNheXMgaXQgZG9lcyB0b28sIG9uY2UuJwogICAgaWYgdi5jb3VudChhbmNo
+            b3IpICE9IDE6CiAgICAgICAgZmFpbCgnYXV0by1qb2luJywgZidhbmNob3IgZm91bmQge3YuY291
+            bnQoYW5jaG9yKX0nKQogICAgc2F2ZShWLCB2LnJlcGxhY2UoYW5jaG9yLCBBVVRPLCAxKSkKICAg
+            IHByaW50KCcgIGF1dG8tam9pbiBvbiBvZmZlcjogcGF0Y2hlZCcpCgpwcmludCgnQWxsIGZvdXIg
+            ZWRpdHMgYXJlIGluLicpCg==
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH_PY_B64" | base64 -d > /tmp/patch.py
+          python3 /tmp/patch.py
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "Nothing to change - already patched."
+          else
+            git add -A
+            git commit -qm "e4mc voice v3: auto-join after the link binding (fixes the move)"
+            git push
+            echo "Patched and pushed."
+          fi
