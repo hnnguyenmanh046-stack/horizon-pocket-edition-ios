@@ -756,11 +756,9 @@ impl Game<'_> {
 
     /// Voice chat can be turned on here: a shared world whose host carries voices.
     pub(super) fn voice_offered(&self) -> bool {
-        self.shared_active()
-            && self
-                .remote
-                .as_ref()
-                .is_some_and(|r| r.session.voice.offered())
+        self.remote
+            .as_ref()
+            .is_some_and(|r| r.session.voice.offered())
     }
 
     /// Turns voice chat on (the others are heard; the microphone stays off) or off.
@@ -1038,8 +1036,8 @@ impl Game<'_> {
         #[cfg(target_os = "ios")]
         self.voice_platform();
         self.voice_talkers();
-        // Only in a shared world, and only while its session lasts.
-        if !self.shared_active() {
+        // Only in a world this game has joined; the menu stops it as before.
+        if self.remote.is_none() {
             if self.voice.enabled || self.voice.link.is_some() {
                 self.voice.reset();
             }
@@ -1066,6 +1064,16 @@ impl Game<'_> {
                 }
                 self.voice.link = Some(link);
             }
+        }
+        // A world without the Friends screen (a LAN world, e4mc's included) has
+        // no Voice Chat button to press: the host's offer is the ask. Listen and
+        // talk as soon as it arrives; iOS asks for the microphone once.
+        if !self.shared_active()
+            && !self.voice.enabled
+            && link.as_ref().is_some_and(|l| l.offered())
+        {
+            self.voice_set_enabled(true);
+            self.voice_set_mic(true);
         }
         let Some(link) = self.voice.link.clone() else {
             // Between two hosts: a microphone that was live waits a while for the next.

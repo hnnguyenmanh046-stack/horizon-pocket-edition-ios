@@ -24,7 +24,7 @@ use std::{
 
 /// Whether the next world opened carries voices: a shared world's host sets it before the
 /// world opens (its own game joins first, and must hear the offer too).
-static WANTED: AtomicBool = AtomicBool::new(false);
+static WANTED: AtomicBool = AtomicBool::new(true);
 
 pub fn set_wanted(on: bool) {
     WANTED.store(on, Ordering::SeqCst);
