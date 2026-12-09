@@ -1,0 +1,137 @@
+name: patch-brand-ios
+
+# The app's brand: the icon, the name under it and the lobby's art, all from
+# one file the owner uploads to the repository root, named exactly
+# `branding-icon.png`:
+#   1. Every AppIcon slot of packaging/ios/Assets.xcassets is redrawn from
+#      the art (flattened on black, iOS icons carry no alpha).
+#   2. GameInfo.plist's CFBundleDisplayName and CFBundleName read
+#      "Horizon Launcher".
+#   3. The pack's gui/menu_background.png becomes the art (512), so the
+#      title's lobby draws it stretched over the whole screen (a small
+#      engine edit in title/draw.rs) and every other menu keeps it tiled.
+# Idempotent; fails loudly when the art is missing or the engine drifted.
+on:
+  workflow_dispatch:
+  push:
+    branches: [bikini]
+    paths:
+      - '.github/workflows/patch-brand-ios.yml'
+      - 'branding-icon.png'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: patch-brand-ios
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+
+      - name: Pillow for the icon resize
+        run: |
+          set -euo pipefail
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet pillow
+
+      - name: Apply the brand edits
+        env:
+          PATCH_PY_B64: |
+            aW1wb3J0IHN5cywgc2h1dGlsCmZyb20gcGF0aGxpYiBpbXBvcnQgUGF0aAoKUk9PVCA9IFBhdGgo
+            Jy4nKQpTUkMgPSBST09UIC8gJ2JyYW5kaW5nLWljb24ucG5nJwpGQUlMRUQgPSBbXQoKZGVmIGZh
+            aWwodGFnLCBtc2cpOgogICAgRkFJTEVELmFwcGVuZChmJzo6ZXJyb3I6e3RhZ306IHttc2d9JykK
+            CmRlZiBsb2FkKHApOgogICAgcmV0dXJuIFBhdGgocCkucmVhZF90ZXh0KGVuY29kaW5nPSd1dGYt
+            OCcpCgpkZWYgc2F2ZShwLCB0KToKICAgIFBhdGgocCkud3JpdGVfdGV4dCh0LCBlbmNvZGluZz0n
+            dXRmLTgnKQoKIyAtLS0tLS0tLS0tIDApIHRoZSBhcnQgbXVzdCBleGlzdCAtLS0tLS0tLS0tCmlm
+            IG5vdCBTUkMuaXNfZmlsZSgpOgogICAgZmFpbCgnYXJ0JywgJ2JyYW5kaW5nLWljb24ucG5nIGlz
+            IG5vdCBpbiB0aGUgcmVwb3NpdG9yeSByb290LiBVcGxvYWQgeW91ciBhcnQgZmlyc3QsIG5hbWVk
+            IGV4YWN0bHkgYnJhbmRpbmctaWNvbi5wbmcgKEFkZCBmaWxlID4gVXBsb2FkIGZpbGVzID4gcmVu
+            YW1lKS4nKQogICAgcHJpbnQoJ1xuJy5qb2luKEZBSUxFRCkpCiAgICBzeXMuZXhpdCgxKQoKIyAt
+            LS0tLS0tLS0tIDEpIHRoZSBhcHAgaWNvbjogZXZlcnkgc2xvdCBvZiB0aGUgY2F0YWxvZyAtLS0t
+            LS0tLS0tCmZyb20gUElMIGltcG9ydCBJbWFnZQphcnQgPSBJbWFnZS5vcGVuKFNSQykuY29udmVy
+            dCgnUkdCQScpCmlmIGFydC53aWR0aCAhPSBhcnQuaGVpZ2h0OgogICAgc2lkZSA9IG1pbihhcnQu
+            c2l6ZSkKICAgIGxlZnQgPSAoYXJ0LndpZHRoIC0gc2lkZSkgLy8gMgogICAgdG9wID0gKGFydC5o
+            ZWlnaHQgLSBzaWRlKSAvLyAyCiAgICBhcnQgPSBhcnQuY3JvcCgobGVmdCwgdG9wLCBsZWZ0ICsg
+            c2lkZSwgdG9wICsgc2lkZSkpCgpTSVpFUyA9IHsKICAgICdBcHBJY29uLTIwQDF4LnBuZyc6IDIw
+            LCAnQXBwSWNvbi0yMEAyeC5wbmcnOiA0MCwgJ0FwcEljb24tMjBAM3gucG5nJzogNjAsCiAgICAn
+            QXBwSWNvbi0yOUAxeC5wbmcnOiAyOSwgJ0FwcEljb24tMjlAMngucG5nJzogNTgsICdBcHBJY29u
+            LTI5QDN4LnBuZyc6IDg3LAogICAgJ0FwcEljb24tNDBAMXgucG5nJzogNDAsICdBcHBJY29uLTQw
+            QDJ4LnBuZyc6IDgwLCAnQXBwSWNvbi00MEAzeC5wbmcnOiAxMjAsCiAgICAnQXBwSWNvbi02MEAy
+            eC5wbmcnOiAxMjAsICdBcHBJY29uLTYwQDN4LnBuZyc6IDE4MCwKICAgICdBcHBJY29uLTc2QDF4
+            LnBuZyc6IDc2LCAnQXBwSWNvbi03NkAyeC5wbmcnOiAxNTIsCiAgICAnQXBwSWNvbi04My41QDJ4
+            LnBuZyc6IDE2NywKICAgICdBcHBJY29uLTEwMjRAMXgucG5nJzogMTAyNCwKfQpJQ09OX0RJUiA9
+            IFJPT1QgLyAncGFja2FnaW5nJyAvICdpb3MnIC8gJ0Fzc2V0cy54Y2Fzc2V0cycgLyAnQXBwSWNv
+            bi5hcHBpY29uc2V0JwptaXNzaW5nID0gW24gZm9yIG4gaW4gU0laRVMgaWYgbm90IChJQ09OX0RJ
+            UiAvIG4pLmlzX2ZpbGUoKV0KaWYgbWlzc2luZzoKICAgIGZhaWwoJ2ljb24tc2V0JywgZid0aGUg
+            Y2F0YWxvZyBoYXMgbm8ge21pc3NpbmdbMF19OyB0aGUgaWNvbiBzZXQgZHJpZnRlZCcpCm1hZGUg
+            PSAwCmlmIG5vdCBGQUlMRUQ6CiAgICBmb3IgbmFtZSwgcHggaW4gU0laRVMuaXRlbXMoKToKICAg
+            ICAgICBpbSA9IGFydC5yZXNpemUoKHB4LCBweCksIEltYWdlLkxBTkNaT1MpCiAgICAgICAgIyBp
+            T1MgaWNvbnMgY2Fycnkgbm8gYWxwaGE6IGZsYXR0ZW4gb250byBibGFjay4KICAgICAgICBmbGF0
+            ID0gSW1hZ2UubmV3KCdSR0InLCAocHgsIHB4KSwgKDAsIDAsIDApKQogICAgICAgIGZsYXQucGFz
+            dGUoaW0sIG1hc2s9aW0uc3BsaXQoKVszXSkKICAgICAgICBmbGF0LnNhdmUoSUNPTl9ESVIgLyBu
+            YW1lLCAnUE5HJykKICAgICAgICBtYWRlICs9IDEKICAgIHByaW50KGYnICBhcHAgaWNvbjoge21h
+            ZGV9IHNsb3RzIGRyYXduIGZyb20gdGhlIGFydCcpCgojIC0tLS0tLS0tLS0gMikgdGhlIG5hbWUg
+            dW5kZXIgdGhlIGljb24gLS0tLS0tLS0tLQpQID0gJ3BhY2thZ2luZy9pb3MvR2FtZUluZm8ucGxp
+            c3QnCnMgPSBsb2FkKFApCmNoYW5nZWQgPSAwCmZvciBrZXkgaW4gKCdDRkJ1bmRsZURpc3BsYXlO
+            YW1lJywgJ0NGQnVuZGxlTmFtZScpOgogICAgb2xkID0gZidcdDxrZXk+e2tleX08L2tleT5cblx0
+            PHN0cmluZz5Ib3Jpem9uIFBFPC9zdHJpbmc+JwogICAgbmV3ID0gZidcdDxrZXk+e2tleX08L2tl
+            eT5cblx0PHN0cmluZz5Ib3Jpem9uIExhdW5jaGVyPC9zdHJpbmc+JwogICAgbiA9IHMuY291bnQo
+            b2xkKQogICAgaWYgbiA9PSAxOgogICAgICAgIHMgPSBzLnJlcGxhY2Uob2xkLCBuZXcsIDEpCiAg
+            ICAgICAgY2hhbmdlZCArPSAxCiAgICBlbGlmIG5ldyBpbiBzOgogICAgICAgIHByaW50KGYnICB7
+            a2V5fTogYWxyZWFkeSBIb3Jpem9uIExhdW5jaGVyJykKICAgIGVsc2U6CiAgICAgICAgZmFpbChr
+            ZXksIGYnYW5jaG9yIGZvdW5kIHtufSB0aW1lcycpCmlmIG5vdCBGQUlMRUQgYW5kIGNoYW5nZWQ6
+            CiAgICBzYXZlKFAsIHMpCiAgICBwcmludChmJyAgbmFtZToge2NoYW5nZWR9IGtleXMgbm93IHJl
+            YWQgSG9yaXpvbiBMYXVuY2hlcicpCgojIC0tLS0tLS0tLS0gMykgdGhlIGxvYmJ5J3MgYXJ0OiB0
+            aGUgcGFjaydzIG1lbnUgYmFja2dyb3VuZCAtLS0tLS0tLS0tClNSQ19QQUNLID0gUk9PVCAvICdw
+            YWNrYWdpbmcnIC8gJ2xvd2J1ZGdldCcgLyAncGFjaycgLyAnYXNzZXRzJyAvICdtaW5lY3JhZnQn
+            IC8gJ3RleHR1cmVzJyAvICdndWknIC8gJ21lbnVfYmFja2dyb3VuZC5wbmcnCmlmIG5vdCBTUkNf
+            UEFDSy5pc19maWxlKCk6CiAgICBmYWlsKCdtZW51LWFydCcsICdwYWNrYWdpbmcvbG93YnVkZ2V0
+            L3BhY2sgaGFzIG5vIGd1aS9tZW51X2JhY2tncm91bmQucG5nOyB0aGUgcGFjayBkcmlmdGVkJykK
+            ZWxzZToKICAgIGJnID0gYXJ0LnJlc2l6ZSgoNTEyLCA1MTIpLCBJbWFnZS5MQU5DWk9TKQogICAg
+            ZmxhdCA9IEltYWdlLm5ldygnUkdCJywgKDUxMiwgNTEyKSwgKDAsIDAsIDApKQogICAgZmxhdC5w
+            YXN0ZShiZywgbWFzaz1iZy5zcGxpdCgpWzNdKQogICAgZmxhdC5zYXZlKFNSQ19QQUNLLCAnUE5H
+            JykKICAgIHByaW50KCcgIGxvYmJ5IGFydDogZ3VpL21lbnVfYmFja2dyb3VuZC5wbmcgaXMgbm93
+            IHRoZSBhcnQgKDUxMiwgc3RyZXRjaGVkIG9uIHRoZSBsb2JieSwgdGlsZWQgZWxzZXdoZXJlKScp
+            CgojIC0tLS0tLS0tLS0gNCkgZHJhdyBpdCBvbiB0aGUgbG9iYnkgKE1vZGU6Ok1haW4pIC0tLS0t
+            LS0tLS0KRCA9ICdjcmF0ZXMvaG9yaXpvbi1jbGllbnQvc3JjL3RpdGxlL2RyYXcucnMnCmQgPSBs
+            b2FkKEQpCk9MRCA9ICcnJyAgICAgICAgICAgIE1vZGU6Ok1haW4gPT4gewogICAgICAgICAgICAg
+            ICAgcGhhc2VzKGNyYXRlOjpzY3JlZW5fZHJhdzo6UmVuZGVyUGhhc2U6OkJhY2tncm91bmQsIGJh
+            dGNoKTsKICAgICAgICAgICAgICAgIGRyYXdfbG9nbyhhdGxhcywgYmF0Y2gsIHcpOycnJwpORVcg
+            PSAnJycgICAgICAgICAgICBNb2RlOjpNYWluID0+IHsKICAgICAgICAgICAgICAgIC8vIFRoZSBs
+            b2JieSdzIGFydDogdGhlIHBhY2sncyBtZW51IGJhY2tncm91bmQgZHJhd24gb25jZSwKICAgICAg
+            ICAgICAgICAgIC8vIHN0cmV0Y2hlZCBvdmVyIHRoZSB3aG9sZSBzY3JlZW4gYmVoaW5kIHRoZSBs
+            b2dvIGFuZCB0aGUKICAgICAgICAgICAgICAgIC8vIGJ1dHRvbnMgKHRoZSBvdGhlciBzY3JlZW5z
+            IGtlZXAgdGlsaW5nIGl0KS4KICAgICAgICAgICAgICAgIGNyYXRlOjp1aTo6c3ByaXRlX3NpemVk
+            KGJhdGNoLCBhdGxhcywgImd1aS9tZW51X2JhY2tncm91bmQiLCAwLjAsIDAuMCwgdywgaCwgdTMy
+            OjpNQVgpOwogICAgICAgICAgICAgICAgcGhhc2VzKGNyYXRlOjpzY3JlZW5fZHJhdzo6UmVuZGVy
+            UGhhc2U6OkJhY2tncm91bmQsIGJhdGNoKTsKICAgICAgICAgICAgICAgIGRyYXdfbG9nbyhhdGxh
+            cywgYmF0Y2gsIHcpOycnJwppZiBORVcgaW4gZDoKICAgIHByaW50KCcgIGxvYmJ5IGRyYXc6IGFs
+            cmVhZHkgcGF0Y2hlZCcpCmVsaWYgZC5jb3VudChPTEQpICE9IDE6CiAgICBmYWlsKCdsb2JieS1k
+            cmF3JywgZidhbmNob3IgZm91bmQge2QuY291bnQoT0xEKX0gdGltZXMnKQplbHNlOgogICAgc2F2
+            ZShELCBkLnJlcGxhY2UoT0xELCBORVcsIDEpKQogICAgcHJpbnQoJyAgbG9iYnkgZHJhdzogcGF0
+            Y2hlZCcpCgppZiBGQUlMRUQ6CiAgICBwcmludCgnXG4nLmpvaW4oRkFJTEVEKSkKICAgIHN5cy5l
+            eGl0KDEpCnByaW50KCdUaGUgYnJhbmQgcGF0Y2ggaXMgaW4uJykK
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH_PY_B64" | base64 -d > /tmp/patch.py
+          python3 /tmp/patch.py
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          if git diff --quiet; then
+            echo "Nothing to change - already patched."
+          else
+            git add -A
+            git commit -qm "brand: Horizon Launcher icon from the owner's art, lobby background art"
+            git push
+            echo "Patched and pushed."
+          fi
