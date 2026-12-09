@@ -333,10 +333,14 @@ pub(super) fn page(game: &Game<'_>, mod_id: &str, labels: &mut Vec<String>) {
     }
     load_settings(game);
     let row = |on: bool, vi_label: &str, en_label: &str| -> String {
+        let state = if vietnamese() {
+            if on { "BẬT" } else { "TẮT" }
+        } else {
+            if on { "ON" } else { "OFF" }
+        };
         if vietnamese() {
             format!("{vi_label}: {state}")
         } else {
-            let state = if on { "ON" } else { "OFF" };
             format!("{en_label}: {state}")
         }
     };
