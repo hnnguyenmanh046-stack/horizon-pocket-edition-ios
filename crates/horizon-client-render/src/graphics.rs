@@ -1570,15 +1570,16 @@ pub use preset::apply_preset;
 /// A phone's first start: settings for its tier instead of the desktop's (measured on a
 /// Snapdragon 8 Gen 2 at 3200x1440; slower tiers scaled down from it).
 ///
-/// The frame cap is 60: a steady 60 runs cooler than 70 to 90 that dips, and the display
-/// follows the cap. Mobs think on the render thread, so the simulation distance stays short:
+/// The frame cap starts unlocked at the slider's own top (260, shown as Unlimited): a
+/// phone's display paces what it can hold, and a player who wants a steady 60 sets it,
+/// or the launcher's Battery mode locks it with VSync. (FPS unlock từ v1.1.7.) Mobs think on the render thread, so the simulation distance stays short:
 /// at 12 the ticks of a few hundred mobs made every third frame late. Clouds cost the GPU
 /// 1.7 ms of a frame at any distance, fancy leaves are overdraw on tiled GPUs, and animated
 /// textures are mixed on the CPU each frame.
 pub fn apply_mobile_defaults(tier: crate::system_stats::Tier, s: &mut crate::settings::Settings) {
     use crate::system_stats::Tier;
     let high = tier == Tier::High;
-    s.max_fps = 60;
+    s.max_fps = 260;
     s.render_distance = match tier {
         Tier::High => 10,
         Tier::Mid => 8,
@@ -1801,7 +1802,7 @@ mod tests {
         apply_mobile_defaults(Tier::Low, &mut low);
         let mut high = crate::settings::Settings::default();
         apply_mobile_defaults(Tier::High, &mut high);
-        assert_eq!((low.max_fps, high.max_fps), (60, 60));
+        assert_eq!((low.max_fps, high.max_fps), (260, 260));
         assert!(low.render_distance < high.render_distance);
         assert_eq!(
             (low.clouds.as_str(), high.clouds.as_str()),
