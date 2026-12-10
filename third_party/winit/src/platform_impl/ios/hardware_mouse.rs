@@ -264,7 +264,7 @@ impl Mouse {
                                     let button = match index {
                                         0 => MouseButton::Back,
                                         1 => MouseButton::Forward,
-                                        other => MouseButton::Other(other - 2),
+                                        other => MouseButton::Other((other - 2) as u16),
                                     };
                                     device(DeviceEvent::Button {
                                         button: 3 + index,
