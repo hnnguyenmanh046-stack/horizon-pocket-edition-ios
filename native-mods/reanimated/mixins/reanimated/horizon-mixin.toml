@@ -1,40 +1,50 @@
 [mod]
-id = "reglass"
+id = "reanimated"
 version = "1.1.0"
 priority = 100
 
-# ReGlass: liquid-glass styling for every screen. A Horizon port of
-# ReGlass by RedxAx / ReStudio (MIT): the background hook lays the glass
-# (a translucent tint, a bright edge and a dark bottom edge over the
-# screen's panel rectangle), the foreground hook lays the top gloss, and
-# the page sets the strength, border, gloss and colour.
+# ReAnimated: screens animate in. A clean-room port of RBXLU's ReAnimated
+# (MIT): the screen's own vertices are transformed per frame between the
+# render hooks (native_screen_render_pre records where the screen's drawing
+# starts in the batch; native_screen_render_post moves, scales and fades
+# exactly that range), with presets, a speed setting and a settings page.
 [compatibility]
 horizon_revision = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a"
 
 [[module]]
 id = "runtime"
 file = "crates/horizon-client/src/game.rs"
-name = "official_reglass"
+name = "official_reanimated"
 source = "runtime.rs"
 
-# The screen's render, between the panel and its contents: lay the glass.
+# A screen is about to open (setScreen): the next render is its first frame.
 [[injection]]
-id = "background"
+id = "opening"
 kind = "HEAD"
-target = "horizon_client::game::native_hooks::Game<'_>::native_screen_render_background"
-helper = "background.rs"
+target = "horizon_client::game::native_hooks::Game<'_>::native_screen_opening"
+helper = "opening.rs"
+bindings = [
+  { name = "new", ty = "&crate::game::native_hooks::NativeScreenView<'_>", value = "new" },
+]
+
+# The screen's render, before it draws: note where its drawing starts.
+[[injection]]
+id = "pre"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_screen_render_pre"
+helper = "pre.rs"
 bindings = [
   { name = "game", ty = "&crate::game::Game<'_>", value = "&*self" },
   { name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *batch" },
   { name = "screen", ty = "&crate::game::native_hooks::NativeScreenView<'_>", value = "screen" },
 ]
 
-# After the contents: the top gloss, so it sits over what was drawn.
+# After everything the screen drew: transform its vertices for this frame.
 [[injection]]
-id = "foreground"
+id = "post"
 kind = "HEAD"
-target = "horizon_client::game::native_hooks::Game<'_>::native_screen_render_foreground"
-helper = "foreground.rs"
+target = "horizon_client::game::native_hooks::Game<'_>::native_screen_render_post"
+helper = "post.rs"
 bindings = [
   { name = "game", ty = "&crate::game::Game<'_>", value = "&*self" },
   { name = "batch", ty = "&mut horizon_client::hud::HudBatch", value = "&mut *batch" },
@@ -51,7 +61,7 @@ bindings = [
   { name = "mods", ty = "&mut Vec<crate::game::native_hooks::NativeMod>", value = "&mut *mods" },
 ]
 
-# The mod's page (Options > Mods > ReGlass).
+# The mod's page (Options > Mods > ReAnimated).
 [[injection]]
 id = "settings"
 kind = "HEAD"
