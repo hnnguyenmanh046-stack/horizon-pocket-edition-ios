@@ -579,6 +579,14 @@ pub(super) fn load_resources(
     horizon_threads::jobs::configure(threads);
     horizon_client::sprites::set_texture_budget(settings.horizon.texture_budget_mib);
     horizon_client::sprites::set_labpbr_maps(shader_packs::picks_material_pack(settings));
+    // Horizon PE: the phone runs at its memory limit even before a pack
+    // loads (it warns during normal play), and this load builds the new
+    // bundle beside the old one — with a pack the block atlas alone doubles.
+    // iOS then ends the app mid-load, with the pack still selected, so every
+    // restart dies the same way. Give iOS its pages back before the spike,
+    // and once more as the bundle hands over.
+    horizon_threads::release_free_memory();
+    log::info!("Horizon: spare pages freed before the packs load");
     // Stage A: the menu bundle (atlas and panorama). With a loading screen it is
     // published at once so the title screen can appear while the world bundle
     // loads; the synchronous launch instead carries it in `Loaded`.
@@ -880,6 +888,8 @@ pub(super) fn load_resources(
             }
         }
     };
+    horizon_threads::release_free_memory();
+    log::info!("Horizon: spare pages freed as the packs hand over");
     Ok(Loaded {
         game_cpu,
         entity_models,

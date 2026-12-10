@@ -93,6 +93,11 @@ pub(super) struct Mouse {
     placed: Cell<bool>,
 }
 
+/// Horizon PE: how many update calls in a row the mouse list has been empty,
+/// so a Bluetooth hiccup (one moment of no mice) is not a disconnect.
+static DISCONNECT_STREAK: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 fn device(event: DeviceEvent) {
     app_state::handle_nonuser_event(MainThreadMarker::new().unwrap(),
         EventWrapper::StaticEvent(Event::DeviceEvent { device_id: DEVICE_ID, event }));
@@ -146,12 +151,20 @@ impl Mouse {
         unsafe {
             let mice: Retained<NSArray<AnyObject>> = objc2::msg_send_id![class!(GCMouse), mice];
             let mut known = self.mice.borrow_mut();
-            if known
-                .iter()
-                .any(|old| !mice.iter().any(|m| std::ptr::eq(&*m, &**old)))
-            {
-                // A disconnected device may never deliver button-up.
-                for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            // A disconnected device may never deliver button-up. A mouse
+            // iOS re-reports (a fresh GCMouse instance for the same device, or
+            // a Bluetooth hiccup that empties the list for a moment) is not
+            // one: the releases then dropped every held button mid-use (a
+            // mining hold ended on its own). The list must be gone for two
+            // update calls in a row before this counts as a disconnect.
+            let gone = if mice.is_empty() && !known.is_empty() {
+                DISCONNECT_STREAK.fetch_add(1, Ordering::Relaxed) >= 1
+            } else {
+                DISCONNECT_STREAK.store(0, Ordering::Relaxed);
+                false
+            };
+            if gone {
+                for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle, MouseButton::Back, MouseButton::Forward] {
                     send(
                         window,
                         WindowEvent::MouseInput {
@@ -161,6 +174,8 @@ impl Mouse {
                         },
                     );
                 }
+            } else if mice.is_empty() {
+                DISCONNECT_STREAK.store(0, Ordering::Relaxed);
             }
             for mouse in mice.iter() {
                 if known.iter().any(|old| std::ptr::eq(&**old, &*mouse)) {
@@ -231,8 +246,67 @@ impl Mouse {
                         let _: () = msg_send![&*element, setPressedChangedHandler: &*changed];
                     }
                 }
+                // Horizon PE: the mouse's side buttons (auxiliaryActions,
+                // iOS 16). The first two are the browser's back and forward,
+                // the rest any other button, so every extra button binds in
+                // Options > Key Binds and plays (the keybind system reads Back
+                // and Forward as key.mouse.4 and key.mouse.5 already).
+                let responds: objc2::runtime::Bool =
+                    msg_send![&*input, respondsToSelector: sel!(auxiliaryActions)];
+                if responds.as_bool() {
+                    let aux: Option<Retained<NSArray<AnyObject>>> =
+                        objc2::msg_send_id![&*input, auxiliaryActions];
+                    if let Some(actions) = aux {
+                        for (index, element) in actions.iter().enumerate() {
+                            let index = index as u32;
+                            let changed = RcBlock::new(
+                                move |_: &AnyObject, _: f32, down: objc2::runtime::Bool| {
+                                    let button = match index {
+                                        0 => MouseButton::Back,
+                                        1 => MouseButton::Forward,
+                                        other => MouseButton::Other(other - 2),
+                                    };
+                                    device(DeviceEvent::Button {
+                                        button: 3 + index,
+                                        state: if down.as_bool() {
+                                            ElementState::Pressed
+                                        } else {
+                                            ElementState::Released
+                                        },
+                                    });
+                                    send(
+                                        window,
+                                        WindowEvent::MouseInput {
+                                            device_id: DEVICE_ID,
+                                            state: if down.as_bool() {
+                                                ElementState::Pressed
+                                            } else {
+                                                ElementState::Released
+                                            },
+                                            button,
+                                        },
+                                    );
+                                },
+                            );
+                            let _: () =
+                                msg_send![&*element, setPressedChangedHandler: &*changed];
+                        }
+                    }
+                }
                 let scroll: Retained<AnyObject> = objc2::msg_send_id![&*input, scroll];
                 let scrolled = RcBlock::new(move |_: &AnyObject, x: f32, y: f32| {
+                    // Horizon PE: a mouse whose vertical wheel rides the x
+                    // axis (the tilt axis) through GCMouse: when y carries
+                    // nothing and x does, the x is the vertical wheel, sent
+                    // negated so wheel down stays down (a tilt wheel is rare,
+                    // and every reader of the wheel assumes y). Only the
+                    // hotbar read the x axis (its y==0 fallback), which left
+                    // every screen deaf to the wheel and the hotbar backwards.
+                    let (x, y) = if y == 0.0 && x != 0.0 {
+                        (0.0, -x)
+                    } else {
+                        (x, y)
+                    };
                     // Horizon PE: the wheel as Android's hook hands it over (android.rs): right
                     // and up positive, which every reader of the wheel assumes. Negating y made
                     // the hotbar and the screens scroll backwards.
