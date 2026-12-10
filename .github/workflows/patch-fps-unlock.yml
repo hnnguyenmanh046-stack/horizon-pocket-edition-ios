@@ -1,0 +1,95 @@
+name: patch-fps-unlock
+
+# Unlock FPS theo mẫu của tag v1.1.7-shared-worlds-mods (vetcuongje-boop):
+# mặc định cap khung hình của engine 60 -> 260 (slider đã có trần "Unlimited"
+# từ trước — bản mới chỉ bỏ ghim mặc định). Mở Options > Video Settings sẽ
+# thấy Max FPS tới 260; máy nóng vẫn throttle như thường (chưa port thermal).
+#
+# Idempotent; patch báo lỗi rõ khi file trôi quá xa. Chạy khi chính file này
+# được thêm/sửa (ở bất kỳ branch nào — không ghim branch) hoặc bấm Run workflow.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/patch-fps-unlock.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: patch-fps-unlock
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply the FPS unlock
+        env:
+          PATCH_PY_B64: |
+            IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJwYXRjaF9mcHMucHkg4oCUIEZQUyB1bmxvY2sgY2hv
+            IGVuZ2luZSBj4bunYSByZXBvICh2w6EgdOG7qyB0YWcgdjEuMS43LXNoYXJlZC13b3JsZHMtbW9k
+            cwpj4bunYSB2ZXRjdW9uZ2plLWJvb3AvaG9yaXpvbi1wb2NrZXQtZWRpdGlvbi1pb3MpLgoKxJDh
+            u5VpIE3hurZDIMSQ4buKTkggY2FwIGtodW5nIGjDrG5oIGPhu6dhIGVuZ2luZTogbWF4X2ZwcyA2
+            MCAtPiAyNjAgKHNsaWRlciB24bqrbiBoaeG7g24gdGjhu4sKIlVubGltaXRlZCIg4bufIHRy4bqn
+            biBuaMawIGPFqSDigJQgdjEuMS43IGNo4buJIGLhu48gZ2hpbSBt4bq3YyDEkeG7i25oIDYwIHh1
+            4buRbmcgdHLhuqduIHNsaWRlciAyNjApLgpLw6htIGPhuq1wIG5o4bqtdCB0ZXN0IGFzc2VydCB2
+            w6AgZMOybmcgY2jDuiB0aMOtY2ggY2hvIGto4bubcC4KCklkZW1wb3RlbnQ6IGNo4bqheSBs4bqh
+            aSBraMO0bmcgxJHhu5VpIGfDrC4gTOG7l2kgPSA6OmVycm9yOjogKyBleGl0IDEgKGZpbGUgdHLD
+            tGkgcXXDoSB4YSkuCiIiIgppbXBvcnQgcGF0aGxpYgppbXBvcnQgcmUKaW1wb3J0IHN5cwoKR0ZY
+            ID0gcGF0aGxpYi5QYXRoKCJjcmF0ZXMvaG9yaXpvbi1jbGllbnQtcmVuZGVyL3NyYy9ncmFwaGlj
+            cy5ycyIpCgppZiBub3QgR0ZYLmlzX2ZpbGUoKToKICAgIHByaW50KCI6OmVycm9yOjpraMO0bmcg
+            dGjhuqV5ICIgKyBzdHIoR0ZYKSArICIg4oCUIGVuZ2luZSBj4bunYSByZXBvIGtow6FjIGPhuqV1
+            IHRyw7pjLCBk4burbmciKQogICAgc3lzLmV4aXQoMSkKCnQgPSBHRlgucmVhZF90ZXh0KGVuY29k
+            aW5nPSJ1dGYtOCIpCm9yaWcgPSB0CgppZiByZS5zZWFyY2gociJzXC5tYXhfZnBzXHMqPVxzKjI2
+            MFxzKjsiLCB0KToKICAgIHByaW50KCJncmFwaGljcy5yczogxJHDoyB1bmxvY2sgdOG7qyB0csaw
+            4bubYyDigJQga2jDtG5nIGzDoG0gZ8OsIikKICAgIHN5cy5leGl0KDApCgojIDEuIE3hurdjIMSR
+            4buLbmggY2FwIDYwIC0+IDI2MCAoYuG6r3QgYnXhu5ljKS4KdCwgbiA9IHJlLnN1Ym4ociJzXC5t
+            YXhfZnBzXHMqPVxzKjYwXHMqOyIsICJzLm1heF9mcHMgPSAyNjA7IiwgdCwgY291bnQ9MSkKaWYg
+            biAhPSAxOgogICAgcHJpbnQoIjo6ZXJyb3I6Omtow7RuZyB0w6xtIHRo4bqleSAncy5tYXhfZnBz
+            ID0gNjA7JyB0cm9uZyBncmFwaGljcy5ycyDigJQgYmFzZSBraMOhYywgZ+G7rWkgbG9nIG7DoHkg
+            duG7gSIpCiAgICBzeXMuZXhpdCgxKQoKIyAyLiBUZXN0IGFzc2VydCAoNjAsIDYwKSAtPiAoMjYw
+            LCAyNjApIChu4bq/dSBjw7Mg4oCUIGNo4buJIMSR4buDIHRlc3QgeGFuaCkuCmFzc2VydF9maXhl
+            ZCA9ICIobG93Lm1heF9mcHMsIGhpZ2gubWF4X2ZwcyksICg2MCwgNjApIiBpbiB0CnQgPSB0LnJl
+            cGxhY2UoIihsb3cubWF4X2ZwcywgaGlnaC5tYXhfZnBzKSwgKDYwLCA2MCkiLCAiKGxvdy5tYXhf
+            ZnBzLCBoaWdoLm1heF9mcHMpLCAoMjYwLCAyNjApIikKCiMgMy4gQ2jDuiB0aMOtY2ggZ2nhuqNp
+            IHRow61jaCAoYmVzdC1lZmZvcnQg4oCUIGtow7RuZyBjw7MgY8Wpbmcga2jDtG5nIHNhbykuCiMg
+            My4gQ2jDuiB0aMOtY2ggZ2nhuqNpIHRow61jaCAoYmVzdC1lZmZvcnQg4oCUIGtow7RuZyBjw7Mg
+            Y8Wpbmcga2jDtG5nIHNhbykuCk9MRF9ET0MgPSAoCiAgICAiLy8vIFRoZSBmcmFtZSBjYXAgaXMg
+            NjA6IGEgc3RlYWR5IDYwIHJ1bnMgY29vbGVyIHRoYW4gNzAgdG8gOTAgdGhhdCBkaXBzLCBhbmQg
+            dGhlIGRpc3BsYXlcbiIKICAgICIvLy8gZm9sbG93cyB0aGUgY2FwLiIKKQpORVdfRE9DID0gKAog
+            ICAgIi8vLyBUaGUgZnJhbWUgY2FwIHN0YXJ0cyB1bmxvY2tlZCBhdCB0aGUgc2xpZGVyJ3Mgb3du
+            IHRvcCAoMjYwLCBzaG93biBhcyBVbmxpbWl0ZWQpOiBhXG4iCiAgICAiLy8vIHBob25lJ3MgZGlz
+            cGxheSBwYWNlcyB3aGF0IGl0IGNhbiBob2xkLCBhbmQgYSBwbGF5ZXIgd2hvIHdhbnRzIGEgc3Rl
+            YWR5IDYwIHNldHMgaXQsXG4iCiAgICAiLy8vIG9yIHRoZSBsYXVuY2hlcidzIEJhdHRlcnkgbW9k
+            ZSBsb2NrcyBpdCB3aXRoIFZTeW5jLiAoRlBTIHVubG9jayB04burIHYxLjEuNy4pIgopCmRvY19m
+            aXhlZCA9IE9MRF9ET0MgaW4gdAp0ID0gdC5yZXBsYWNlKE9MRF9ET0MsIE5FV19ET0MpCgpHRlgu
+            d3JpdGVfdGV4dCh0LCBlbmNvZGluZz0idXRmLTgiKQpleHRyYSA9IFtdCmlmIGFzc2VydF9maXhl
+            ZDoKICAgIGV4dHJhLmFwcGVuZCgidGVzdCBhc3NlcnQgY+G6rXAgbmjhuq10IikKaWYgZG9jX2Zp
+            eGVkOgogICAgZXh0cmEuYXBwZW5kKCJjaMO6IHRow61jaCBj4bqtcCBuaOG6rXQiKQpwcmludCgi
+            Z3JhcGhpY3MucnM6IMSRw6MgdsOhIOKAlCBtYXhfZnBzIDYwIC0+IDI2MCIgKyAoIiwgIi5qb2lu
+            KFsiIl0gKyBleHRyYSkgaWYgZXh0cmEgZWxzZSAiIikgKyAiLiIpCnByaW50KCJL4bq/dCBxdeG6
+            ozogbeG6t2MgxJHhu4tuaCBnYW1lIG3hu58g4bufIEZQUyBVbmxpbWl0ZWQgKDI2MCk7IHBsYXll
+            ciBtdeG7kW4gNjAg4buVbiDEkeG7i25oIHThu7EgY2jhu4luaCBzbGlkZXIuIikK
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, os
+          src = base64.b64decode(os.environ['PATCH_PY_B64']).decode('utf-8')
+          exec(compile(src, 'patch_fps.py', 'exec'))
+          PY
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add crates/horizon-client-render/src/graphics.rs
+          if git diff --cached --quiet; then
+            echo "Nothing changed"
+          else
+            git commit -m "FPS unlock: default frame cap 60 -> 260 (v1.1.7-style)"
+            git push
+          fi
