@@ -1,51 +1,99 @@
 name: unpack-26-hung
 
+# Giải nén mọi .zip ở gốc repo (v5: 26_hung.zip = bỏ ReGlass, thêm wavify +
+# wakes + explosive_enhancement):
+#   - folder có horizon-native.json  -> native-mods/<id>/ (thay cả folder cũ)
+#   - folder/th file khác            -> merge vào gốc repo (packaging/...)
+#   - xoá Always native-mods/reglass (ReGlass bị thay bởi 3 mod mới — nếu
+#     không xoá, lane IPA cũ vẫn còn nó)
+# Workflow chạy trên branch mà nó được push lên (không ghim branch nào —
+# branch bikini cũ đã bị xoá; bản này dùng cho main).
+#
+# Chạy 2 kiểu:
+#   - workflow_dispatch: bấm Run workflow (điền tên zip, trống = mọi .zip)
+#   - push: CHỈ khi một .zip được thêm/sửa ở gốc repo → tự chạy, tự xoá zip
+
 on:
-  push:
-    branches: [bikini]
-    paths: ['26_hung.zip']
   workflow_dispatch:
+    inputs:
+      zip_name:
+        description: "zip file name in the repo root (empty = every .zip)"
+        required: false
+        default: ""
+  push:
+    paths: ['*.zip']
 
 permissions:
   contents: write
 
+concurrency:
+  group: unpack-zip-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   unpack:
+    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: bikini
 
-      - name: Unpack 26_hung.zip into native-mods
+      - name: Unpack
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf /tmp/u && mkdir /tmp/u
-          unzip -q 26_hung.zip -d /tmp/u
-          rm -rf /tmp/u/__MACOSX
-          n=0
-          while IFS= read -r f; do
-            d=$(dirname "$f")
-            id=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "$f")
-            echo "mod $id <- ${d#/tmp/u/}"
-            rm -rf "native-mods/$id"
-            mkdir -p "native-mods/$id"
-            cp -R "$d"/. "native-mods/$id"/
-            n=$((n+1))
-          done < <(find /tmp/u -name horizon-native.json)
-          if [ "$n" -eq 0 ]; then echo "No horizon-native.json found in the zip"; exit 1; fi
-          echo "Unpacked $n mod(s)"
+          WANT="${{ inputs.zip_name }}"
+          shopt -s nullglob
+          if [ -n "$WANT" ]; then zips=("$WANT"); else zips=(*.zip); fi
+          [ ${#zips[@]} -gt 0 ] || { echo "::error::no .zip in the repo root"; exit 1; }
+          for z in "${zips[@]}"; do
+            [ -f "$z" ] || { echo "::error::$z not found"; exit 1; }
+            rm -rf /tmp/u && mkdir /tmp/u
+            unzip -q "$z" -d /tmp/u
+            rm -rf /tmp/u/__MACOSX
+            n=0
+            while IFS= read -r f; do
+              d=$(dirname "$f")
+              id=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "$f")
+              echo "mod $id <- ${d#/tmp/u/}"
+              rm -rf "native-mods/$id"
+              mkdir -p "native-mods/$id"
+              cp -R "$d"/. "native-mods/$id"/
+              n=$((n+1))
+            done < <(find /tmp/u -name horizon-native.json)
+            echo "mods: $n"
+            for top in /tmp/u/*; do
+              name=$(basename "$top")
+              if [ -f "$top/horizon-native.json" ]; then continue; fi
+              if [ -d "$top" ]; then
+                mkdir -p "./$name"
+                cp -R "$top"/. "./$name"/
+              else
+                cp "$top" .
+              fi
+              echo "repo <- $name"
+            done
+            rm -f "$z"
+          done
+
+      # ReGlass bị thay bởi wavify + wakes + explosive_enhancement: xoá cả
+      # folder mod và mọi rác root tên reglass còn sót từ các lần zip cũ.
+      - name: Remove ReGlass
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf native-mods/reglass reglass
+          echo "reglass removed"
 
       - name: Commit
         shell: bash
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add native-mods
+          git add -A
           if git diff --cached --quiet; then
             echo "Nothing changed"
           else
-            git commit -m "Unpack 26_hung.zip into native-mods"
+            git commit -m "Unpack zip into repo (auto; reglass removed)"
             git push
           fi
