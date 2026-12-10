@@ -12,7 +12,7 @@ use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "subtle_effects";
 const NAME: &str = "Subtle Effects";
-const VERSION: &str = "1.0.1";
+const VERSION: &str = "1.0.2";
 
 // ---- settings -----------------------------------------------------------------------
 
@@ -23,6 +23,7 @@ static BURNING: AtomicBool = AtomicBool::new(true);
 static SLIME: AtomicBool = AtomicBool::new(true);
 static SPARKLE: AtomicBool = AtomicBool::new(true);
 static FIRE: AtomicBool = AtomicBool::new(true);
+static LEAVES: AtomicBool = AtomicBool::new(true);
 static ON: AtomicBool = AtomicBool::new(true);
 
 static SETTINGS_KEPT: Mutex<Option<()>> = Mutex::new(None);
@@ -44,6 +45,7 @@ pub(super) fn load_settings(game: &Game<'_>) {
     SLIME.store(flag(game, "slime", true), Ordering::Relaxed);
     SPARKLE.store(flag(game, "sparkle", true), Ordering::Relaxed);
     FIRE.store(flag(game, "fire", true), Ordering::Relaxed);
+    LEAVES.store(flag(game, "leaves", true), Ordering::Relaxed);
     ON.store(flag(game, "on", true), Ordering::Relaxed);
 }
 
@@ -57,6 +59,7 @@ fn store(game: &mut Game<'_>) {
         ("slime", SLIME.load(Ordering::Relaxed)),
         ("sparkle", SPARKLE.load(Ordering::Relaxed)),
         ("fire", FIRE.load(Ordering::Relaxed)),
+        ("leaves", LEAVES.load(Ordering::Relaxed)),
         ("on", ON.load(Ordering::Relaxed)),
     ] {
         game.native_set_setting(ID, key, b(v));
@@ -99,6 +102,39 @@ fn spawn(game: &mut Game<'_>, ty: &str, p: [f64; 3], v: [f64; 3]) {
     };
     game.particles.create(&ParticleOptions::simple(ty), p, v);
 }
+/// Falling leaves: each leaf block its own vanilla leaf particle, the
+/// tinted kinds coloured by their tree (the engine takes the tint from the
+/// options), the cherry and the flowering azalea the engine's own pink.
+fn leaf_particle(name: &str) -> (horizon_client::particles::ParticleType, Option<[f32; 3]>) {
+    use horizon_client::particles::ParticleType as T;
+    match name {
+        "minecraft:cherry_leaves" | "minecraft:flowering_azalea_leaves" => (T::CherryLeaves, None),
+        "minecraft:pale_oak_leaves" => (T::PaleOakLeaves, None),
+        "minecraft:birch_leaves" => (T::TintedLeaves, Some([0.66, 0.73, 0.44])),
+        "minecraft:jungle_leaves" => (T::TintedLeaves, Some([0.30, 0.51, 0.15])),
+        "minecraft:spruce_leaves" => (T::TintedLeaves, Some([0.35, 0.42, 0.35])),
+        "minecraft:azalea_leaves" => (T::TintedLeaves, Some([0.35, 0.45, 0.20])),
+        "minecraft:acacia_leaves" => (T::TintedLeaves, Some([0.44, 0.52, 0.15])),
+        "minecraft:dark_oak_leaves" => (T::TintedLeaves, Some([0.32, 0.35, 0.12])),
+        "minecraft:mangrove_leaves" => (T::TintedLeaves, Some([0.55, 0.28, 0.16])),
+        _ => (T::TintedLeaves, Some([0.44, 0.57, 0.18])),
+    }
+}
+
+fn spawn_leaf(
+    game: &mut Game<'_>,
+    ty: horizon_client::particles::ParticleType,
+    color: Option<[f32; 3]>,
+    p: [f64; 3],
+    v: [f64; 3],
+) {
+    let mut o = ParticleOptions::simple(ty);
+    if let Some([r, g, b]) = color {
+        o.color = [r, g, b, 1.0];
+    }
+    game.particles.create(&o, p, v);
+}
+
 
 /// Blocks that sparkle, by their own name.
 const SPARKLE_BLOCKS: &[&str] = &[
@@ -315,6 +351,25 @@ fn blocks(game: &mut Game<'_>, n: u32, px: i32, py: i32, pz: i32) {
                 [cx + (rng() % 7) as f64 / 20.0 - 0.15, cy + 1.05, cz + (rng() % 7) as f64 / 20.0 - 0.15],
                 [0.0, 0.015, 0.0],
             );
+            continue;
+        }
+
+        // Falling leaves under the leaf blocks: the sampler meets a canopy
+        // every so often, and a leaf drifts down from under it, its own
+        // tree's kind. The engine's leaf particles flutter, swirl and land.
+        if LEAVES.load(Ordering::Relaxed)
+            && n % 4 == 0
+            && name.ends_with("leaves")
+            && rng() % 100 < 20
+        {
+            let (ty, color) = leaf_particle(&name);
+            spawn_leaf(
+                game,
+                ty,
+                color,
+                [cx + (rng() % 9) as f64 / 20.0 - 0.2, cy - 0.15, cz + (rng() % 9) as f64 / 20.0 - 0.2],
+                [0.0, 0.0, 0.0],
+            );
         }
     }
 }
@@ -323,17 +378,16 @@ fn blocks(game: &mut Game<'_>, n: u32, px: i32, py: i32, pz: i32) {
 
 pub(super) fn list(mods: &mut Vec<crate::game::native_hooks::NativeMod>) {
     let description = if vietnamese() {
-        "Chi tiết nhỏ cho thế giới: người chạy vắt bụi, đáp đất nặng bật bụi, \
-         người ngủ ngáy chữ Z, mob cháy bốc lửa, slime để lại vết, khối phát \
-         sáng lấp lánh và đuốc/trại lửa bắn tia lửa. Chỉ dùng particle vanilla, \
-         mỗi nhóm hiệu ứng bật/tắt riêng ở trang cài đặt. Mod viết lại từ đầu, \
+        "Chi tiết nhỏ cho thế giới: người chạy vắt bụi, đáp đất nặng bật bụi, người ngủ ngáy chữ Z, mob cháy bốc lửa, slime để lại vết, khối phát \
+         sáng lấp lánh, đuốc/trại lửa bắn tia lửa và lá rơi từ tán cây. Chỉ \
+         dùng particle vanilla, mỗi nhóm hiệu ứng bật/tắt riêng ở trang cài \
+         đặt. Mod viết lại từ đầu, \
          không lấy code/tài nguyên từ mod nào."
     } else {
-        "Small world details: sprinters kick up dust, hard landings puff, \
-         sleepers snore Z clouds, burning mobs flame, slimes leave a trail, \
-         glow blocks sparkle and torches and campfires throw sparks. Vanilla \
-         particles only, every family its own switch on the page. An original \
-         mod, written from scratch."
+        "Small world details: sprinters kick up dust, hard landings puff, sleepers snore Z clouds, burning mobs flame, slimes leave a trail, \
+         glow blocks sparkle, torches and campfires throw sparks and leaves \
+         fall from the canopy. Vanilla particles only, every family its own \
+         switch on the page. An original mod, written from scratch."
     };
     mods.push(crate::game::native_hooks::NativeMod {
         id: ID.into(),
@@ -367,6 +421,7 @@ pub(super) fn page(game: &Game<'_>, mod_id: &str, labels: &mut Vec<String>) {
     labels.push(row(SLIME.load(Ordering::Relaxed), "Vết slime", "Slime trail"));
     labels.push(row(SPARKLE.load(Ordering::Relaxed), "Khối phát sáng", "Glow sparkles"));
     labels.push(row(FIRE.load(Ordering::Relaxed), "Tia lửa lửa", "Fire sparks"));
+    labels.push(row(LEAVES.load(Ordering::Relaxed), "Lá rơi", "Falling leaves"));
     labels.push(row(ON.load(Ordering::Relaxed), "Bật", "On"));
 }
 
@@ -383,7 +438,8 @@ pub(super) fn page_click(game: &mut Game<'_>, mod_id: &str, button: usize) {
         4 => SLIME.store(!SLIME.load(Ordering::Relaxed), Ordering::Relaxed),
         5 => SPARKLE.store(!SPARKLE.load(Ordering::Relaxed), Ordering::Relaxed),
         6 => FIRE.store(!FIRE.load(Ordering::Relaxed), Ordering::Relaxed),
-        7 => ON.store(!ON.load(Ordering::Relaxed), Ordering::Relaxed),
+        7 => LEAVES.store(!LEAVES.load(Ordering::Relaxed), Ordering::Relaxed),
+        8 => ON.store(!ON.load(Ordering::Relaxed), Ordering::Relaxed),
         _ => return,
     }
     store(game);

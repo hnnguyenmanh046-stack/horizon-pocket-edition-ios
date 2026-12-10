@@ -11,21 +11,6 @@ fn voicechat_hud(
     if !game.native_on(vc::ID) {
         return;
     }
-    // The mic badge at the screen's bottom left, only while sending: the
-    // phone has no push-to-talk key to watch, so speaking shows itself.
-    if vc::mic_active() {
-        let (x, y) = corners.place(Corner::BottomLeft, 15.0, 15.0);
-        let green = 0xFF55FF55;
-        // A microphone drawn of rectangles: the capsule, its cradle, the
-        // stem and the base.
-        game.native_fill(batch, [x + 1.0, y + 1.0, 13.0, 13.0], 0x9000_0000);
-        game.native_fill(batch, [x + 5.0, y + 2.0, 5.0, 6.0], green);
-        game.native_fill(batch, [x + 4.0, y + 3.0, 1.0, 4.0], green);
-        game.native_fill(batch, [x + 10.0, y + 3.0, 1.0, 4.0], green);
-        game.native_fill(batch, [x + 4.0, y + 7.0, 7.0, 1.0], green);
-        game.native_fill(batch, [x + 7.0, y + 8.0, 1.0, 3.0], green);
-        game.native_fill(batch, [x + 5.0, y + 11.0, 5.0, 1.0], green);
-    }
     if let Some((pos, yaw, pitch, fov)) = game.locator_camera {
         let camera = vc::labels::Camera { pos, yaw, pitch, fov };
         for label in vc::group_labels(&camera, [batch.width, batch.height]) {

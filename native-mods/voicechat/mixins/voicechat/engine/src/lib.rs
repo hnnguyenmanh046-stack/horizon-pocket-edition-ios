@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "voicechat";
 pub const NAME: &str = "Horizon Voice Chat";
-pub const VERSION: &str = "1.0.16";
+pub const VERSION: &str = "1.0.0";
 pub const DESCRIPTION: &str = "Talk with players who use the Simple Voice Chat mod, on servers that have it (unofficial). \
 V opens the menu: controls, hotkeys and groups. Push to talk (Caps Lock) or voice activation.";
 
@@ -744,15 +744,6 @@ pub fn menu_open(opened_by: Option<char>) {
 
 pub fn menu_is_open() -> bool {
     voice().menu.open
-}
-
-/// Whether this client's microphone is sending right now (voice activation
-/// above the threshold, or the push-to-talk key held): the HUD's mic badge.
-pub fn mic_active() -> bool {
-    let v = voice();
-    !v.settings.disabled
-        && !v.settings.muted
-        && v.shared.transmitting.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The game's screen is (`ours`) or isn't the menu.
