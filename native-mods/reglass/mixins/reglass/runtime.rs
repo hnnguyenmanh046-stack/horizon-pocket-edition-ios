@@ -10,7 +10,7 @@ use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "reglass";
 const NAME: &str = "ReGlass";
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
 
 // ---- settings -----------------------------------------------------------------------
 
@@ -89,9 +89,9 @@ pub(super) fn background(game: &Game<'_>, batch: &mut HudBatch, rect: [f32; 4]) 
     }
     let tint_a = match STRENGTH.load(Ordering::Relaxed) {
         0 => return,
-        1 => 0x1E_u32,
-        3 => 0x44,
-        _ => 0x2A,
+        1 => 0x3C_u32,
+        3 => 0x8C,
+        _ => 0x5C,
     };
     // The glass itself, over the panel.
     fill(game, batch, [x, y, w, h], (tint_a << 24) | tint_rgb(HUE.load(Ordering::Relaxed)));
@@ -99,15 +99,15 @@ pub(super) fn background(game: &Game<'_>, batch: &mut HudBatch, rect: [f32; 4]) 
     // so the panel reads as a raised sheet of glass.
     let edge_a = match BORDER.load(Ordering::Relaxed) {
         0 => 0,
-        2 => 0x8C,
-        _ => 0x5A,
+        2 => 0xB0,
+        _ => 0x78,
     };
     if edge_a != 0 {
         fill(game, batch, [x, y, w, 1.0], (edge_a << 24) | 0xFF_FF_FF);
         fill(game, batch, [x, y, 1.0, h], (edge_a << 24) | 0xFF_FF_FF);
         fill(game, batch, [x + w - 1.0, y, 1.0, h], (edge_a << 24) | 0xFF_FF_FF);
     }
-    fill(game, batch, [x, y + h - 1.0, w, 1.0], 0x3C_00_00_00);
+    fill(game, batch, [x, y + h - 1.0, w, 1.0], 0x5C_00_00_00);
 }
 
 /// After the contents: two gloss bands over the top, above what was drawn.
@@ -121,8 +121,8 @@ pub(super) fn foreground(game: &Game<'_>, batch: &mut HudBatch, rect: [f32; 4]) 
         return;
     }
     let band = (h * 0.14).min(18.0).max(4.0);
-    fill(game, batch, [x + 1.0, y + 1.0, w - 2.0, band], 0x14_FF_FF_FF);
-    fill(game, batch, [x + 1.0, y + 1.0 + band, w - 2.0, band * 0.6], 0x08_FF_FF_FF);
+    fill(game, batch, [x + 1.0, y + 1.0, w - 2.0, band], 0x2A_FF_FF_FF);
+    fill(game, batch, [x + 1.0, y + 1.0 + band, w - 2.0, band * 0.6], 0x14_FF_FF_FF);
 }
 
 // ---- the mod's row and page ---------------------------------------------------------

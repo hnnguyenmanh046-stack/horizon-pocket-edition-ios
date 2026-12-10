@@ -1,6 +1,6 @@
 [mod]
 id = "reanimated"
-version = "1.0.0"
+version = "1.1.0"
 priority = 100
 
 # ReAnimated: screens animate in. A clean-room port of RBXLU's ReAnimated

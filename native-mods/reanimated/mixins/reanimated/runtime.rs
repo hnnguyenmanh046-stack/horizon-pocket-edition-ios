@@ -10,7 +10,7 @@ use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "reanimated";
 const NAME: &str = "ReAnimated";
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
 
 // ---- settings -----------------------------------------------------------------------
 
@@ -73,9 +73,9 @@ static START: Mutex<Option<(String, usize)>> = Mutex::new(None);
 
 fn ticks_of(speed: u32) -> u32 {
     match speed {
-        0 => 28,
-        2 => 7,
-        _ => 14,
+        0 => 34,
+        2 => 9,
+        _ => 17,
     }
 }
 
@@ -154,9 +154,9 @@ pub(super) fn post(game: &Game<'_>, batch: &mut HudBatch, screen_id: &str) {
     let cy = batch.height * 0.5;
     let (slide, scale, fade) = match preset {
         0 => (0.0, 1.0, e),
-        1 => ((1.0 - e) * 0.16 * batch.height, 1.0, (0.35 + 0.65 * e).clamp(0.0, 1.0)),
-        2 => (0.0, 0.88 + 0.12 * e, e),
-        _ => ((1.0 - e) * 0.08 * batch.height, 0.93 + 0.07 * e, e),
+        1 => ((1.0 - e) * 0.22 * batch.height, 1.0, (0.25 + 0.75 * e).clamp(0.0, 1.0)),
+        2 => (0.0, 0.84 + 0.16 * e, e),
+        _ => ((1.0 - e) * 0.13 * batch.height, 0.88 + 0.12 * e, e),
     };
     for v in &mut batch.vertices[start..] {
         if slide != 0.0 {

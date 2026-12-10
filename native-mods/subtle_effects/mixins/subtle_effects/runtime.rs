@@ -12,7 +12,7 @@ use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "subtle_effects";
 const NAME: &str = "Subtle Effects";
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.0.1";
 
 // ---- settings -----------------------------------------------------------------------
 
@@ -84,7 +84,20 @@ fn rng() -> u32 {
 static PREV_FALL: Mutex<f64> = Mutex::new(0.0);
 
 fn spawn(game: &mut Game<'_>, ty: &str, p: [f64; 3], v: [f64; 3]) {
-    game.particles.create(&ParticleOptions::named(ty), p, v);
+    // The engine's own vanilla types go through `simple` (the type's vanilla
+    // implementation); `named` is for a mod's sprite-set types only, and a
+    // vanilla name has no sprite set of its own, so it used to spawn nothing.
+    use horizon_client::particles::ParticleType as T;
+    let ty = match ty {
+        "minecraft:cloud" => T::Cloud,
+        "minecraft:smoke" => T::Smoke,
+        "minecraft:flame" => T::Flame,
+        "minecraft:small_flame" => T::SmallFlame,
+        "minecraft:item_slime" => T::ItemSlime,
+        "minecraft:end_rod" => T::EndRod,
+        _ => return,
+    };
+    game.particles.create(&ParticleOptions::simple(ty), p, v);
 }
 
 /// Blocks that sparkle, by their own name.
@@ -205,7 +218,10 @@ fn details(game: &mut Game<'_>, n: u32, p: &crate::motion::PlayerMotion, at: [f6
 /// The mobs': flames and smoke on burning ones (a charged blaze burns too),
 /// a slime trail under slimes that move, a puff when one lands hard.
 fn mobs(game: &mut Game<'_>, n: u32) {
-    if !BURNING.load(Ordering::Relaxed) && !SLIME.load(Ordering::Relaxed) {
+    if !BURNING.load(Ordering::Relaxed)
+        && !SLIME.load(Ordering::Relaxed)
+        && !LANDING.load(Ordering::Relaxed)
+    {
         return;
     }
     // The spawns this tick asks for, gathered while the mobs borrow, then
@@ -244,7 +260,7 @@ fn mobs(game: &mut Game<'_>, n: u32) {
 
         // A hard landing, seen as a big drop since the last tick onto the
         // ground: a puff at the feet.
-        if BURNING.load(Ordering::Relaxed)
+        if LANDING.load(Ordering::Relaxed)
             && m.on_ground
             && m.previous.y - at.y > 0.35
             && (n + id) % 2 == 0
