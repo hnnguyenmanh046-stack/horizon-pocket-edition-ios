@@ -12,7 +12,7 @@ use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "wakes";
 const NAME: &str = "Wakes";
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
 
 // ---- settings -----------------------------------------------------------------------
 
@@ -74,7 +74,7 @@ pub(super) fn tick(game: &mut Game<'_>) {
     for boat in game.boats.iter() {
         let id = boat.id;
         let speed2 = boat.velocity.x * boat.velocity.x + boat.velocity.z * boat.velocity.z;
-        if speed2 < 0.006 {
+        if speed2 < 0.002 {
             continue;
         }
         if !boat.in_liquid() {
@@ -87,7 +87,7 @@ pub(super) fn tick(game: &mut Game<'_>) {
         let (sx, sz) = (-dz, dx);
         let cy = y + 0.08;
         // The wake: foam left behind, easing sideways as it spreads.
-        if (n + id) % 3 == 0 {
+        if (n + id) % 2 == 0 {
             let step = 0.9 + (rng() % 5) as f64 * 0.18;
             let side = (rng() % 3) as f64 * 0.012;
             adds.push((
@@ -95,9 +95,14 @@ pub(super) fn tick(game: &mut Game<'_>) {
                 [x - dx * step + sx * side, cy, z - dz * step + sz * side],
                 [-dx * 0.015 + sx * 0.02, 0.006, -dz * 0.015 + sz * 0.02],
             ));
+            adds.push((
+                T::Splash,
+                [x - dx * (step - 0.4) - sx * 0.15, cy + 0.02, z - dz * (step - 0.4) - sz * 0.15],
+                [-dx * 0.01 - sx * 0.03, 0.02, -dz * 0.01 - sz * 0.03],
+            ));
         }
         // Bubbles under the hull while it moves.
-        if (n + id) % 9 == 0 {
+        if (n + id) % 5 == 0 {
             adds.push((
                 T::Bubble,
                 [x - dx * 0.5, y - 0.25, z - dz * 0.5],
@@ -105,7 +110,7 @@ pub(super) fn tick(game: &mut Game<'_>) {
             ));
         }
         // The bow spray: the faster it goes, the more it throws.
-        if SPRAY.load(Ordering::Relaxed) && speed > 0.13 && (n + id) % 2 == 0 {
+        if SPRAY.load(Ordering::Relaxed) && speed > 0.08 && (n + id) % 2 == 0 {
             let lift = 0.12 + speed * 0.35;
             for side in [-1.0f64, 1.0] {
                 adds.push((

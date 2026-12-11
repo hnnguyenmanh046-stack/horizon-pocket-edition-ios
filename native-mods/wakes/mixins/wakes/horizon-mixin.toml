@@ -1,6 +1,6 @@
 [mod]
 id = "wakes"
-version = "1.0.0"
+version = "1.1.0"
 priority = 100
 
 # Wakes: splashes and wakes while boats travel on water. An original clean-

@@ -1,4 +1,4 @@
-# Wakes 1.0.0 for Horizon PE
+# Wakes 1.1.0 for Horizon PE
 
 An original mod, written from scratch for Horizon's native mod system.
 

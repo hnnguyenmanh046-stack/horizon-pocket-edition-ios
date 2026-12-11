@@ -12,7 +12,7 @@ use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "wavify";
 const NAME: &str = "Wavify";
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
 
 // ---- settings -----------------------------------------------------------------------
 
@@ -84,9 +84,9 @@ pub(super) fn tick(game: &mut Game<'_>) {
     let a = f64::from(n) * 0.021;
     let (drift_x, drift_z) = (a.cos() * 0.035, a.sin() * 0.035);
     let rate = match density {
-        1 => 3,
-        3 => 12,
-        _ => 7,
+        1 => 6,
+        3 => 26,
+        _ => 14,
     };
     for _ in 0..8 {
         let r = rng();
@@ -117,15 +117,18 @@ pub(super) fn tick(game: &mut Game<'_>) {
             }
         }
         if shore {
-            if rng() % 100 < rate * 3 {
+            if rng() % 100 < rate * 4 {
                 spawn(game, T::Splash, [cx, cy + 0.05, cz], [0.0, 0.045, 0.0]);
             }
-            if rng() % 100 < rate {
+            if rng() % 100 < rate * 2 {
                 spawn(game, T::Cloud, [cx, cy - 0.02, cz], [drift_x * 0.6, 0.003, drift_z * 0.6]);
             }
         } else if rng() % 100 < rate {
             let wobble = (rng() % 7) as f64 / 300.0 - 0.01;
             spawn(game, T::Cloud, [cx, cy - 0.02, cz], [drift_x + wobble, 0.003, drift_z + wobble]);
+            if rng() % 100 < 30 {
+                spawn(game, T::Splash, [cx, cy, cz], [drift_x * 0.4, 0.02, drift_z * 0.4]);
+            }
         }
     }
 }

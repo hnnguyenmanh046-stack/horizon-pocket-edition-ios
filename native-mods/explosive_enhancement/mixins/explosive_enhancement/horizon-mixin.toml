@@ -1,12 +1,12 @@
 [mod]
 id = "explosive_enhancement"
-version = "1.0.0"
+version = "1.1.0"
 priority = 100
 
-# Explosive Enhancement: a shockwave at every explosion. An original clean-
-# room port of the idea of Explosive Enhancement (MIT): the explosion-start
-# hook hands the blast's centre and radius, and the mod answers with a ring
-# of sparks, a smoke ring, a dust column and fire's flecks.
+# Explosive Enhancement: a shockwave at every TNT blast. An original clean-
+# room port of the idea of Explosive Enhancement (MIT): the tick hook reads
+# every primed TNT's own fuse, and at the blast's last tick the mod answers
+# with a ring of sparks, a smoke ring, a dust column and fire's flecks.
 [compatibility]
 horizon_revision = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a"
 
@@ -16,6 +16,14 @@ file = "crates/horizon-client/src/game.rs"
 name = "official_explosive_enhancement"
 source = "runtime.rs"
 
+[[injection]]
+id = "tick"
+kind = "HEAD"
+target = "horizon_client::game::Game<'_>::tick_particles"
+helper = "tick.rs"
+bindings = [
+  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
+]
 
 # The mod's row in Options > Mods.
 [[injection]]
@@ -49,16 +57,4 @@ bindings = [
   { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
   { name = "mod_id", ty = "&str", value = "mod_id" },
   { name = "button", ty = "usize", value = "button" },
-]
-
-# The explosion is about to happen: the shockwave answers it.
-[[injection]]
-id = "explosion"
-kind = "HEAD"
-target = "horizon_client::game::native_hooks::Game<'_>::native_explosion_start"
-helper = "explosion.rs"
-bindings = [
-  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
-  { name = "explosion", ty = "&crate::game::native_hooks::ExplosionStart<'_>", value = "explosion" },
-  { name = "cancel", ty = "&mut bool", value = "&mut *cancel" },
 ]
