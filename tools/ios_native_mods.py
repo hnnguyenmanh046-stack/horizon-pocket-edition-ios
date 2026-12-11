@@ -35,7 +35,7 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 MAX_FILE = 64 << 20
 MAX_EXPANDED = 256 << 20
 MAX_ENTRIES = 4096
-MAX_MODS = 40
+MAX_MODS = 100
 ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
