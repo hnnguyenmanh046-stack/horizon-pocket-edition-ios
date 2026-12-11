@@ -8,7 +8,7 @@
 // list from the original.
 use super::Game;
 use horizon_client::particles::{ParticleOptions, ParticleType as T};
-use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "wakes";
 const NAME: &str = "Wakes";
@@ -147,7 +147,6 @@ pub(super) fn page(game: &Game<'_>, mod_id: &str, labels: &mut Vec<String>) {
         return;
     }
     load_settings(game);
-    let vi = vietnamese();
     let row = |on: bool, vi_label: &str, en_label: &str| -> String {
         let state = if vietnamese() {
             if on { "BẬT" } else { "TẮT" }
