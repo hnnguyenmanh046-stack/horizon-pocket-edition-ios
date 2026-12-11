@@ -1,0 +1,99 @@
+name: cleanup-junk
+
+# Dọn rác trên nhánh bikini. Chạy 1 lần mỗi khi file này được thêm/sửa trên bikini
+# (hoặc bấm Run workflow nếu nó nằm trên nhánh mặc định).
+#
+# Xoá:
+#   1. Thư mục mod nằm ở GỐC repo mà đã có bản trong native-mods/ (rác do các lần
+#      upload zip cũ để lại: accurate_placement, fair_freecam, key_overlay, jei, ...).
+#      Chỉ xoá khi gốc có horizon-native.json VÀ native-mods/<tên> có mặt.
+#   2. Thư mục 26_hung/ (vỏ zip còn sót). Mod bên trong được chép vào native-mods/
+#      trước nếu chưa có.
+#   3. Rác gốc cũ: mixins/ src/ pack.mcmeta horizon-mod.toml emote_wave/ movescam/ reglass/
+#
+# KHÔNG đụng: native-mods/, crates/, docs/, packaging/, tools/, mods/, wasm-forge/,
+# .github/ (kể cả workflows), voicechat/ (hỏi riêng), mọi mã nguồn game.
+# Workflow này không xoá được file trong .github/workflows (GITHUB_TOKEN không có quyền),
+# những file đó xoá tay trên web.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bikini]
+    paths: ['.github/workflows/cleanup-junk.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cleanup-junk
+  cancel-in-progress: false
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+
+      - name: Remove the leftovers
+        shell: bash
+        run: |
+          set -euo pipefail
+          removed=()
+
+          # 2. 26_hung/: rescue mods that are not in native-mods yet, then drop it.
+          if [ -d 26_hung ]; then
+            while IFS= read -r f; do
+              d=$(dirname "$f")
+              id=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])" "$f")
+              if [ ! -d "native-mods/$id" ]; then
+                echo "rescue $id from $d"
+                mkdir -p "native-mods/$id"
+                cp -R "$d"/. "native-mods/$id"/
+              fi
+            done < <(find 26_hung -name horizon-native.json)
+            git rm -rq --ignore-unmatch 26_hung
+            rm -rf 26_hung
+            removed+=(26_hung)
+          fi
+
+          # 1. Root copies of mods that live in native-mods/.
+          for d in */; do
+            d=${d%/}
+            case "$d" in
+              native-mods|crates|docs|packaging|tools|mods|wasm-forge|voicechat|launcher|xtask|tests|nix|third_party|licenses|benchmarks|roadmap|research-lock) continue ;;
+            esac
+            if [ -f "$d/horizon-native.json" ] && [ -d "native-mods/$d" ]; then
+              git rm -rq --ignore-unmatch "$d"
+              rm -rf "$d"
+              removed+=("$d")
+            fi
+          done
+
+          # 3. Old root leftovers.
+          for d in mixins src pack.mcmeta horizon-mod.toml emote_wave movescam reglass; do
+            if [ -e "$d" ]; then
+              git rm -rq --ignore-unmatch "$d"
+              rm -rf "$d"
+              removed+=("$d")
+            fi
+          done
+
+          echo "removed: ${removed[*]:-nothing}"
+
+      - name: Commit and push
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to clean"
+          else
+            git commit -m "Clean up leftover files (auto)"
+            git push
+          fi
