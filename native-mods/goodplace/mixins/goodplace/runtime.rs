@@ -12,7 +12,7 @@
 
 pub const ID: &str = "goodplace";
 pub const NAME: &str = "Good Place";
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.2.1";
 pub const DESCRIPTION: &str =
     "Placed blocks pop in. Animations are JSON files in goodplace/placement_animations.";
 
@@ -845,7 +845,7 @@ mod live {
                 let anim = Arc::clone(&pop.anim);
                 let motion = *pop.motion.get_or_insert_with(|| motion(&anim, camera, center));
                 let placed = facts.get(pop.state);
-                let rgb = horizon_client::items::blocks::MAP_COLORS
+                let rgb = horizon_items::blocks::MAP_COLORS
                     .get(usize::from(placed.map_color))
                     .copied()
                     .filter(|c| *c != 0)

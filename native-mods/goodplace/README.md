@@ -1,4 +1,4 @@
-# Good Place 0.2.0
+# Good Place 0.2.1
 
 Placed blocks pop in, in the style of A Good Place (enjarai, MIT). The animation
 files are the same JSON files as that mod's resource packs.

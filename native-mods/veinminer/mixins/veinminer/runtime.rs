@@ -27,7 +27,7 @@ impl Default for Settings {
         Self {
             enabled: true,
             cooldown: 20,
-            must_sneak: false,
+            must_sneak: true,
             max_chain: 100,
             need_correct_tool: true,
             search_radius: 1,
@@ -424,6 +424,141 @@ impl Runtime {
 }
 use engine::{Block, Config, Host, Player, Position, Runtime, Tool};
 
+/// The mod's id, as Options > Mods knows it.
+pub const ID: &str = "veinminer";
+pub const NAME: &str = "Veinminer";
+pub const VERSION: &str = "0.4.0";
+pub const DESCRIPTION: &str =
+    "Mines a whole vein or tree while you sneak. Switches: tap the gear in Options > Mods.";
+
+/// The two switches of the settings page. Mining runs on the world's server thread
+/// and the page on the window's, so they are shared between threads, and kept in
+/// `veinminer/settings.txt` so they stay as the player left them.
+mod switches {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+    static ON: AtomicBool = AtomicBool::new(true);
+    static SNEAK: AtomicBool = AtomicBool::new(true);
+    static LOADED: std::sync::Once = std::sync::Once::new();
+
+    /// `(on, sneak)` from the text of the settings file: a line that is missing or
+    /// not understood keeps its default, on.
+    pub(super) fn parse(text: &str) -> (bool, bool) {
+        let (mut on, mut sneak) = (true, true);
+        for line in text.lines() {
+            match line.trim() {
+                "enabled=0" => on = false,
+                "enabled=1" => on = true,
+                "sneak=0" => sneak = false,
+                "sneak=1" => sneak = true,
+                _ => {}
+            }
+        }
+        (on, sneak)
+    }
+
+    pub(super) fn render(on: bool, sneak: bool) -> String {
+        format!("enabled={}\nsneak={}\n", u8::from(on), u8::from(sneak))
+    }
+
+    fn file() -> std::path::PathBuf {
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join("veinminer")
+            .join("settings.txt")
+    }
+
+    fn load() {
+        LOADED.call_once(|| {
+            if let Ok(text) = std::fs::read_to_string(file()) {
+                let (on, sneak) = parse(&text);
+                ON.store(on, Relaxed);
+                SNEAK.store(sneak, Relaxed);
+            }
+        });
+    }
+
+    fn save() {
+        let path = file();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, render(ON.load(Relaxed), SNEAK.load(Relaxed)));
+    }
+
+    pub(super) fn enabled() -> bool {
+        load();
+        ON.load(Relaxed)
+    }
+
+    pub(super) fn sneak_required() -> bool {
+        load();
+        SNEAK.load(Relaxed)
+    }
+
+    pub(super) fn flip_enabled() {
+        load();
+        ON.fetch_xor(true, Relaxed);
+        save();
+    }
+
+    pub(super) fn flip_sneak() {
+        load();
+        SNEAK.fetch_xor(true, Relaxed);
+        save();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_file_round_trips_and_defaults_to_on() {
+            assert_eq!(parse(""), (true, true));
+            for on in [false, true] {
+                for sneak in [false, true] {
+                    assert_eq!(parse(&render(on, sneak)), (on, sneak));
+                }
+            }
+            assert_eq!(parse("enabled=0\nnoise\nsneak=maybe\n"), (false, true));
+        }
+    }
+}
+
+/// The settings buttons, in the order `press` numbers them.
+pub fn labels() -> Vec<String> {
+    let word = |v: bool| if v { "ON" } else { "OFF" };
+    vec![
+        format!("Veinminer: {}", word(switches::enabled())),
+        format!("Only while sneaking: {}", word(switches::sneak_required())),
+    ]
+}
+
+/// A tap on a settings button.
+pub fn press(button: usize) {
+    match button {
+        0 => switches::flip_enabled(),
+        1 => switches::flip_sneak(),
+        _ => {}
+    }
+}
+
+/// Whether Veinminer may mine extra blocks now: the mod is on in Options > Mods
+/// and the page's first switch is on.
+fn mining_on(game: &Game<'_>) -> bool {
+    game.native_on(ID) && switches::enabled()
+}
+
+/// The mod's row in Options > Mods.
+pub fn listed(mods: &mut Vec<crate::game::native_hooks::NativeMod>) {
+    mods.push(crate::game::native_hooks::NativeMod {
+        id: ID.into(),
+        title: format!("{NAME} {VERSION}"),
+        description: DESCRIPTION.into(),
+        keys: Vec::new(),
+    });
+}
+
 #[derive(Default)]
 pub(super) struct State {
     runtime: Runtime,
@@ -480,14 +615,20 @@ impl Host for Native<'_, '_> {
                 .unwrap_or(super::chat::PLAYER_NAME)
                 .to_owned(),
             tick: self.game.world.game_time,
+            // Only a player who may mine extra blocks counts as `survival` here: the
+            // page's first switch (or the mod being off) leaves just the original click.
             survival: self.game.remote.is_none()
                 && self.game.player.is_some()
                 && self.game.may_build()
-                && !self.game.creative,
+                && !self.game.creative
+                && mining_on(self.game),
+            // The touch sneak button holds ShiftLeft in `keys`. With the page's second
+            // switch off, a player who is not sneaking counts as sneaking.
             sneaking: self
                 .game
                 .keys
-                .contains(&winit::keyboard::KeyCode::ShiftLeft),
+                .contains(&winit::keyboard::KeyCode::ShiftLeft)
+                || !switches::sneak_required(),
         }
     }
     fn block(&self, p: Position) -> Option<Block> {
