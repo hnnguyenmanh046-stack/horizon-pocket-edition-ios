@@ -111,6 +111,76 @@ pub fn buildable_known() -> &'static std::collections::BTreeSet<String> {
         .unwrap_or_else(|| OWN.get_or_init(|| buildable_in(BUILDABLE, None).unwrap_or_default().1))
 }
 
+/// The older-format mods a build of this release may take (packaging/ios/older-mods.json: the
+/// release's own list, which the game its builds start from was prepared for), and how each is
+/// built.
+const OLDER: &str = include_str!("../../../packaging/ios/older-mods.json");
+
+/// How an older-format mod is built into the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Older {
+    /// The version this release builds.
+    pub version: String,
+    /// It needs the whole game compiled with it ([`FULL_MINUTES`]), not the 5-minute build: a
+    /// build with it is that long, whatever else it has.
+    pub full: bool,
+}
+
+fn older_in(text: &str) -> std::collections::BTreeMap<String, Older> {
+    let Ok(list) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Default::default();
+    };
+    list["mods"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, m)| {
+            let version = m["version"].as_str()?;
+            names_a_mod(id, version).then(|| {
+                let full = m["route"].as_str() == Some("full");
+                let version = version.to_owned();
+                (id.clone(), Older { version, full })
+            })
+        })
+        .collect()
+}
+
+/// The Catalog's entries for those mods, in the registry index's format
+/// (packaging/ios/registry/older-catalog.json, tools/older_catalog.py): the registry lists that
+/// format no more.
+const OLDER_CATALOG: &str = include_str!("../../../packaging/ios/registry/older-catalog.json");
+
+/// [`OLDER_CATALOG`] as the catalog adds it to the registry's index: a file kept in this
+/// repository (a Mods edition mod's, packaged) is downloaded from the branch or tag the app was
+/// built from, which has it.
+pub fn older_catalog() -> String {
+    let at = option_env!("HORIZON_IOS_BRANCH")
+        .filter(|at| !at.is_empty())
+        .unwrap_or("main");
+    OLDER_CATALOG.replace("{ref}", at)
+}
+
+/// The older-format mods a build of this app's release takes, by id.
+pub fn older() -> &'static std::collections::BTreeMap<String, Older> {
+    static LIST: std::sync::OnceLock<std::collections::BTreeMap<String, Older>> =
+        std::sync::OnceLock::new();
+    LIST.get_or_init(|| older_in(OLDER))
+}
+
+/// The mods of a build (`id@version`) that make it compile the whole game, by id, in order.
+pub fn needs_full(mods: &[String]) -> Vec<String> {
+    needs_full_in(older(), mods)
+}
+
+fn needs_full_in(list: &std::collections::BTreeMap<String, Older>, mods: &[String]) -> Vec<String> {
+    let ids: std::collections::BTreeSet<&str> = mods
+        .iter()
+        .map(|m| id_of(m))
+        .filter(|id| list.get(*id).is_some_and(|o| o.full))
+        .collect();
+    ids.into_iter().map(str::to_owned).collect()
+}
+
 /// The most mods a build takes (the service's own limit is its to change; this is the app's).
 pub const MOST_MODS: usize = 24;
 
@@ -160,13 +230,87 @@ pub fn request(tag: &str, mods: &[String], device: &str) -> String {
     serde_json::json!({ "tag": tag, "mods": mods, "device": device }).to_string()
 }
 
+/// A build's key, as the service makes it (packaging/mod-builds-worker, `buildKey`): the first 12
+/// bytes of the SHA-256 of its release's tag and its mods (`id@version`, sorted), in hex. The app
+/// knows it before the service answers, so a build is stopped even while the request for it is
+/// on its way.
+pub fn build_key(tag: &str, mods: &[String]) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(format!("{tag}\n{}", mods.join(",")).as_bytes());
+    digest[..12].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The body of the request to stop a build this device started (`/v1/build/<key>/cancel`): the
+/// service stops it only while no other player waits for the same build.
+pub fn stop_request(device: &str) -> String {
+    serde_json::json!({ "device": device }).to_string()
+}
+
+/// What the service answers a request to stop a build (`/v1/build/<key>/cancel`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// GitHub was asked to stop it, or it had ended without being made: either way it is over.
+    Stopped,
+    /// GitHub does not list it yet (a few seconds after it was asked for): asked again.
+    Again,
+    /// It goes on, and why: made already, or another player waits for the same build.
+    GoesOn(String),
+}
+
+/// The service's answer to a stop. None when it is not one (a refusal, a page of an error):
+/// asked again.
+pub fn read_stop(text: &str) -> Option<Stop> {
+    let answer: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(match answer["stopped"].as_bool()? {
+        true => Stop::Stopped,
+        false if answer["again"].as_bool() == Some(true) => Stop::Again,
+        false => Stop::GoesOn(answer["why"].as_str().unwrap_or_default().trim().to_owned()),
+    })
+}
+
+/// Seconds between two tries at stopping a build, from the tap on "Stop the build": soon at
+/// first (GitHub lists a build a few seconds after it is asked for, and takes a moment to stop
+/// one), then less often, for about nine minutes. A stop still not answered is asked again at
+/// the app's next start, for [`STOP_FOR`].
+pub const STOP_WAITS: [u64; 14] = [0, 3, 5, 5, 10, 10, 15, 20, 30, 30, 60, 60, 120, 180];
+
+/// How long after its tap a stop not yet answered is asked again at the app's start (seconds).
+pub const STOP_FOR: u64 = 60 * 60;
+
+/// What the Mods page says while a build is being stopped.
+pub const STOPPING: &str = "Stopping the build...";
+
+/// What it says when the service can't be reached to stop it.
+pub const STOP_UNREACHED: &str =
+    "The build service can't be reached to stop the build: the app asks again when it starts.";
+
+/// What it says when the build was made before it could be stopped.
+const ALREADY_MADE: &str =
+    "The build had already been made: there was nothing to stop. Tap Build to have it.";
+
+/// What it says when the build goes on for another player who waits for it too.
+const GOES_ON: &str = "You no longer wait for this build, but it goes on.";
+
+/// What the Mods page says once a stop has its answer, and whether it is a warning.
+pub fn stop_line(stop: &Stop) -> (String, bool) {
+    match stop {
+        Stop::Stopped => ("The build was stopped.".to_owned(), false),
+        Stop::Again => (STOPPING.to_owned(), false),
+        Stop::GoesOn(why) if why == "The build has ended." => (ALREADY_MADE.to_owned(), false),
+        Stop::GoesOn(why) if why.is_empty() => (GOES_ON.to_owned(), true),
+        Stop::GoesOn(why) => (format!("{GOES_ON} {why}"), true),
+    }
+}
+
 /// Where a build stands, as the service says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     /// Built, and its file is there to fetch (its size in bytes).
     Ready { size: u64 },
-    /// Asked for; GitHub has not started on it.
-    Queued,
+    /// Asked for; GitHub has not started on it. `ahead`: how many other players' builds were
+    /// asked for before it and are not finished, when the service says (one set up before
+    /// 1.1.2 does not).
+    Queued { ahead: Option<u32> },
     /// Being built since then (GitHub's time, as it gave it).
     Building { since: String },
     /// It failed, and where.
@@ -183,11 +327,13 @@ pub fn read_state(text: &str) -> Result<(String, State), String> {
         .as_str()
         .filter(|key| key.len() == 24 && key.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("The build service's answer names no build.")?;
+    // How many builds are ahead of a waiting one, when the service says.
+    let ahead = answer["ahead"].as_u64().map(|n| n.min(9_999) as u32);
     let state = match answer["state"].as_str().unwrap_or_default() {
         "ready" => State::Ready {
             size: answer["size"].as_u64().unwrap_or_default(),
         },
-        "queued" => State::Queued,
+        "queued" => State::Queued { ahead },
         "building" => State::Building {
             since: answer["since"].as_str().unwrap_or_default().to_owned(),
         },
@@ -258,6 +404,9 @@ pub struct Pending {
     pub ipa: Option<String>,
     #[serde(default)]
     pub failed: Option<String>,
+    /// Finished, and put away with Dismiss: its file is kept and it can be brought back.
+    #[serde(default)]
+    pub dismissed: bool,
 }
 
 impl Pending {
@@ -265,6 +414,91 @@ impl Pending {
     pub fn under_way(&self) -> bool {
         self.failed.is_none() && self.ipa.is_none()
     }
+
+    /// Finished and waiting to be installed: said on the title screen and at each start.
+    pub fn waiting(&self) -> bool {
+        self.ipa.is_some() && !self.dismissed
+    }
+
+    /// Dismiss, on the build's card: true when the build is to be forgotten. A finished build
+    /// is only put away the first time, its file kept, so a Dismiss tapped by mistake is undone
+    /// (the player has no other way to the file). One that failed or is still being made, and a
+    /// finished one dismissed again, is forgotten.
+    pub fn dismiss(&mut self) -> bool {
+        if self.ipa.is_some() && !self.dismissed {
+            self.dismissed = true;
+            return false;
+        }
+        true
+    }
+}
+
+/// How long a build usually takes, in minutes. The mod builder compiles the mods and links the
+/// program against the release's compiled game (.github/workflows/mod-builder.yml); a build
+/// used to compile the whole game, 30 to 60 minutes. The Mods page says it and so do a
+/// release's notes (whats_new.rs), which a test there keeps in step with this.
+pub const USUAL_MINUTES: u32 = 5;
+
+/// How long a build takes that compiles the whole game ([`Older::full`]), in minutes.
+pub const FULL_MINUTES: &str = "30 to 60";
+
+/// The Catalog's tag on an older-format mod's row: the build time with it, short
+/// ([`USUAL_MINUTES`], [`FULL_MINUTES`]; a test keeps them the same).
+pub const OLDER_TAG: &str = "OLDER · 5 MIN";
+pub const OLDER_FULL_TAG: &str = "OLDER · 30-60 MIN";
+
+/// What the Mods page says while a build waits its turn, `minutes` after it was asked for.
+/// GitHub lends a few machines at a time, so a build waits while other players' are made: said
+/// so, with how many are ahead when the service knows, so nobody takes the wait for a build
+/// that hangs.
+pub fn waiting_line(ahead: Option<u32>, minutes: u64) -> String {
+    let line = match ahead {
+        Some(0) => "Yours is next: waiting for a free machine".to_owned(),
+        Some(1) => "In line: 1 other player's build is ahead of yours".to_owned(),
+        Some(n) => format!("In line: {n} other players' builds are ahead of yours"),
+        None => "In line for a free machine, behind any builds asked for earlier".to_owned(),
+    };
+    format!("{line} ({minutes} min so far).")
+}
+
+/// What the Mods page says while a build is being made, `minutes` after it was asked for;
+/// `full`: it compiles the whole game.
+pub fn building_line(minutes: u64, full: bool) -> String {
+    if full {
+        format!("Building: {minutes} min so far, usually {FULL_MINUTES}.")
+    } else {
+        format!("Building: {minutes} min so far, usually about {USUAL_MINUTES}.")
+    }
+}
+
+/// What the Mods page says of a build before one is asked for; `full`: it would compile the
+/// whole game.
+pub fn build_note(full: bool) -> String {
+    let takes = if full {
+        format!("{FULL_MINUTES} minutes")
+    } else {
+        format!("about {USUAL_MINUTES} minutes")
+    };
+    format!(
+        "On iPhone and iPad a mod with code is built into the app. Tap Build. It takes {takes}, \
+         longer when many players are building, or no time if someone built the same mods \
+         before. You don't have to wait: keep playing, or close the app."
+    )
+}
+
+/// Why a build compiles the whole game, said before it is asked for: `full` are the mods that
+/// need it, by the names the page gives them.
+pub fn full_line(full: &[String]) -> String {
+    let (needs, them) = if full.len() == 1 {
+        ("needs", "it")
+    } else {
+        ("need", "them")
+    };
+    format!(
+        "This build takes {FULL_MINUTES} minutes: {} {needs} the whole game built. Without \
+         {them}, a build takes about {USUAL_MINUTES}.",
+        mods_label(full)
+    )
 }
 
 /// A list of mods in words: "a", "a and b", "a, b and c".
@@ -321,7 +555,12 @@ mod tests {
             read(r#""state":"ready","size":123"#),
             Ok((key.to_owned(), State::Ready { size: 123 }))
         );
-        assert_eq!(read(r#""state":"queued""#).unwrap().1, State::Queued);
+        let waits = |body: &str| read(body).unwrap().1;
+        assert_eq!(waits(r#""state":"queued""#), State::Queued { ahead: None });
+        assert_eq!(
+            waits(r#""state":"queued","since":"2026-11-24T11:50:00Z","ahead":7"#),
+            State::Queued { ahead: Some(7) }
+        );
         assert_eq!(
             read(r#""state":"building","since":"2026-11-24T11:50:00Z""#)
                 .unwrap()
@@ -437,5 +676,319 @@ mod tests {
             mods_label(&["a".into(), "b".into(), "c".into()]),
             "a, b and c"
         );
+    }
+
+    #[test]
+    fn a_finished_build_dismissed_by_mistake_comes_back() {
+        let mut ready = Pending {
+            ipa: Some("/builds/HorizonPE-mods.ipa".into()),
+            ..Pending::default()
+        };
+        assert!(ready.waiting());
+        // The first Dismiss puts it away: the file and the record stay.
+        assert!(!ready.dismiss());
+        assert!(ready.dismissed && ready.ipa.is_some() && !ready.waiting());
+        // Kept between starts, and brought back.
+        let text = serde_json::to_string(&ready).unwrap();
+        let mut back: Pending = serde_json::from_str(&text).unwrap();
+        assert!(back.dismissed);
+        back.dismissed = false;
+        assert!(back.waiting());
+        // Dismissed again while put away, it is forgotten.
+        assert!(!back.dismiss());
+        assert!(back.dismiss());
+        // A build that failed or is still being made has no file to keep.
+        assert!(Pending::default().dismiss());
+        let mut failed = Pending {
+            failed: Some("The build failed.".into()),
+            ..Pending::default()
+        };
+        assert!(failed.dismiss());
+        // A record written before this (1.1.1's) reads as not put away.
+        let old: Pending = serde_json::from_str(r#"{"tag":"v1.1.1","mods":[],"asked":1}"#).unwrap();
+        assert!(!old.dismissed);
+        assert_eq!(stop_request("abc"), r#"{"device":"abc"}"#);
+    }
+
+    #[test]
+    fn a_waiting_build_says_whose_builds_it_waits_for() {
+        let said = |ahead| waiting_line(ahead, 4);
+        assert_eq!(
+            said(Some(12)),
+            "In line: 12 other players' builds are ahead of yours (4 min so far)."
+        );
+        assert_eq!(
+            said(Some(1)),
+            "In line: 1 other player's build is ahead of yours (4 min so far)."
+        );
+        assert_eq!(
+            said(Some(0)),
+            "Yours is next: waiting for a free machine (4 min so far)."
+        );
+        // A service that does not say how many (one set up before 1.1.2).
+        assert!(said(None).starts_with("In line for a free machine"));
+    }
+
+    /// The Catalog's row tags say the times the Mods page says.
+    #[test]
+    fn the_catalogs_row_tags_give_the_build_times() {
+        assert_eq!(OLDER_TAG, format!("OLDER · {USUAL_MINUTES} MIN"));
+        assert_eq!(
+            OLDER_FULL_TAG,
+            format!("OLDER · {} MIN", FULL_MINUTES.replace(" to ", "-"))
+        );
+    }
+
+    #[test]
+    fn the_mods_page_says_how_long_a_build_takes_now() {
+        let line = building_line(3, false);
+        assert_eq!(line, "Building: 3 min so far, usually about 5.");
+        let note = build_note(false);
+        assert!(note.contains("about 5 minutes, longer when"), "{note}");
+        assert!(note.contains("or no time if someone built"));
+        // The whole game's compile is no longer what a player waits for.
+        assert!(!note.contains("30 to 60"), "{note}");
+        assert!(!line.contains("30 to 60"), "{line}");
+    }
+
+    /// A build with an older mod that needs the whole game compiled is that long, and the page
+    /// says which mod makes it so before Build is tapped; one without such a mod is 5 minutes.
+    #[test]
+    fn a_mod_that_needs_the_whole_game_makes_the_whole_build_long_and_is_named() {
+        let list = older_in(
+            r#"{"engine":"e","mods":{
+                "zoom":{"version":"2.0.0","sha256":"x","route":"fast"},
+                "viahorizon":{"version":"0.8.8-dev","sha256":"y","route":"full"},
+                "Bad":{"version":"1","route":"full"}}}"#,
+        );
+        assert_eq!(list.len(), 2, "an id the service refuses is not listed");
+        assert!(!list["zoom"].full && list["viahorizon"].full);
+        let fast = ["zoom@2.0.0".to_owned(), "jei@1.0".to_owned()];
+        assert!(needs_full_in(&list, &fast).is_empty());
+        let mixed = ["zoom@2.0.0".to_owned(), "viahorizon@0.8.8-dev".to_owned()];
+        assert_eq!(needs_full_in(&list, &mixed), ["viahorizon"]);
+        assert_eq!(
+            full_line(&["ViaHorizon".to_owned()]),
+            "This build takes 30 to 60 minutes: ViaHorizon needs the whole game built. \
+             Without it, a build takes about 5."
+        );
+        assert!(full_line(&["A".to_owned(), "B".to_owned()]).contains("A and B need the whole"));
+        assert!(build_note(true).contains("It takes 30 to 60 minutes, longer when"));
+        assert_eq!(
+            building_line(12, true),
+            "Building: 12 min so far, usually 30 to 60."
+        );
+    }
+
+    /// The older mods' Catalog entries are an index the catalog reads by the registry's own
+    /// rules (one refused entry would empty the whole catalog), one entry for each mod the
+    /// release builds, in its version.
+    #[test]
+    fn the_older_mods_catalog_is_an_index_the_catalog_reads() {
+        let index = horizon_mod_package::index::Index::parse(&older_catalog())
+            .expect("older-catalog.json is not an index the catalog reads");
+        let listed: std::collections::BTreeSet<&String> =
+            index.projects.iter().map(|p| &p.id).collect();
+        let built: std::collections::BTreeSet<&String> = older().keys().collect();
+        assert_eq!(listed, built, "the catalog's older mods are the release's");
+        for p in &index.projects {
+            assert_eq!(p.versions.len(), 1, "{}", p.id);
+            assert_eq!(p.versions[0].version, older()[&p.id].version, "{}", p.id);
+            assert_eq!(p.versions[0].game, "26.3", "{}", p.id);
+            assert!(
+                !p.summary.trim().is_empty() && !p.authors.is_empty(),
+                "{}",
+                p.id
+            );
+        }
+    }
+
+    /// Each older mod's page says more than its one-line summary (the owner's word on 1.1.2's
+    /// tests): what it does, then how it is used on a phone or what to know about it, under
+    /// headings the page shows. Only a mod whose author lists parts not made yet is marked
+    /// unfinished.
+    #[test]
+    fn every_older_mods_page_has_its_own_description() {
+        use crate::catalog_page::{Line, Unfinished, lines, unfinished};
+        let index = horizon_mod_package::index::Index::parse(&older_catalog()).unwrap();
+        for p in &index.projects {
+            let text = &p.description;
+            assert!(text.len() >= 200, "{}: {} bytes", p.id, text.len());
+            // The page drops anything in angle brackets as markup: `/wp add <name>` lost its name.
+            assert!(!text.contains('<'), "{}", p.id);
+            let page = lines(text);
+            let heads: Vec<&str> = page
+                .iter()
+                .filter_map(|line| match line {
+                    Line::Heading(words) => Some(words.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                heads
+                    .iter()
+                    .any(|h| ["On a phone", "Good to know", "Not yet ported"].contains(h)),
+                "{}: {heads:?}",
+                p.id
+            );
+            // No Markdown marks are left on the page.
+            for line in &page {
+                if let Line::Text(words) | Line::Item(words) = line {
+                    assert!(
+                        !words.contains("**") && !words.contains('`'),
+                        "{}: {words}",
+                        p.id
+                    );
+                }
+            }
+            let expected = (p.id == "held_item_info").then_some(Unfinished::Parts);
+            assert_eq!(unfinished(text), expected, "{}", p.id);
+        }
+    }
+
+    /// Every older mod the Catalog lists installs: its file passes the very check the Catalog
+    /// makes before it installs one (`check_file`: size, SHA-256, and that the file says of
+    /// itself what the index lists). In 1.1.2's tests the owner's iPhone refused every one ("its
+    /// pack format native-1/... isn't what the index lists"): the index said `older-format`.
+    /// The files this repository keeps always; with `HORIZON_OLDER_FILES` (a folder of the
+    /// others, as tools/older_files.py fetches them in ios-guard) every one.
+    #[test]
+    fn every_older_mod_file_passes_the_catalogs_install_check() {
+        use horizon_mod_package::index::{Index, Trust, check_file};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let index = Index::parse(&older_catalog()).unwrap();
+        let fetched = std::env::var_os("HORIZON_OLDER_FILES").map(std::path::PathBuf::from);
+        let mut checked = 0;
+        for p in &index.projects {
+            let v = &p.versions[0];
+            // `native-1/<horizon>/<mixins>`, two full revisions.
+            assert_eq!(
+                v.api.len(),
+                "native-1/".len() + 40 + 1 + 40,
+                "{}: {}",
+                p.id,
+                v.api
+            );
+            assert!(v.api.starts_with("native-1/"), "{}: {}", p.id, v.api);
+            let kept = root.join("packaging/ios/older-bundles").join(&v.file.name);
+            let path = if kept.is_file() {
+                kept
+            } else if let Some(dir) = &fetched {
+                dir.join(&v.file.name)
+            } else {
+                continue;
+            };
+            let trust = check_file(&index, p, v, &path).unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            assert!(matches!(trust, Trust::Unsigned), "{}", p.id);
+            checked += 1;
+        }
+        let all = if fetched.is_some() {
+            index.projects.len()
+        } else {
+            13
+        };
+        assert!(
+            checked >= all,
+            "{checked} of {} checked",
+            index.projects.len()
+        );
+    }
+
+    /// A file this repository keeps for the catalog is the one its entry names: its size and
+    /// SHA-256, and an older bundle of that mod in that version.
+    #[test]
+    fn the_packaged_older_mods_are_the_files_their_entries_name() {
+        use sha2::Digest;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let index = horizon_mod_package::index::Index::parse(&older_catalog()).unwrap();
+        let mut packaged = 0;
+        for p in &index.projects {
+            let file = &p.versions[0].file;
+            if !file.url.starts_with("https://raw.githubusercontent.com/") {
+                continue;
+            }
+            let path = root.join("packaging/ios/older-bundles").join(&file.name);
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(bytes.len() as u64, file.size, "{}", p.id);
+            let digest: String = sha2::Sha256::digest(&bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(digest, file.sha256, "{}", p.id);
+            let bundle = horizon_mod_package::index::native::legacy::Bundle::read(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}", p.id));
+            assert_eq!(bundle.manifest.id, p.id);
+            assert_eq!(bundle.manifest.version, p.versions[0].version);
+            packaged += 1;
+        }
+        assert!(packaged >= 12, "only {packaged} packaged mods");
+    }
+
+    /// The app's key for a build is the service's (worker.test.mjs's build of these mods).
+    #[test]
+    fn a_builds_key_is_the_services() {
+        let mods = ["appleskin@3.0.1".to_owned(), "waymap@1.2.0".to_owned()];
+        assert_eq!(
+            build_key("v1.1.0-shared-worlds-mods", &mods),
+            "ba70882d6f53e8e4d6c2b19a"
+        );
+    }
+
+    /// A stop's answer is read as the service gives it, and what the page says follows it: a
+    /// final answer ends the tries, anything else is asked again.
+    #[test]
+    fn a_stop_is_asked_until_its_answer_is_final() {
+        let stopped = serde_json::json!({ "stopped": true }).to_string();
+        assert_eq!(read_stop(&stopped), Some(Stop::Stopped));
+        let why = "The build is just starting.";
+        let early = serde_json::json!({ "stopped": false, "again": true, "why": why });
+        assert_eq!(read_stop(&early.to_string()), Some(Stop::Again));
+        let shared = "Another player is waiting for this build too.";
+        let goes = serde_json::json!({ "stopped": false, "why": shared });
+        assert_eq!(
+            read_stop(&goes.to_string()),
+            Some(Stop::GoesOn(shared.to_owned()))
+        );
+        // A refusal or no answer at all: asked again.
+        assert_eq!(
+            read_stop(r#"{"error":"GitHub did not stop the build (500)."}"#),
+            None
+        );
+        assert_eq!(read_stop("<html>"), None);
+        // What the page says.
+        assert_eq!(
+            stop_line(&Stop::Stopped),
+            ("The build was stopped.".to_owned(), false)
+        );
+        let (line, warning) = stop_line(&Stop::GoesOn(shared.to_owned()));
+        assert!(line.ends_with(shared) && warning, "{line}");
+        let (made, warning) = stop_line(&Stop::GoesOn("The build has ended.".to_owned()));
+        assert!(made.contains("already been made") && !warning, "{made}");
+        assert_eq!(stop_line(&Stop::Again).0, STOPPING);
+        // Soon at first, then less often, for about nine minutes; then at the next starts.
+        assert_eq!(STOP_WAITS[0], 0);
+        assert!(STOP_WAITS.windows(2).all(|w| w[0] <= w[1]));
+        let total: u64 = STOP_WAITS.iter().sum();
+        assert!((480..=720).contains(&total), "{total}");
+        assert!(STOP_FOR >= total);
+    }
+
+    /// The release's own list reads, and names only mods the service takes.
+    #[test]
+    fn the_releases_older_mods_list_reads() {
+        let list = older();
+        assert!(!list.is_empty(), "packaging/ios/older-mods.json has no mod");
+        for (id, older) in list {
+            assert!(names_a_mod(id, &older.version), "{id}@{}", older.version);
+        }
+        // Left out by the owner: never offered.
+        for out in [
+            "toggle_sprint",
+            "eatinganimation",
+            "serverify",
+            "fence_perch",
+        ] {
+            assert!(!list.contains_key(out), "{out}");
+        }
     }
 }

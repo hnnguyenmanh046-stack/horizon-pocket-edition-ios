@@ -1753,6 +1753,8 @@ struct Game<'a> {
     /// The offer of the Starling folder in shared storage (game/files_offer.rs).
     #[cfg(target_os = "android")]
     files_offer: files_offer::FilesOffer,
+    /// The mods' keys a touch button or a controller holds (game/mod_keys.rs).
+    mod_keys: mod_keys::ModKeys,
     #[cfg(any(target_os = "android", target_os = "ios"))]
     update_offer: update_offer::UpdateOffer,
     #[cfg(target_os = "android")]
@@ -1870,6 +1872,14 @@ struct Game<'a> {
     /// The open world is shared behind an invite code (game/network/friends.rs).
     #[cfg(feature = "friends")]
     friends: Option<friends::Sharing>,
+    /// A shared world this window plays, hosts or waits on (game/shared_worlds.rs).
+    shared: Option<shared_worlds::Shared>,
+    /// Voice chat in a shared world (`game/voice.rs`).
+    voice: voice::Voice,
+    /// A shared world's server thread: its checkpoints and its freeze (game/shared_worlds.rs).
+    shared_host: Option<std::sync::Arc<horizon_shared_worlds::session::Hosting>>,
+    /// A shared world's server thread: guests' messages for the window.
+    shared_inbox: Option<shared_worlds::Inbox>,
     /// The Social Interactions screen and the players whose chat is hidden (game/network/social.rs).
     social: social::Social,
     world_options: Option<lan_screen::WorldOptions>,
@@ -4675,13 +4685,34 @@ impl Game<'_> {
         // MinecraftServer.tickServer's countdown, then autoSave: three
         // hundred seconds of ticks at the rate the server runs at now.
         self.ticks_until_autosave -= 1;
+        // A shared world's owner chose another pace for its backups: the wait under way is
+        // worked out again (never longer than what is left of the new one).
+        if self
+            .shared_host
+            .as_ref()
+            .is_some_and(|hosting| hosting.backup_every_changed())
+        {
+            self.ticks_until_autosave = self.next_autosave_interval();
+        }
         self.autosaving = self.ticks_until_autosave <= 0;
         if let Some(serving) = &self.serving {
             serving.set_saving(self.autosaving);
         }
         if self.autosaving {
-            span("autosave", || self.save_game_with(false))?;
-            self.ticks_until_autosave = self.next_autosave_interval();
+            // A shared world's host takes a checkpoint instead: saved, copied and uploaded.
+            let soon = match self.shared_host.clone() {
+                Some(hosting) => !self.shared_checkpoint(&hosting)?,
+                None => {
+                    span("autosave", || self.save_game_with(false))?;
+                    false
+                }
+            };
+            // A checkpoint put off is tried again in ten seconds.
+            self.ticks_until_autosave = if soon {
+                200
+            } else {
+                self.next_autosave_interval()
+            };
             if let Some(serving) = &self.serving {
                 serving.set_saving(false);
             }
@@ -4930,6 +4961,8 @@ impl Game<'_> {
         self.draw_whats_new(batch);
         self.draw_update_offer(batch);
         self.draw_catalog(batch);
+        // Horizon PE: the virtual mouse's pointer, over them.
+        self.draw_pointer_over_cards(batch);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn draw_phone_offers(&mut self, _batch: &mut HudBatch) {}
@@ -9694,6 +9727,9 @@ impl Game<'_> {
                         if self.screen == Screen::WorldOptions {
                             self.world_options_drag();
                         }
+                        if self.screen == Screen::Friends {
+                            self.voice_page_drag();
+                        }
                         if self.screen == Screen::Creative {
                             let (_, oy) = Self::creative_origin(&b);
                             self.creative_screen.drag_scrollbar(self.cursor.1 - oy);
@@ -10143,6 +10179,8 @@ impl Game<'_> {
                         Screen::Friends if pressed && button == MouseButton::Left => {
                             self.friends_screen_click()
                         }
+                        // A slider of voice chat's page let go.
+                        Screen::Friends if button == MouseButton::Left => self.voice_page_release(),
                         Screen::Social if pressed && button == MouseButton::Left => {
                             self.social_click()
                         }
@@ -11332,6 +11370,7 @@ impl<'a> Game<'a> {
             imports: Default::default(),
             #[cfg(target_os = "android")]
             files_offer: Default::default(),
+            mod_keys: Default::default(),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             update_offer: Default::default(),
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -11387,6 +11426,10 @@ impl<'a> Game<'a> {
             game_tests: game_tests::GameTests::default(),
             #[cfg(feature = "friends")]
             friends: None,
+            shared: None,
+            voice: voice::Voice::new(),
+            shared_host: None,
+            shared_inbox: None,
             social: Default::default(),
             debug_keys: Default::default(),
             debug_charts: Default::default(),

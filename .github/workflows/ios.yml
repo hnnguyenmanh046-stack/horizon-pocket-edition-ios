@@ -29,6 +29,10 @@ on:
         description: "Catalog mods to compile in (id@version, commas: zoom@1.0.0,gamma@1.2.0); keeps the .ipa"
         type: string
         default: ""
+      older_mods:
+        description: "Of `mods`, the player's older-format mods (ids, spaces): listed apart in the app"
+        type: string
+        default: ""
   workflow_call:
     inputs:
       deliver:
@@ -38,6 +42,9 @@ on:
         type: string
         default: ""
       catalog_mods:
+        type: string
+        default: ""
+      older_mods:
         type: string
         default: ""
       artifact:
@@ -105,6 +112,16 @@ jobs:
           # The registry is asked only for a mod that is not in native-mods/: without it, those are all there are.
           curl -fsSL --retry 3 https://horizon-rust.github.io/horizon-mods/index.json -o "$RUNNER_TEMP/index.json" \
             || cp packaging/ios/registry/index.json "$RUNNER_TEMP/index.json"
+          # And the older-format mods a player may add (packaging/ios/registry/older.json: the
+          # registry lists that format no more), each from its author's release.
+          python3 - "$RUNNER_TEMP/index.json" packaging/ios/registry/older.json <<'PY'
+          import json, sys
+          index_path, older_path = sys.argv[1:]
+          index = json.load(open(index_path, encoding='utf-8'))
+          have = {p['id'] for p in index['projects']}
+          index['projects'] += [p for p in json.load(open(older_path, encoding='utf-8'))['projects'] if p['id'] not in have]
+          json.dump(index, open(index_path, 'w', encoding='utf-8'))
+          PY
           python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/native" ${MODS//,/ }
           python3 tools/ios_native_mods.py info "$RUNNER_TEMP/native" "$GITHUB_SHA" > "$RUNNER_TEMP/native-mods.json"
       - name: Install Rust
@@ -225,17 +242,6 @@ jobs:
         run: |
           export HORIZON_IOS_BUILD_COMMIT="$GITHUB_SHA"
           cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game
-      # This port's code and Starling's must be warning-free on iOS; the vendored UIKit backend and
-      # registry crates are shown, not failed on.
-      - name: Lint the game for iOS
-        if: ${{ always() && !inputs.mods && !inputs.catalog_mods }}
-        run: |
-          cargo clippy --keep-going --target "$IOS_TARGET" -p horizon-ios-game \
-            --message-format short 2>&1 | tee clippy.log || true
-          if grep -E '^(crates|launcher)/[^:]+:[0-9]+:[0-9]+: (warning|error)' clippy.log; then
-            echo '::error::clippy found the problems above in the game'
-            exit 1
-          fi
       - name: Keep the lockfile the build resolved
         if: ${{ always() && !inputs.mods && !inputs.catalog_mods }}
         run: |
@@ -273,6 +279,8 @@ jobs:
           python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
             --minecraft .local/ios-cache/minecraft --work /Volumes/StarlingPrep/work
       - name: Bundle it
+        env:
+          OLDER_MODS: ${{ inputs.older_mods }}
         run: |
           set -euo pipefail
           command -v xcodegen >/dev/null || brew install xcodegen
@@ -299,6 +307,19 @@ jobs:
           # the Mods page and crash reports name these mods.
           if [ -f "$RUNNER_TEMP/native-mods.json" ]; then
             cp "$RUNNER_TEMP/native-mods.json" "$app/native-mods.json"
+          fi
+          # The player's older-format mods, in a list of their own (the mod builder writes the
+          # same): the next build asks for them again, the edition's own are not asked for.
+          if [ -n "$OLDER_MODS" ] && [ -f "$app/native-mods.json" ]; then
+            python3 - "$app/native-mods.json" "$app/built-older-mods.json" "$OLDER_MODS" <<'PY'
+          import json, sys
+          edition_path, older_path, older = sys.argv[1], sys.argv[2], set(sys.argv[3].split())
+          built = json.load(open(edition_path, encoding='utf-8'))
+          mine = [m for m in built['mods'] if m['id'] in older]
+          built['mods'] = [m for m in built['mods'] if m['id'] not in older]
+          json.dump(built, open(edition_path, 'w', encoding='utf-8'))
+          json.dump({'mods': mine}, open(older_path, 'w', encoding='utf-8'))
+          PY
           fi
           # The catalog mods' packages, beside the program: the engine reads a built mod's manifest
           # and content there (horizon-native-mods/<id>/), and refuses the mod without it.
@@ -353,6 +374,43 @@ jobs:
           retention-days: ${{ inputs.retention || 30 }}
           if-no-files-found: error
 
+  # This port's code and Starling's must be warning-free on iOS; the vendored UIKit backend and
+  # registry crates are shown, not failed on. On a Mac of its own beside the build: clippy compiles
+  # in its own (check) mode and reuses none of the build's, so the .ipa waited 18 minutes for it
+  # in the same job and now does not; the run still fails on what it finds.
+  lint:
+    needs: stage
+    if: ${{ !cancelled() && (needs.stage.result == 'success' || needs.stage.result == 'skipped') && !inputs.mods && !inputs.catalog_mods }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      IOS_TARGET: aarch64-apple-ios
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the Apple toolchain
+        run: bash tools/ci/ios-toolchain.sh
+      - name: Install Rust and its iOS standard library
+        run: |
+          bash tools/ci/rustup_install.sh --profile minimal --component clippy --target "$IOS_TARGET"
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios-lint-${{ env.IOS_TARGET }}
+          cache-on-failure: true
+      - name: Lint the game for iOS
+        run: |
+          cargo clippy --keep-going --target "$IOS_TARGET" -p horizon-ios-game \
+            --message-format short 2>&1 | tee clippy.log || true
+          if grep -E '^(crates|launcher)/[^:]+:[0-9]+:[0-9]+: (warning|error)' clippy.log; then
+            echo '::error::clippy found the problems above in the game'
+            exit 1
+          fi
+
   simulator:
     needs: stage
     # Not for the mod builds service's builds (mod-build.yml), which a player waits on.
@@ -405,6 +463,11 @@ jobs:
             | tee "$RUNNER_TEMP/catalog-mods.json"
       - name: Build the game for the Simulator
         run: cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game
+      # It starts while the app is bundled, a head start on its own start (which took 2 to 12
+      # minutes before it took the app). Not before the build: on GitHub's Macs (3 cores, 7 GB) a
+      # Simulator started then slowed the build from 26-38 minutes to 49 (run 46580393974).
+      - name: Start the iPhone Simulator while the app is bundled
+        run: bash tools/ci/ios_simulator_smoke.sh --boot
       - name: Bundle it for the Simulator
         run: |
           set -euo pipefail

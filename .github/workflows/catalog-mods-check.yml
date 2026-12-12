@@ -30,10 +30,13 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: bash tools/ci/rustup_install.sh --profile minimal
+      # A run at a tag (each v* tag's push runs this) keeps no cache: only a run at that same tag
+      # could read it, and it would push a branch's out of GitHub's 10 GB for the repository.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: catalog-mods
           cache-on-failure: true
+          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       - name: Unpack the catalog's native mods
         run: |
           set -euo pipefail

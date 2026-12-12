@@ -82,21 +82,22 @@ impl Game<'_> {
         &self,
     ) -> horizon_client::android_controls::pocket::HoldTarget {
         use horizon_client::android_controls::pocket::HoldTarget;
+        // Another player is a creature of the kind "minecraft:player": a hold fights it as it
+        // fights a monster (`HoldTarget::creature`).
         if let Some(hit) = self.crosshair_entity_hit() {
             return match self.mobs.iter().find(|mob| mob.id as i32 == hit.id) {
-                Some(mob) if mob.is_enemy() => HoldTarget::Monster(hit.id),
-                Some(_) => HoldTarget::Living(hit.id),
+                Some(mob) => {
+                    let player = &*mob.kind.id == "minecraft:player";
+                    HoldTarget::creature(hit.id, mob.is_enemy(), player)
+                }
                 None => HoldTarget::Thing,
             };
         }
         // "Hitbox size": the creature the crosshair just misses is held on as if it were on it.
         if let Some((index, _)) = self.wide_attack_hit() {
             let mob = &self.mobs[index];
-            return if mob.is_enemy() {
-                HoldTarget::Monster(mob.id as i32)
-            } else {
-                HoldTarget::Living(mob.id as i32)
-            };
+            let player = &*mob.kind.id == "minecraft:player";
+            return HoldTarget::creature(mob.id as i32, mob.is_enemy(), player);
         }
         if self.pick().is_some() {
             HoldTarget::Block

@@ -825,12 +825,24 @@ impl Game<'_> {
         self.playing()
     }
     /// A mod's setting `key`.
+    ///
+    /// Horizon PE: a mod of the older format registers no settings, and the engine reads and
+    /// keeps only a registered one: what such a mod kept was dropped, and it started with its
+    /// defaults every time (issue 16). A key the mod did not register is read from, and kept
+    /// in, its own folder as it always was (`old_mod_settings`).
     pub(in crate::game) fn native_setting(&self, mod_id: &str, key: &str) -> Option<String> {
+        use horizon_client::old_mod_settings as old;
         self.setting(mod_id, key)
+            .or_else(|| old::read(&old::folder(&Self::game_dir(), mod_id), key))
     }
     /// Keeps a mod's setting `key`.
     pub(in crate::game) fn native_set_setting(&self, mod_id: &str, key: &str, value: &str) {
-        self.set_setting(mod_id, key, value);
+        use horizon_client::old_mod_settings as old;
+        if mod_api::__private::setting(mod_id, key).is_some() {
+            self.set_setting(mod_id, key, value);
+        } else {
+            old::store(&old::folder(&Self::game_dir(), mod_id), key, value);
+        }
     }
     /// The key the player chose for a mod's key `name`, else `default` (`key.keyboard.z`).
     pub(in crate::game) fn native_mod_key(

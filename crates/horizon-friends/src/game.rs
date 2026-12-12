@@ -31,7 +31,9 @@ struct Invites;
 
 impl Resolver for Invites {
     fn is_code(&self, code: &str, full: bool) -> bool {
-        match parse(code) {
+        // A shared world's address names its host's public tunnels after the code
+        // (`with_tunnels`): the code is what comes before them, here and below.
+        match parse(crate::split_tunnels(code).0) {
             Some(Parsed::Long(_)) => true,
             Some(Parsed::Short(_)) => !full,
             None => false,
@@ -39,7 +41,7 @@ impl Resolver for Invites {
     }
 
     fn nameplate(&self, code: &str) -> Option<String> {
-        match parse(code) {
+        match parse(crate::split_tunnels(code).0) {
             Some(Parsed::Short(c)) => Some(c.nameplate),
             _ => None,
         }
@@ -48,7 +50,7 @@ impl Resolver for Invites {
     /// The relay is kept beside the addresses: two hosts on other networks can
     /// share a private address and the fixed direct port.
     fn public_part(&self, code: &str) -> String {
-        match parse(code) {
+        match parse(crate::split_tunnels(code).0) {
             Some(Parsed::Short(code)) => code.nameplate,
             Some(Parsed::Long(invite)) => {
                 let relay = invite
@@ -71,15 +73,28 @@ impl Resolver for Invites {
         relay: Option<String>,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Opened, String> {
+        crate::note_join_path(0);
         progress(Progress::Finding);
+        let (code, tunnels) = crate::split_tunnels(code);
         let tunnel = guest::join(&GuestConfig {
             code: code.to_owned(),
             relay,
             protocol: PROTOCOL_VERSION,
             game: VANILLA_VERSION.to_owned(),
             path: PathMode::from_env(),
+            stun: crate::stun::servers_from_env(),
+            tunnels,
         })
         .map_err(|e| e.to_string())?;
+        crate::note_join_path(if tunnel.tunneled {
+            2
+        } else if tunnel.udp {
+            4
+        } else if tunnel.direct {
+            1
+        } else {
+            3
+        });
         progress(Progress::Connected {
             direct: tunnel.direct,
         });

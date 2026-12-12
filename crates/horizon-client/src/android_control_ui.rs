@@ -90,6 +90,9 @@ pub struct TouchUi {
     latched_modifiers: std::collections::HashSet<KeyCode>,
     relative: Option<RelativeTouch>,
     relative_click: Option<bool>,
+    /// Horizon PE: the second finger beside the virtual mouse's own, and where it last was
+    /// down the screen (`relative_scroll`).
+    relative_second: Option<(u64, f32)>,
     pub keyboard: Option<Keyboard>,
     gesture: Option<(u64, [f32; 2], [f32; 2], bool)>,
     pointer_drag: Option<u64>,
@@ -154,6 +157,7 @@ impl Default for TouchUi {
             latched_modifiers: std::collections::HashSet::new(),
             relative: None,
             relative_click: None,
+            relative_second: None,
             keyboard: None,
             gesture: None,
             pointer_drag: None,
@@ -169,10 +173,13 @@ impl Default for TouchUi {
 
 /// Horizon PE: where the Buttons tab's "Hotbar Size" card starts: right under the button
 /// scale's card, the two sizes together, and under them the row that puts both back
-/// ([`RESET_SIZES_Y`]). The tab's rows stand two steps lower for them.
+/// ([`RESET_SIZES_Y`]), then the hotbar magnifier's switch ([`HOTBAR_MAGNIFIER_Y`]). The tab's
+/// rows stand three steps lower for them.
 const HOTBAR_SIZE_Y: f32 = 72.0;
 /// Horizon PE: where the Buttons tab's "Reset Sizes" row starts.
 const RESET_SIZES_Y: f32 = 126.0;
+/// Horizon PE: where the Buttons tab's "Hotbar Magnifier" row starts, under "Reset Sizes".
+const HOTBAR_MAGNIFIER_Y: f32 = 180.0;
 
 /// Horizon PE: the slot width (millimetres) the "Hotbar Size" slider means with a finger at `x`,
 /// its card starting at `cx` and `cw` wide.
@@ -233,6 +240,8 @@ pub enum InGameMenuAction {
     SetHotbarSize(f32),
     /// Horizon PE: the buttons and the hotbar back at the sizes they come with.
     ResetSizes,
+    /// Horizon PE: the hotbar's magnifier on or off (`Settings::hotbar_magnifier`).
+    ToggleHotbarMagnifier,
     TriggerKey(KeyCode),
     OpenKeyboard,
     /// Kill the game process now (no save, no shutdown sequence).
@@ -881,6 +890,7 @@ impl TouchUi {
         self.slider_pending = None;
         self.relative = None;
         self.relative_click = None;
+        self.relative_second = None;
         self.slider_gesture = None;
         self.sensitivity_dragging = false;
         self.pointer_size_dragging = false;
@@ -892,6 +902,39 @@ impl TouchUi {
     pub fn cancel_relative(&mut self) {
         self.relative = None;
         self.relative_click = None;
+        self.relative_second = None;
+    }
+    /// Horizon PE: a second finger beside the virtual mouse's own. Two fingers moved together
+    /// scroll what the pointer is on, as on a trackpad: the pointer stays where it is while
+    /// both are down, and lifting either clicks nothing. How far `id` moved down the screen
+    /// since its last event, when it is that second finger; None when it is the pointer's own
+    /// finger, or no finger holds the pointer.
+    pub fn relative_scroll(&mut self, id: u64, point: [f32; 2], phase: TouchPhase) -> Option<f32> {
+        let owner = self.relative.as_ref()?.id;
+        if id == owner {
+            return None;
+        }
+        match phase {
+            TouchPhase::Started => {
+                self.relative_second = Some((id, point[1]));
+                Some(0.0)
+            }
+            TouchPhase::Moved => {
+                let (second, last) = self.relative_second.as_mut()?;
+                if *second != id {
+                    return Some(0.0);
+                }
+                let moved = point[1] - *last;
+                *last = point[1];
+                Some(moved)
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if self.relative_second.is_some_and(|(second, _)| second == id) {
+                    self.relative_second = None;
+                }
+                Some(0.0)
+            }
+        }
     }
     pub fn owns_relative(&self, id: u64) -> bool {
         self.relative.as_ref().is_some_and(|t| t.id == id)
@@ -924,6 +967,8 @@ impl TouchUi {
             1.0
         };
         if phase == TouchPhase::Started && self.relative.is_none() {
+            // Horizon PE: a new pointer finger has no second finger beside it yet.
+            self.relative_second = None;
             self.relative = Some(RelativeTouch {
                 id,
                 origin: point,
@@ -934,9 +979,22 @@ impl TouchUi {
                 right_sent: false,
             });
         }
+        let scrolling = self.relative_second.is_some();
         let Some(touch) = self.relative.as_mut().filter(|t| t.id == id) else {
             return cursor;
         };
+        // Horizon PE: while a second finger scrolls (`relative_scroll`) the pointer stays, and
+        // this touch is no click any more.
+        if scrolling {
+            touch.dragged = true;
+            touch.last = point;
+            touch.cursor = cursor;
+            if phase == TouchPhase::Ended {
+                self.relative = None;
+                self.relative_second = None;
+            }
+            return cursor;
+        }
         if (touch.cursor[0] - cursor[0]).abs() > 1.0 || (touch.cursor[1] - cursor[1]).abs() > 1.0 {
             touch.cursor = cursor;
         }
@@ -2899,14 +2957,17 @@ impl TouchUi {
                     let size = hotbar_size_at(p[0], cx, cw);
                     return Some(InGameMenuAction::SetHotbarSize(size));
                 }
-                if inside([cx, body_y + 342., cw, 46.]) {
+                if inside([cx, body_y + 396., cw, 46.]) {
                     return Some(InGameMenuAction::ToggleOffhandButton);
                 }
-                if inside([cx, body_y + 396., cw, 46.]) {
+                if inside([cx, body_y + 450., cw, 46.]) {
                     return Some(InGameMenuAction::ToggleShieldButton);
                 }
                 if inside([cx, body_y + RESET_SIZES_Y, cw, 46.]) {
                     return Some(InGameMenuAction::ResetSizes);
+                }
+                if inside([cx, body_y + HOTBAR_MAGNIFIER_Y, cw, 46.]) {
+                    return Some(InGameMenuAction::ToggleHotbarMagnifier);
                 }
                 // Tab 3: Buttons & Layout Options
                 let row_h = 46.0;
@@ -2918,13 +2979,13 @@ impl TouchUi {
                     let t = ((p[0] - sl_x) / sl_w).clamp(0.0, 1.0);
                     return Some(InGameMenuAction::SetButtonScale(0.50 + t * 1.50));
                 }
-                if inside([cx, body_y + 18.0 + step * 3.0, cw, row_h]) {
+                if inside([cx, body_y + 18.0 + step * 4.0, cw, row_h]) {
                     return Some(InGameMenuAction::ToggleLeftHanded);
                 }
-                if inside([cx, body_y + 18.0 + step * 4.0, cw, row_h]) {
+                if inside([cx, body_y + 18.0 + step * 5.0, cw, row_h]) {
                     return Some(InGameMenuAction::ToggleSprintMode);
                 }
-                if inside([cx, body_y + 18.0 + step * 5.0, cw, row_h]) {
+                if inside([cx, body_y + 18.0 + step * 6.0, cw, row_h]) {
                     return Some(InGameMenuAction::ToggleInventoryControls);
                 }
             }
@@ -3235,8 +3296,8 @@ impl TouchUi {
             0 => 502.0,
             1 => 430.0,
             2 => 470.0,
-            // Horizon PE: with the hotbar size slider's card among the rows.
-            3 => 458.0,
+            // Horizon PE: with the hotbar size slider's card and the magnifier's row among the rows.
+            3 => 512.0,
             _ => 340.0,
         };
         let max_scroll = (content_height - body_h).max(0.0);
@@ -4010,7 +4071,15 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 342.,
+                    body_y + HOTBAR_MAGNIFIER_Y,
+                    "Hotbar Magnifier",
+                    "Show the picked slot bigger above the hotbar",
+                    Some(settings.hotbar_magnifier),
+                    None,
+                );
+                draw_toggle_row(
+                    &mut ui,
+                    body_y + 396.,
                     "Offhand Button",
                     "Show the swap-hands button",
                     Some(settings.offhand_button),
@@ -4018,7 +4087,7 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 396.,
+                    body_y + 450.,
                     "Separate Shield Button",
                     "Off uses crouching to raise the shield",
                     Some(settings.shield_button),
@@ -4088,7 +4157,7 @@ impl TouchUi {
                 ui.border(sc_thumb_x - 7.0, sc_sl_y - 4.0, 14.0, 14.0, 7.0, text_c);
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 18.0 + step * 3.0,
+                    body_y + 18.0 + step * 4.0,
                     "Left-Handed Layout",
                     "Mirror movement and action buttons horizontally",
                     Some(settings.left_handed),
@@ -4096,7 +4165,7 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 18.0 + step * 4.0,
+                    body_y + 18.0 + step * 5.0,
                     "Toggle Sprint",
                     "Latch sprint on tap instead of holding",
                     Some(settings.sprint_toggle || settings.toggle_sprint),
@@ -4104,7 +4173,7 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 18.0 + step * 5.0,
+                    body_y + 18.0 + step * 6.0,
                     "Inventory Walk Controls",
                     "Keep movement controls active while inventory is open",
                     Some(settings.inventory_controls),
@@ -4546,6 +4615,21 @@ impl TouchUi {
     }
 }
 
+/// Horizon PE: whether the layout editor shows built-in control `c` and lets it be picked: one
+/// of what this app has (`TouchControls::in_app`: voice chat, a zoom or waypoint mod built in),
+/// shown, or hidden while the editor shows hidden ones. GoyControl's style has its joystick only.
+fn hud_editor_lists(
+    tc: &crate::android_controls::TouchControls,
+    ed: &crate::android_controls::Editor,
+    c: crate::android_controls::Control,
+) -> bool {
+    use crate::android_controls::{Control, ControlStyle};
+    if tc.settings.control_style == ControlStyle::GoyControl && c != Control::Move {
+        return false;
+    }
+    tc.in_app(c) && (tc.visible(c) || ed.show_hidden)
+}
+
 fn push_undo_snapshot(
     ed: &mut crate::android_controls::Editor,
     current: &crate::android_controls::Settings,
@@ -4959,13 +5043,10 @@ pub fn draw_hud_editor(
     // 3. Draw Built-in Controls (MCPE Style or GoyControl Joystick)
     let mut selected_rect_and_title: Option<([f32; 4], String)> = None;
     for c in Control::ALL {
-        if tc.settings.control_style == ControlStyle::GoyControl && c != Control::Move {
+        if !hud_editor_lists(tc, ed, c) {
             continue;
         }
         let vis = tc.visible(c);
-        if !vis && !ed.show_hidden {
-            continue;
-        }
         let p = tc.placement(c);
         let [nx, ny, nw, nh] = p.rect(tc.aspect());
         let [rx, ry, rw, rh] = [nx * w, ny * h, nw * w, nh * h];
@@ -8467,11 +8548,7 @@ pub fn touch_hud_editor(
         }
 
         for &c in Control::ALL.iter().rev() {
-            if tc.settings.control_style == ControlStyle::GoyControl && c != Control::Move {
-                continue;
-            }
-            let vis = tc.visible(c);
-            if !vis && !ed.show_hidden {
+            if !hud_editor_lists(tc, &ed, c) {
                 continue;
             }
             let pl = tc.placement(c);
@@ -8586,7 +8663,10 @@ mod tests {
             ),
             Some(InGameMenuAction::Close)
         );
-        assert_eq!(settings.virtual_mouse_sensitivity, 1.);
+        assert_eq!(
+            settings.virtual_mouse_sensitivity,
+            crate::android_controls::Settings::default().virtual_mouse_sensitivity
+        );
         // A deliberate horizontal drag still adjusts the slider.
         ui.hub_scroll = 0.;
         ui.floating_menu_touch(
@@ -8608,6 +8688,102 @@ mod tests {
             start,
             &mut settings,
         );
+    }
+
+    /// Horizon PE: the layout editor shows and picks only the controls of what the app has: the
+    /// zoom and waypoint buttons where a zoom or waypoint mod is built in, the microphone where
+    /// there is voice chat; hidden ones shown or not.
+    #[test]
+    fn the_layout_editor_has_only_the_controls_of_what_the_app_has() {
+        use crate::android_controls::{Control, ControlStyle, TouchControls};
+        let mut tc = TouchControls::default();
+        tc.viewport(2532, 1170);
+        tc.open_editor();
+        let lists = |tc: &TouchControls, c| hud_editor_lists(tc, tc.editor.as_ref().unwrap(), c);
+        assert!(tc.editor.as_ref().unwrap().show_hidden);
+        let extra = [
+            Control::Voice,
+            Control::Zoom,
+            Control::Waypoints,
+            Control::AddWaypoint,
+        ];
+        for c in extra {
+            assert!(!lists(&tc, c), "{c:?}");
+        }
+        assert!(lists(&tc, Control::Jump) && lists(&tc, Control::Perspective));
+        // Built in: listed, a mod on or off (hidden ones are shown to be placed).
+        tc.zoom_in_app = true;
+        tc.waypoints_in_app = true;
+        for c in [Control::Zoom, Control::Waypoints, Control::AddWaypoint] {
+            assert!(lists(&tc, c), "{c:?}");
+        }
+        assert!(!lists(&tc, Control::Voice));
+        tc.voice_in_app = true;
+        assert!(lists(&tc, Control::Voice));
+        // Without hidden ones shown: those the player hid are not listed.
+        tc.editor.as_mut().unwrap().show_hidden = false;
+        tc.settings.button_visibility[Control::Zoom as usize] = 2;
+        assert!(!lists(&tc, Control::Zoom) && lists(&tc, Control::Waypoints));
+        // GoyControl's style: its joystick only.
+        tc.editor.as_mut().unwrap().show_hidden = true;
+        tc.settings.control_style = ControlStyle::GoyControl;
+        assert!(lists(&tc, Control::Move) && !lists(&tc, Control::Jump));
+    }
+
+    /// Horizon PE: each of the Buttons tab's rows is hit where it is drawn: the Hotbar
+    /// Magnifier's under Reset Sizes, and the rows under it a step lower for it.
+    #[test]
+    fn the_buttons_tab_rows_are_hit_under_the_hotbar_magnifier() {
+        let atlas = HudAtlas::boot();
+        let mut batch = HudBatch::new(
+            [1280, 720],
+            crate::hud::GuiScale {
+                requested: 0,
+                unicode: false,
+            },
+        );
+        let (w, h, density, scale) = {
+            let ui = crate::android_control_theme::Ui::mobile(&atlas, &mut batch, (0., 0.));
+            (ui.w, ui.h, ui.density, ui.batch.scale)
+        };
+        let (_, _, _, _, _, cx, cw, top, _) = hub_metrics(w, h);
+        let point = |x: f32, y: f32| [x * density / scale, y * density / scale];
+        let mut settings = crate::android_controls::Settings::default();
+        assert!(
+            settings.hotbar_magnifier,
+            "on unless the player turns it off"
+        );
+        let rows = [
+            (RESET_SIZES_Y, InGameMenuAction::ResetSizes),
+            (HOTBAR_MAGNIFIER_Y, InGameMenuAction::ToggleHotbarMagnifier),
+            (18. + 54. * 4., InGameMenuAction::ToggleLeftHanded),
+            (18. + 54. * 5., InGameMenuAction::ToggleSprintMode),
+            (18. + 54. * 6., InGameMenuAction::ToggleInventoryControls),
+            (396., InGameMenuAction::ToggleOffhandButton),
+            (450., InGameMenuAction::ToggleShieldButton),
+        ];
+        for (id, (row_y, action)) in rows.into_iter().enumerate() {
+            let mut ui = TouchUi {
+                floating_menu: true,
+                hub_tab: 3,
+                ..Default::default()
+            };
+            // The row scrolled to where the content pane shows it.
+            ui.hub_scroll = (row_y - 100.).max(0.);
+            let p = point(cx + cw / 2., top + row_y - ui.hub_scroll + 23.);
+            let id = id as u64 + 1;
+            ui.floating_menu_touch(
+                &mut batch,
+                &atlas,
+                id,
+                TouchPhase::Started,
+                p,
+                &mut settings,
+            );
+            let ended =
+                ui.floating_menu_touch(&mut batch, &atlas, id, TouchPhase::Ended, p, &mut settings);
+            assert_eq!(ended, Some(action), "the row at {row_y}");
+        }
     }
 
     /// Starling: the hub's Launcher sits in its header between the title's line and the controls'
@@ -9092,6 +9268,36 @@ mod tests {
         assert_eq!(p, [120.0, 70.0]);
         ui.relative_touch(1, [310.0, 195.0], TouchPhase::Ended, p, size, 2.0, true);
         assert_eq!(ui.relative_click(true), None);
+    }
+    #[test]
+    fn virtual_mouse_scrolls_with_a_second_finger_and_the_pointer_stays() {
+        use TouchPhase::{Ended, Moved, Started};
+        let mut ui = TouchUi::default();
+        let cursor = [100.0, 80.0];
+        let size = [400.0, 240.0];
+        let pointer = |ui: &mut TouchUi, y: f32, phase| {
+            ui.relative_touch(1, [300.0, y], phase, cursor, size, 1.0, true)
+        };
+        let second = |ui: &mut TouchUi, y: f32, phase| ui.relative_scroll(2, [340.0, y], phase);
+        // One finger is the pointer's: it scrolls nothing, and moves the pointer.
+        assert_eq!(ui.relative_scroll(1, [300.0, 200.0], Started), None);
+        pointer(&mut ui, 200.0, Started);
+        assert_eq!(ui.relative_scroll(1, [300.0, 205.0], Moved), None);
+        assert_eq!(pointer(&mut ui, 205.0, Moved), [100.0, 85.0]);
+        // A second finger lands and both move down 30: that scrolls 30, and the pointer stays.
+        assert_eq!(second(&mut ui, 200.0, Started), Some(0.0));
+        assert_eq!(pointer(&mut ui, 235.0, Moved), cursor);
+        assert_eq!(second(&mut ui, 230.0, Moved), Some(30.0));
+        assert_eq!(second(&mut ui, 220.0, Moved), Some(-10.0));
+        // Lifting either finger clicks nothing.
+        assert_eq!(second(&mut ui, 220.0, Ended), Some(0.0));
+        pointer(&mut ui, 235.0, Ended);
+        assert_eq!(ui.relative_click(true), None);
+        // The next finger alone is the pointer's again, and a tap of it clicks.
+        assert_eq!(ui.relative_scroll(3, [300.0, 200.0], Started), None);
+        ui.relative_touch(3, [300.0, 200.0], Started, cursor, size, 1.0, true);
+        ui.relative_touch(3, [300.0, 200.0], Ended, cursor, size, 1.0, true);
+        assert_eq!(ui.relative_click(true), Some(false));
     }
     #[test]
     fn virtual_mouse_tap_hold_cancel_and_click_preference() {

@@ -866,12 +866,18 @@ pub enum Opt {
     TouchBigHotbar,
     /// Horizon PE: `touch.hotbar_mm`.
     TouchHotbarSize,
+    /// Horizon PE: `touch.hotbar_magnifier`.
+    TouchHotbarMagnifier,
     /// Horizon PE: `touch.place_one_way`.
     TouchPlaceOneWay,
     /// Horizon PE: `touch.hitbox_scale`.
     TouchHitboxScale,
     /// Horizon PE: `touch.hitbox_on_servers`.
     TouchHitboxServers,
+    /// Horizon PE: `touch.hold_attack_rate`.
+    TouchHoldAttackRate,
+    /// Horizon PE: `touch.bridge_button`.
+    TouchBridgeButton,
     TouchDynamicJoystick,
     TouchDynamicAreaX,
     TouchDynamicAreaY,

@@ -76,6 +76,8 @@ enum At {
 #[derive(Default)]
 struct Queue {
     bodies: Vec<Queued>,
+    /// How many of the first `bodies` came by the express lane ([`Outbox::push_first`]).
+    express: usize,
     end: Option<End>,
     at: At,
     /// In its thread's list of outboxes to serve.
@@ -208,6 +210,40 @@ impl Outbox {
             .post(|i| i.serve.push(slot))
             .then_some(&self.worker)
     }
+    /// Queue `body` (already counted in `pending`) ahead of everything that waits for the
+    /// thread, behind what came this way before it, and wake the thread: voice chat's lane
+    /// (`conn::PlayerSender::send_now`), whose frames are worth nothing late and have no order
+    /// with the game's packets. At most `most` wait this way: past it the oldest goes, so a
+    /// connection that doesn't keep up carries what is said now. Nothing follows an end.
+    pub(super) fn push_first(&self, body: Body, most: usize) {
+        let packet = Queued {
+            cost: charge(body.retained()),
+            body,
+            prepared: false,
+            pending: self.pending.clone(),
+        };
+        let mut q = self.queue();
+        if matches!(q.at, At::Closed) || q.end.is_some() {
+            return;
+        }
+        if q.express >= most.max(1) {
+            q.bodies.remove(0);
+            q.express -= 1;
+        }
+        let at = q.express;
+        q.bodies.insert(at, packet);
+        q.express += 1;
+        let At::Slot(slot) = q.at else {
+            return;
+        };
+        if std::mem::replace(&mut q.listed, true) {
+            return;
+        }
+        drop(q);
+        if self.worker.post(|i| i.serve.push(slot)) {
+            self.worker.wake();
+        }
+    }
     /// [`Self::push`], waking the thread at once.
     pub(super) fn send(&self, bodies: Vec<Body>, end: Option<End>) {
         if let Some(worker) = self.push(bodies, end) {
@@ -258,7 +294,10 @@ impl Outbox {
         let mut q = self.queue();
         q.listed = false;
         match room {
-            true => (std::mem::take(&mut q.bodies), q.end),
+            true => {
+                q.express = 0;
+                (std::mem::take(&mut q.bodies), q.end)
+            }
             false => (Vec::new(), q.end.filter(|e| *e == End::Close)),
         }
     }
@@ -271,6 +310,7 @@ impl Outbox {
         let mut q = self.queue();
         q.at = At::Closed;
         q.bodies = Vec::new();
+        q.express = 0;
         q.end = None;
     }
 }
@@ -1070,6 +1110,46 @@ mod tests {
         served.send(vec![body(3, 10)], None);
         assert_eq!(client.recv().unwrap().0, 3);
         assert!(served.seen.try_recv().is_err());
+    }
+    /// The express lane (voice chat): first out among what waits, in its own order, and never
+    /// more of it waiting than it may hold.
+    #[test]
+    fn the_express_lane_goes_first_and_holds_only_so_much() {
+        let pending = Arc::new(AtomicUsize::new(0));
+        let outbox = Outbox::new(pending.clone(), true).unwrap();
+        let one = charge(Body::from(vec![0u8]).retained());
+        let queue = |byte: u8, first: bool| {
+            let body = Body::from(vec![byte]);
+            pending.fetch_add(charge(body.retained()), Ordering::Relaxed);
+            if first {
+                outbox.push_first(body, 3);
+            } else {
+                let _ = outbox.push(vec![body], None);
+            }
+        };
+        queue(1, false);
+        queue(2, false);
+        for voice in 10..15 {
+            queue(voice, true);
+        }
+        // The newest three voices, oldest first, then the game's packets as they were.
+        assert_eq!(
+            outbox.queued_contents(),
+            [vec![12], vec![13], vec![14], vec![1], vec![2]]
+        );
+        // What went is no longer counted as waiting.
+        assert_eq!(pending.load(Ordering::Relaxed), 5 * one);
+        // Taken by the thread: the next voice is first again, behind none.
+        drop(outbox.take(true));
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+        queue(3, false);
+        queue(20, true);
+        queue(21, true);
+        assert_eq!(outbox.queued_contents(), [vec![20], vec![21], vec![3]]);
+        // Nothing follows an end.
+        let _ = outbox.push(Vec::new(), Some(End::Disconnect));
+        queue(22, true);
+        assert_eq!(outbox.queued_contents(), [vec![20], vec![21], vec![3]]);
     }
 }
 

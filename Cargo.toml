@@ -59,6 +59,9 @@ members = [
     "crates/horizon-perf",
     "crates/horizon-perf-share",
     "crates/horizon-friends",
+    # Shared worlds: a save its players keep in their own bucket and take turns hosting.
+    "crates/horizon-shared-worlds",
+    "crates/horizon-voice",
     "crates/horizon-relay",
     "crates/horizon-mod-package",
     "crates/horizon-mod-wasm",

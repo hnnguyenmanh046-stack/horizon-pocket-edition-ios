@@ -17,7 +17,7 @@
 //! Mods page. One that ended while the app was closed is caught up with at the next start.
 use super::Game;
 use horizon_client::hud::HudBatch;
-use horizon_client::mod_builds::{self, Pending, State, mods_label};
+use horizon_client::mod_builds::{self, Pending, State, Stop, mods_label};
 use horizon_client::mod_list::{NOT_BUILT, NativeGame, NativeGameAct, NativePage, NativePart};
 use horizon_client::{options_ui::Page, text::Text, toasts::SystemToast, ui};
 use horizon_mod_package::index::native::Any;
@@ -34,11 +34,19 @@ const REPO: &str = match option_env!("HORIZON_IOS_REPO") {
 };
 /// The build being followed, in the private folder: it survives a restart of the app.
 const PENDING_FILE: &str = "mod-build.json";
+/// The stops asked for and not answered yet (each build's key and when it was asked), in the
+/// private folder: the app's next start asks again ([`stop_build`]).
+const STOP_FILE: &str = "mod-build-stops.json";
 /// The number this device counts its builds by (`mod_builds::device`).
 const DEVICE_FILE: &str = "mod-builds-device";
 /// What the program was built with, beside it: the edition's own mods (tools/ios_native_mods.py
-/// `info`) and the catalog mods compiled in (tools/ios_native_sdk.py `add`).
-const BUILD_INFO: [&str; 2] = ["native-mods.json", "catalog-mods.json"];
+/// `info`), the catalog mods compiled in (tools/ios_native_sdk.py `add`) and the player's
+/// older-format mods (the mod builder's).
+const BUILD_INFO: [&str; 3] = [
+    "native-mods.json",
+    "catalog-mods.json",
+    "built-older-mods.json",
+];
 /// Where the finished .ipa is kept until it is installed: the private folder's.
 const BUILDS_DIR: &str = "native-builds";
 /// The largest download taken for an .ipa's artifact.
@@ -70,6 +78,8 @@ struct Shared {
     nudge: bool,
     /// Bumped on every change, so the page is redrawn once per change.
     changes: u64,
+    /// The builds being stopped now, by key ([`stop_build`]).
+    stopping: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -170,24 +180,46 @@ pub(super) fn built_mods() -> Vec<(String, String)> {
     built.into_iter().collect()
 }
 
-/// The catalog mods compiled into this app, as a build is asked for with them (`id@version`).
-/// The edition's own mods are not among them: every build of the edition has those.
+/// The mods a player had built into this app, catalog and older-format alike, as a build is
+/// asked for with them (`id@version`). The edition's own mods are not among them: every build of
+/// the edition has those.
 fn built_catalog_mods() -> BTreeMap<String, String> {
+    let mut built = BTreeMap::new();
+    for name in &BUILD_INFO[1..] {
+        let info: Value = std::env::current_exe()
+            .ok()
+            .and_then(|exe| std::fs::read_to_string(exe.with_file_name(name)).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        built.extend(
+            info["mods"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    Some((
+                        m["id"].as_str()?.to_owned(),
+                        m["version"].as_str()?.to_owned(),
+                    ))
+                }),
+        );
+    }
+    built
+}
+
+/// The ids of the mods this edition is always built with (`native-mods.json`, the Mods
+/// edition's): every build of it has them, so none is asked for.
+fn edition_mods() -> BTreeSet<String> {
     let info: Value = std::env::current_exe()
         .ok()
-        .and_then(|exe| std::fs::read_to_string(exe.with_file_name(BUILD_INFO[1])).ok())
+        .and_then(|exe| std::fs::read_to_string(exe.with_file_name(BUILD_INFO[0])).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
     info["mods"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|m| {
-            Some((
-                m["id"].as_str()?.to_owned(),
-                m["version"].as_str()?.to_owned(),
-            ))
-        })
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
         .collect()
 }
 
@@ -199,13 +231,19 @@ pub(super) fn official_build() -> bool {
     REPO == horizon_client::ios_releases::REPOSITORY && built_catalog_mods().is_empty()
 }
 
-/// The catalog mods in the `horizon-native-mods` folder that are turned on, by id with their
-/// version, and the ids of those there that no build takes: the older bundles, and the catalog's
-/// mods that are not on the list of those a build takes (`mod_builds::buildable`: they change the
-/// game's own source, or don't compile against this engine). The catalog leaves those off its
-/// shelf, and a file comes into the folder other ways too.
+/// The mods in the `horizon-native-mods` folder that are turned on and a build takes, by id with
+/// their version: the catalog's on the list of those a build takes (`mod_builds::buildable`),
+/// and the older-format ones this release builds (`mod_builds::older`, in its version). And the
+/// ids of those there that no build takes: the catalog's mods that are not on the list (they
+/// change the game's own source, or don't compile against this engine), and the older bundles
+/// the release doesn't build. The catalog leaves those off its shelf, and a file comes into the
+/// folder other ways too.
 fn folder_mods_on(off: &BTreeSet<String>) -> (BTreeMap<String, String>, Vec<String>) {
     let folder = Game::game_dir().join(horizon_client::mod_list::NATIVE_DIR);
+    // The edition's own mods (the Mods edition's fifteen) are in every build of it already: a
+    // file of one in the folder (the original bundle, copied in) is neither built again nor
+    // said to be unbuildable.
+    let edition = edition_mods();
     let mut on = BTreeMap::new();
     let mut untaken = Vec::new();
     let files = std::fs::read_dir(folder)
@@ -221,13 +259,20 @@ fn folder_mods_on(off: &BTreeSet<String>) -> (BTreeMap<String, String>, Vec<Stri
         let Ok(found) = Any::read(&path) else {
             continue;
         };
-        if off.contains(found.id()) {
+        if off.contains(found.id()) || edition.contains(found.id()) {
             continue;
         }
         match &found {
             Any::Flat(_)
                 if mod_builds::names_a_mod(found.id(), found.version())
                     && mod_builds::buildable_known().contains(found.id()) =>
+            {
+                on.insert(found.id().to_owned(), found.version().to_owned());
+            }
+            Any::Legacy(_)
+                if mod_builds::older()
+                    .get(found.id())
+                    .is_some_and(|older| older.version == found.version()) =>
             {
                 on.insert(found.id().to_owned(), found.version().to_owned());
             }
@@ -267,6 +312,156 @@ fn ask(service: &str, path: &str, body: Option<&str>) -> Result<(String, State),
             Err(said.unwrap_or_else(|| format!("The build service answered {code}.")))
         }
         Err(e) => Err(format!("The build service can't be reached: {e}")),
+    }
+}
+
+/// The number this device counts its builds by, and is known to the service by.
+fn this_device() -> String {
+    mod_builds::device(&horizon_client::logging::private_home().join(DEVICE_FILE))
+}
+
+fn stops_path() -> std::path::PathBuf {
+    horizon_client::logging::private_home().join(STOP_FILE)
+}
+
+/// The stops [`STOP_FILE`] keeps, each build's key and when it was asked: those asked within
+/// [`mod_builds::STOP_FOR`].
+fn load_stops() -> Vec<(String, u64)> {
+    let Ok(text) = std::fs::read_to_string(stops_path()) else {
+        return Vec::new();
+    };
+    let list: Value = serde_json::from_str(&text).unwrap_or_default();
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|stop| Some((stop["key"].as_str()?.to_owned(), stop["since"].as_u64()?)))
+        .filter(|(_, since)| now().saturating_sub(*since) < mod_builds::STOP_FOR)
+        .collect()
+}
+
+fn save_stops(stops: &[(String, u64)]) {
+    let path = stops_path();
+    if stops.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let list: Vec<Value> = stops
+        .iter()
+        .map(|(key, since)| serde_json::json!({ "key": key, "since": since }))
+        .collect();
+    let partial = path.with_extension("partial");
+    if std::fs::write(&partial, Value::Array(list).to_string()).is_ok() {
+        let _ = std::fs::rename(partial, path);
+    }
+}
+
+/// Keeps the stop of `key` (asked at `since`) in [`STOP_FILE`], or (None) takes it out. One stop
+/// at a time: two stops' threads read and write the same file.
+fn keep_stop(key: &str, since: Option<u64>) {
+    static FILE: Mutex<()> = Mutex::new(());
+    let _one = FILE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut stops = load_stops();
+    stops.retain(|(kept, _)| kept != key);
+    if let Some(since) = since {
+        stops.push((key.to_owned(), since));
+    }
+    save_stops(&stops);
+}
+
+/// The service's answer to stopping `key`: None when there is none to read (it can't be
+/// reached, it refused, GitHub did not answer it), which is asked again.
+fn ask_stop(service: &str, key: &str, device: &str) -> Option<Stop> {
+    let url = format!("{service}/v1/build/{key}/cancel");
+    let response = ureq::post(&url)
+        .timeout(Duration::from_secs(30))
+        .set("User-Agent", "HorizonPE")
+        .set("Content-Type", "application/json")
+        .send_string(&mod_builds::stop_request(device))
+        .ok()?;
+    mod_builds::read_stop(&response.into_string().ok()?)
+}
+
+/// Stops the build `key` (the player asked at `since`), on a thread of its own, until it is
+/// stopped: the service stops it only if this device started it and no other player waits for
+/// the same build (packaging/mod-builds-worker, `cancel`), and the app stops following it either
+/// way.
+///
+/// Horizon PE: a stop is never lost. The service is asked until its answer is final
+/// ([`mod_builds::STOP_WAITS`]): a build GitHub does not list yet, a service that can't be reached
+/// or GitHub not answering are asked again. A build said stopped is looked at until GitHub has
+/// stopped it, the service asked again meanwhile (it then stops it by force). The Mods page says
+/// how it ended. One not answered in all that time is kept in [`STOP_FILE`] and asked again at
+/// the app's next starts. It gives way to the same build asked for again meanwhile, which is not
+/// stopped.
+fn stop_build(
+    shared: Arc<Mutex<Shared>>,
+    service: &'static str,
+    key: String,
+    since: u64,
+    device: String,
+) {
+    keep_stop(&key, Some(since));
+    shared
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .stopping
+        .insert(key.clone());
+    let theirs = shared.clone();
+    // The key again for this thread, should it not start: the stop's own goes with it.
+    let unstarted = key.clone();
+    let run = move || {
+        let shared = theirs;
+        let lock = || shared.lock().unwrap_or_else(PoisonError::into_inner);
+        // The same mods asked for again: that build is the player's now.
+        let wanted =
+            || lock().pending.as_ref().and_then(|p| p.key.as_deref()) == Some(key.as_str());
+        // Ends this stop: the page says `line`, and the stop is forgotten unless `kept`.
+        let end = |line: Option<(String, bool)>, kept: bool| {
+            if !kept {
+                keep_stop(&key, None);
+            }
+            let mut s = lock();
+            s.stopping.remove(&key);
+            if let Some(line) = line {
+                s.message = Some(line);
+                s.changes += 1;
+            }
+        };
+        let stopped = mod_builds::stop_line(&Stop::Stopped);
+        let made = mod_builds::stop_line(&Stop::GoesOn("The build has ended.".to_owned()));
+        for wait in mod_builds::STOP_WAITS {
+            std::thread::sleep(Duration::from_secs(wait));
+            if wanted() {
+                return end(None, false);
+            }
+            match ask_stop(service, &key, &device) {
+                Some(Stop::Stopped) => {
+                    // GitHub takes a moment to stop a build: looked at until it has.
+                    match ask(service, &format!("/v1/build/{key}"), None) {
+                        Ok((_, State::Queued { .. } | State::Building { .. })) | Err(_) => {}
+                        Ok((_, State::Ready { .. })) => return end(Some(made), false),
+                        Ok(_) => return end(Some(stopped), false),
+                    }
+                }
+                Some(goes_on @ Stop::GoesOn(_)) => {
+                    return end(Some(mod_builds::stop_line(&goes_on)), false);
+                }
+                Some(Stop::Again) | None => {}
+            }
+        }
+        let unreached = (mod_builds::STOP_UNREACHED.to_owned(), true);
+        end(Some(unreached), true);
+    };
+    if std::thread::Builder::new()
+        .name("mod build stop".into())
+        .spawn(run)
+        .is_err()
+    {
+        shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stopping
+            .remove(&unstarted);
     }
 }
 
@@ -395,14 +590,13 @@ fn follow(shared: Arc<Mutex<Shared>>, service: &'static str, device: String) {
                     }),
                 }
             }
-            Ok((key, State::Queued)) => keyed(
-                &key,
-                format!("Waiting for one of GitHub's Macs ({minutes} min so far)."),
-            ),
-            Ok((key, State::Building { .. })) => keyed(
-                &key,
-                format!("Building: {minutes} min so far, usually 30 to 60."),
-            ),
+            Ok((key, State::Queued { ahead })) => {
+                keyed(&key, mod_builds::waiting_line(ahead, minutes))
+            }
+            Ok((key, State::Building { .. })) => {
+                let full = pending().is_some_and(|p| !mod_builds::needs_full(&p.mods).is_empty());
+                keyed(&key, mod_builds::building_line(minutes, full))
+            }
             Ok((_, State::Failed { reason })) => {
                 return fail(format!(
                     "{reason} One of the mods may not fit this game's version: turn it off and \
@@ -558,16 +752,16 @@ impl Game<'_> {
         let name = horizon_client::ios_releases::EDITION.name();
         let version = crate::android::app_version().map_or_else(String::new, |(v, _)| v);
         // Mods by the names the list below gives them.
+        let title_of = |id: &String| {
+            let found = self.settings.mods.installed.iter().find(|m| m.id == *id);
+            found.map_or_else(|| id.clone(), |m| m.title.clone())
+        };
         let listed = |ids: &[String]| {
-            let titles: Vec<String> = ids
-                .iter()
-                .map(|id| {
-                    let found = self.settings.mods.installed.iter().find(|m| m.id == *id);
-                    found.map_or_else(|| id.clone(), |m| m.title.clone())
-                })
-                .collect();
+            let titles: Vec<String> = ids.iter().map(title_of).collect();
             mods_label(&titles)
         };
+        // The older-format mods that make this build compile the whole game.
+        let full = mod_builds::needs_full(&build);
         title(&mut game, "This app");
         text(
             &mut game,
@@ -591,6 +785,19 @@ impl Game<'_> {
                 text(&mut game, format!("It was a build with {mods}."));
                 game.buttons
                     .push(("Dismiss".to_owned(), NativeGameAct::PlayWithout));
+            } else if p.ipa.is_some() && p.dismissed {
+                title(&mut game, "Build put away");
+                text(
+                    &mut game,
+                    format!(
+                        "{name} {of} with {mods} is still on this phone. It goes when you build \
+                         again, or when you delete it."
+                    ),
+                );
+                game.buttons
+                    .push(("Bring it back".to_owned(), NativeGameAct::Restore));
+                game.buttons
+                    .push(("Delete it".to_owned(), NativeGameAct::PlayWithout));
             } else if p.ipa.is_some() {
                 title(&mut game, "Your build is ready");
                 text(&mut game, format!("{name} {of} with {mods}."));
@@ -616,11 +823,12 @@ impl Game<'_> {
                 text(
                     &mut game,
                     "You don't have to wait here. Keep playing, or close the app: the build goes \
-                     on without it, and the game tells you when it is ready."
+                     on without it, and the game tells you when it is ready. Stop the build if \
+                     you no longer want it."
                         .to_owned(),
                 );
                 game.buttons
-                    .push(("Stop following".to_owned(), NativeGameAct::PlayWithout));
+                    .push(("Stop the build".to_owned(), NativeGameAct::PlayWithout));
             }
         }
         let building = pending.as_ref().is_some_and(Pending::under_way);
@@ -701,13 +909,7 @@ impl Game<'_> {
                         &mut game,
                         format!("Not in this app yet: {}.", listed(&fresh)),
                     );
-                    text(
-                        &mut game,
-                        "On iPhone and iPad a mod with code is built into the app. Tap Build. \
-                         It takes 30 to 60 minutes, or no time if someone built the same mods \
-                         before. You don't have to wait: keep playing, or close the app."
-                            .to_owned(),
-                    );
+                    text(&mut game, mod_builds::build_note(!full.is_empty()));
                 }
                 (None, false) => {
                     title(&mut game, "Build needed");
@@ -724,6 +926,11 @@ impl Game<'_> {
                         ),
                     );
                 }
+            }
+            // Before Build is tapped: which mod makes this build the long one.
+            if !full.is_empty() {
+                let names: Vec<String> = full.iter().map(title_of).collect();
+                text(&mut game, mod_builds::full_line(&names));
             }
             if mod_builds::service().is_some() {
                 game.buttons
@@ -749,6 +956,10 @@ impl Game<'_> {
 
     fn refresh_native_game(&mut self) {
         self.settings.mods.native_game = self.native_game();
+        // The Mods page keeps its layout until told that what it reads changed: a build that
+        // moved on while the page was open showed its old line ("Asking for the build...")
+        // until the page was left and opened again.
+        self.ui.options.layout_changed();
     }
 
     /// A catalog mod was turned on or off: the build it needs may be another.
@@ -773,17 +984,47 @@ impl Game<'_> {
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_file());
         let mut message = None;
+        // A build under way the player stopped: stopped once the page says so.
+        let mut stop = None;
         match act {
             NativeGameAct::Compile => message = self.start_build(),
             NativeGameAct::PlayWithout => {
                 let mut state = shared(&self.native_builds);
-                state.pending = None;
-                state.progress.clear();
-                // The thread that follows it ends now, so another build can be asked for at once.
-                state.nudge = true;
+                // A finished build is put away the first time, its file kept, and can be
+                // brought back (`Pending::dismiss`); anything else is forgotten.
+                let forget = state.pending.as_mut().is_none_or(Pending::dismiss);
                 state.changes += 1;
-                save_pending(None);
-                forget_builds();
+                if forget {
+                    // One still being made is stopped as well, if nobody else waits for it.
+                    // Its key the app's own while the service has not answered yet.
+                    let stopped = state.pending.as_ref().filter(|p| p.under_way()).map(|p| {
+                        p.key
+                            .clone()
+                            .unwrap_or_else(|| mod_builds::build_key(&p.tag, &p.mods))
+                    });
+                    state.pending = None;
+                    state.progress.clear();
+                    // The thread that follows it ends now, so another build can be asked for at
+                    // once.
+                    state.nudge = true;
+                    save_pending(None);
+                    forget_builds();
+                    drop(state);
+                    if let (Some(key), Some(service)) = (stopped, mod_builds::service()) {
+                        message = Some((mod_builds::STOPPING.to_owned(), false));
+                        stop = Some((service, key));
+                    }
+                } else {
+                    save_pending(state.pending.as_ref());
+                }
+            }
+            NativeGameAct::Restore => {
+                let mut state = shared(&self.native_builds);
+                if let Some(p) = &mut state.pending {
+                    p.dismissed = false;
+                }
+                state.changes += 1;
+                save_pending(state.pending.as_ref());
             }
             NativeGameAct::Install | NativeGameAct::SaveIpa => {
                 let opened = ipa.as_deref().is_some_and(|path| {
@@ -807,6 +1048,10 @@ impl Game<'_> {
             let mut state = shared(&self.native_builds);
             state.message = message;
             state.changes += 1;
+        }
+        if let Some((service, key)) = stop {
+            let shared = self.native_builds.shared.clone();
+            stop_build(shared, service, key, now(), this_device());
         }
         self.refresh_native_game();
     }
@@ -869,6 +1114,10 @@ impl Game<'_> {
         }
         let state = shared(&self.native_builds);
         let p = state.pending.as_ref()?;
+        // A finished build put away says nothing here: the Mods page has it.
+        if p.dismissed {
+            return None;
+        }
         let text = if p.failed.is_some() {
             "Mods build failed"
         } else if p.ipa.is_some() {
@@ -939,14 +1188,32 @@ impl Game<'_> {
             {
                 p.ipa = None;
             }
+            // One put away whose file went is gone with it: nothing is fetched again for it.
+            if pending
+                .as_ref()
+                .is_some_and(|p| p.dismissed && p.ipa.is_none())
+            {
+                pending = None;
+                save_pending(None);
+            }
             // A build that waits to be installed says so again at each start. One under way is
             // followed again just below, as any that nothing follows.
-            let waiting = pending.as_ref().is_some_and(|p| p.ipa.is_some());
-            let mut state = shared(&self.native_builds);
-            state.pending = pending;
-            state.following = false;
-            state.announce = waiting.then(ready_toast);
-            state.changes += 1;
+            let waiting = pending.as_ref().is_some_and(Pending::waiting);
+            {
+                let mut state = shared(&self.native_builds);
+                state.pending = pending;
+                state.following = false;
+                state.announce = waiting.then(ready_toast);
+                state.changes += 1;
+            }
+            // Stops not answered when the app last ran are asked again, once the build it
+            // follows is known (the same mods asked for again since are not stopped).
+            if let Some(service) = mod_builds::service() {
+                for (key, since) in load_stops() {
+                    let shared = self.native_builds.shared.clone();
+                    stop_build(shared, service, key, since, this_device());
+                }
+            }
         }
         // The app was away: a build under way is looked at now. And one that nothing follows
         // (the app just started, or its thread ended some way it should not have) is followed.

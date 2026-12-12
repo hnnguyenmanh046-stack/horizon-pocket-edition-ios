@@ -19,6 +19,7 @@ pub mod android_runtime;
 pub mod assets;
 pub mod atlas_sources;
 pub mod audio;
+pub mod audio_capture;
 pub mod auth;
 pub mod autotune;
 pub mod ban_notice;

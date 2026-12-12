@@ -11,7 +11,7 @@
 use super::Game;
 #[cfg(target_os = "android")]
 use super::native_builds::{density, wrapped};
-use horizon_client::catalog_page::Line;
+use horizon_client::catalog_page::{Line, RowState, row_state};
 use horizon_client::{
     hud::HudBatch,
     ui_theme::{Face, Ui, color},
@@ -139,21 +139,61 @@ enum Kinds {
     Native,
     /// Mods that only add content: they load as they are.
     Content,
+    /// Horizon PE (iOS): the older-format mods, each with how long a build with it takes.
+    Older,
 }
 
-const KINDS: [(Kinds, &str); 3] = [
-    (Kinds::All, "All"),
-    (Kinds::Native, "Native"),
-    (Kinds::Content, "Content"),
-];
+const KINDS: &[(Kinds, &str)] = if cfg!(target_os = "ios") {
+    &[
+        (Kinds::All, "All"),
+        (Kinds::Native, "Native"),
+        (Kinds::Older, "Older"),
+        (Kinds::Content, "Content"),
+    ]
+} else {
+    &[
+        (Kinds::All, "All"),
+        (Kinds::Native, "Native"),
+        (Kinds::Content, "Content"),
+    ]
+};
 
 impl Kinds {
     fn lists(self, project: &Project) -> bool {
         match self {
             Kinds::All => true,
-            Kinds::Native => starling_catalog::is_native_mod(project),
+            Kinds::Native => {
+                starling_catalog::is_native_mod(project) && older_of(project).is_none()
+            }
             Kinds::Content => !starling_catalog::is_native_mod(project),
+            Kinds::Older => older_of(project).is_some(),
         }
+    }
+}
+
+/// Horizon PE: an older-format mod this release builds into the iPhone's app, and how
+/// (`mod_builds::older`); None for any other project, and off iOS.
+fn older_of(project: &Project) -> Option<&'static horizon_client::mod_builds::Older> {
+    if !cfg!(target_os = "ios") || !starling_catalog::is_native_mod(project) {
+        return None;
+    }
+    horizon_client::mod_builds::older().get(&project.id)
+}
+
+/// Horizon PE: what an older-format mod's page says of it: how long a build with it takes.
+fn older_note(older: &horizon_client::mod_builds::Older) -> String {
+    use horizon_client::mod_builds::{FULL_MINUTES, USUAL_MINUTES};
+    if older.full {
+        format!(
+            "Older-format mod that needs the whole game built: a build with it takes \
+             {FULL_MINUTES} minutes, not about {USUAL_MINUTES}. After installing it, press Build \
+             at the top of the Mods page."
+        )
+    } else {
+        format!(
+            "Older-format mod: it is built into the app like any native mod, in about \
+             {USUAL_MINUTES} minutes. After installing it, press Build at the top of the Mods page."
+        )
     }
 }
 
@@ -175,11 +215,22 @@ fn kind_tag(card: &Catalog, project: &Project) -> Option<(&'static str, u32, u32
     if card.shelf != Shelf::Mods {
         return None;
     }
-    Some(if starling_catalog::is_native_mod(project) {
-        ("NATIVE", color::ACCENT, color::ON_ACCENT)
+    use horizon_client::catalog_page::{TagKind, tag_colours};
+    use horizon_client::mod_builds::{OLDER_FULL_TAG, OLDER_TAG};
+    let (words, kind) = if let Some(older) = older_of(project) {
+        // The build time, said on the row: the whole difference an older mod makes.
+        if older.full {
+            (OLDER_FULL_TAG, TagKind::OlderFull)
+        } else {
+            (OLDER_TAG, TagKind::Older)
+        }
+    } else if starling_catalog::is_native_mod(project) {
+        ("NATIVE", TagKind::Native)
     } else {
-        ("CONTENT", color::SUCCESS, color::WHITE)
-    })
+        ("CONTENT", TagKind::Content)
+    };
+    let (plate, ink) = tag_colours(kind);
+    Some((words, plate, ink))
 }
 
 /// A tag's plate at (x, y); how wide it is.
@@ -255,6 +306,26 @@ struct PageText {
     lines: Vec<(Style, String)>,
 }
 
+/// Horizon PE: what the page of a native mod says when it is compiled into this app.
+fn built_in_note() -> &'static str {
+    "Native mod: it is built into this app already, so there is nothing to install. To stop \
+     it, turn it off in Options > Mods; the next build without it takes it out."
+}
+
+/// Horizon PE: whether `project` is a native mod compiled into this app.
+fn compiled_in(card: &Catalog, project: &Project) -> bool {
+    starling_catalog::is_native_mod(project) && card.built.contains(&project.id)
+}
+
+/// Horizon PE: what `project`'s row and page say where its button is.
+fn state_of(card: &Catalog, shared: &Shared, project: &Project) -> RowState {
+    row_state(
+        shared.installing.as_deref() == Some(project.title.as_str()),
+        card.installed.contains(&project.id),
+        compiled_in(card, project),
+    )
+}
+
 /// What a mod's kind means for the player, on its page.
 fn kind_note(native: bool) -> &'static str {
     if !native {
@@ -295,8 +366,14 @@ fn page_lines(
     let mut out = Vec::new();
     let gap = (Style::Gap, String::new());
     if card.shelf == Shelf::Mods {
-        let note = kind_note(starling_catalog::is_native_mod(project));
-        wrap_into(ui, &mut out, Style::Body, width, note);
+        let note = if compiled_in(card, project) {
+            built_in_note().to_owned()
+        } else if let Some(older) = older_of(project) {
+            older_note(older)
+        } else {
+            kind_note(starling_catalog::is_native_mod(project)).to_owned()
+        };
+        wrap_into(ui, &mut out, Style::Body, width, &note);
         out.push(gap.clone());
     }
     if let Some(caution) = starling_catalog::caution(project) {
@@ -435,14 +512,16 @@ fn draw_page_head(
     let back = [MARGIN, 8.0, 130.0, 62.0];
     button(ui, back, "Back", false, Act::Back, drawn);
     let rect = [edge - ROW_BUTTON_W, 8.0, ROW_BUTTON_W, 62.0];
-    if shared.installing.as_deref() == Some(project.title.as_str()) {
-        label(ui, rect, color::MUTED, "Installing");
-    } else if card.installed.contains(&project.id) {
-        let said = [rect[0] - 150.0, rect[1], 140.0, rect[3]];
-        label(ui, said, color::MUTED, "Installed");
-        button(ui, rect, "Remove", false, Act::Remove(page.index), drawn);
-    } else {
-        button(ui, rect, "Install", true, Act::Install(page.index), drawn);
+    match state_of(card, shared, project) {
+        RowState::Installing => label(ui, rect, color::MUTED, "Installing"),
+        RowState::Installed => {
+            let said = [rect[0] - 150.0, rect[1], 140.0, rect[3]];
+            label(ui, said, color::MUTED, "Installed");
+            button(ui, rect, "Remove", false, Act::Remove(page.index), drawn);
+        }
+        // Horizon PE: compiled into the app, with no file here to remove.
+        RowState::BuiltIn => label(ui, rect, color::MUTED, "Installed"),
+        RowState::Install => button(ui, rect, "Install", true, Act::Install(page.index), drawn),
     }
     let room = edge - MARGIN;
     let title = fitted(ui, Face::Semibold, TITLE_TEXT, room, &project.title);
@@ -801,6 +880,9 @@ pub(super) struct Catalog {
     /// The projects installed from here whose file is there, by id, and when that was looked at.
     installed: HashSet<String>,
     checked_at: Option<Instant>,
+    /// Horizon PE (iOS): the native mods compiled into this app, by id. Their rows say Installed
+    /// whether a file of theirs is in the game folder or not.
+    built: HashSet<String>,
     /// The project the player was asked about removing: nothing else takes a touch meanwhile.
     removing: Option<Project>,
     /// What that question says (`removal_note`).
@@ -1136,27 +1218,31 @@ fn draw_list(
             ROW_BUTTON_W,
             ROW_BUTTON_H,
         ];
-        if shared.installing.as_deref() == Some(project.title.as_str()) {
-            label(ui, rect, color::MUTED, "Installing");
-        } else if card.installed.contains(&project.id) {
-            let (state, remove) = installed_parts(rect);
-            label(ui, state, color::MUTED, "Installed");
-            ui.rounded(
-                remove[0],
-                remove[1],
-                remove[2],
-                remove[3],
-                10.0,
-                color::hover(),
-            );
-            label(ui, remove, color::text(), "Remove");
-            if let Some(part) = list::shown_part(remove, top, bottom) {
-                drawn.push((part, Act::Remove(i)));
+        match state_of(card, shared, project) {
+            RowState::Installing => label(ui, rect, color::MUTED, "Installing"),
+            RowState::Installed => {
+                let (state, remove) = installed_parts(rect);
+                label(ui, state, color::MUTED, "Installed");
+                ui.rounded(
+                    remove[0],
+                    remove[1],
+                    remove[2],
+                    remove[3],
+                    10.0,
+                    color::hover(),
+                );
+                label(ui, remove, color::text(), "Remove");
+                if let Some(part) = list::shown_part(remove, top, bottom) {
+                    drawn.push((part, Act::Remove(i)));
+                }
             }
-        } else {
-            plate(ui, rect, "Install", true);
-            if let Some(part) = list::shown_part(rect, top, bottom) {
-                drawn.push((part, Act::Install(i)));
+            // Horizon PE: compiled into the app, with no file here to remove.
+            RowState::BuiltIn => label(ui, rect, color::MUTED, "Installed"),
+            RowState::Install => {
+                plate(ui, rect, "Install", true);
+                if let Some(part) = list::shown_part(rect, top, bottom) {
+                    drawn.push((part, Act::Install(i)));
+                }
             }
         }
         // Horizon PE: a tap on the row, off its button (which is found first), opens its page.
@@ -1530,6 +1616,7 @@ impl Game<'_> {
             card.native_added = false;
         }
         card.installed = starling_catalog::installed_projects(&Self::game_dir());
+        card.built = built_in_mods().into_iter().map(|(id, _)| id).collect();
         // A picture that could not be had last time is asked for again.
         card.shared
             .lock()
@@ -1600,7 +1687,8 @@ impl Game<'_> {
                     .map(|details| details.body)
                     .filter(|body| !body.trim().is_empty())
                     .unwrap_or_else(|| project.summary.clone());
-                let lines = horizon_client::catalog_page::lines(&body);
+                // Horizon PE: with the note of a mod whose author says it is unfinished.
+                let lines = horizon_client::catalog_page::noted_lines(&body);
                 let mut s = worker.lock().unwrap_or_else(PoisonError::into_inner);
                 s.page = Some((project.id, lines));
             });
@@ -1884,8 +1972,14 @@ impl Game<'_> {
                 // the shelf (horizon_client::mod_builds).
                 #[cfg(target_os = "ios")]
                 if shelf == Shelf::Mods {
+                    // The older-format mods this release builds, which the registry lists no
+                    // more, join its index with entries of their own.
+                    starling_catalog::add_projects(&horizon_client::mod_builds::older_catalog());
                     starling_catalog::only_native_mods(
-                        horizon_client::mod_builds::buildable().iter().cloned(),
+                        horizon_client::mod_builds::buildable()
+                            .iter()
+                            .chain(horizon_client::mod_builds::older().keys())
+                            .cloned(),
                     );
                     // And only the content mods without code: one with WebAssembly can't run
                     // in an iPhone app (horizon_client::mod_builds::runnable_content).
@@ -2200,6 +2294,30 @@ impl Game<'_> {
         }
         ui.finish();
         *card.buttons.borrow_mut() = drawn;
+    }
+
+    /// Horizon PE: a wheel (a mouse's, or the virtual mouse's two fingers) scrolls the list,
+    /// or the page open over it, as a finger's drag does. False while the catalog is shut.
+    #[cfg(target_os = "ios")]
+    pub(super) fn catalog_wheel(&mut self, delta: &winit::event::MouseScrollDelta) -> bool {
+        if !self.catalog.shown {
+            return false;
+        }
+        let [w, h] = self.touch_size();
+        let d = density(w as f32, h as f32);
+        let down = match delta {
+            winit::event::MouseScrollDelta::LineDelta(_, y) => -y * 40.0,
+            winit::event::MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / d,
+        };
+        let (view, content) = self.catalog_list_size();
+        let card = &mut self.catalog;
+        let scroller = match card.page.as_mut() {
+            Some(page) => &mut page.scroll,
+            None => &mut card.list,
+        };
+        scroller.offset += down;
+        scroller.clamp(content - view);
+        true
     }
 
     /// While the screen is open it takes every touch. A finger that moves scrolls the list; one
