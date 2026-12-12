@@ -1,11 +1,11 @@
 [mod]
 id = "goodplace"
-version = "0.1.2"
+version = "0.2.0"
 priority = 100
 
 # The commit it was tested on.
 [compatibility]
-horizon_revision = "fdc87aecdbd116bf1e08adcd062fcbaea8c2e2ca"
+horizon_revision = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a"
 
 [[module]]
 id = "runtime"
@@ -37,7 +37,7 @@ bindings = [
   { name = "state", ty = "horizon_world::registry::BlockStateId", value = "state" },
 ]
 
-# The pops draw into the view's custom geometry.
+# The pops are drawn into the view's custom geometry.
 [[injection]]
 id = "world"
 kind = "HEAD"
