@@ -1,0 +1,15 @@
+// Before the player's own movement tick: Meteor Lite's body modules.
+fn meteor_lite_motion(world: &mut crate::motion::MotionWorld<'_, '_, '_>) {
+    let p = &mut *world.player;
+    let moving = p.move_vector[0] != 0.0 || p.move_vector[1] != 0.0;
+    crate::game::meteor_lite::body(crate::game::meteor_lite::Body {
+        flying: &mut p.flying,
+        flying_speed: &mut p.flying_speed,
+        spectator: &mut p.spectator,
+        fall_distance: &mut p.fall_distance,
+        vx: &mut p.velocity.x,
+        vz: &mut p.velocity.z,
+        on_ground: p.ground.on_ground,
+        moving,
+    });
+}
