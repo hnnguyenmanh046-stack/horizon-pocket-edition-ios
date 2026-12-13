@@ -408,6 +408,7 @@ pub mod boot;
 pub mod capture;
 mod census;
 pub mod compositor;
+pub mod render_rate;
 pub(crate) mod core_lines;
 pub(crate) mod core_sky;
 pub(crate) mod core_text;
@@ -1260,6 +1261,8 @@ pub struct Renderer {
     spare_surface: std::sync::Mutex<Option<wgpu::Surface<'static>>>,
     /// The offscreen colour target, sized like `config`.
     offscreen: Option<wgpu::Texture>,
+    pub render_rate: render_rate::Rate,
+    rate_target: Option<wgpu::Texture>,
     /// Offscreen submissions still on the GPU: at most two frames run ahead.
     in_flight: std::collections::VecDeque<wgpu::SubmissionIndex>,
     /// Splitscreen: the caller waits for the GPU once every player has submitted
@@ -5378,6 +5381,8 @@ impl Renderer {
             surface: surface.map(Arc::new),
             spare_surface: std::sync::Mutex::new(None),
             offscreen,
+            render_rate: render_rate::Rate::default(),
+            rate_target: None,
             in_flight: std::collections::VecDeque::new(),
             paced_elsewhere: false,
             first_frame: if previous.is_none() {
@@ -8548,7 +8553,10 @@ impl Renderer {
         // Frame generation: its present thread acquires and presents, this frame draws
         // into frames of its own. Not over menus that blur the frame, a shader pack's
         // own post passes, HDR (or the 16-bit frame it was started with) or the title screen.
-        let fg = self.frame_gen.on
+        // Only real world frames. Never count an interpolated frame or a cached menu.
+        let measuring = self.render_rate.active() && self.surface.is_some()
+            && !frame.title && !self.paced_elsewhere && frame.menu_blur.is_none();
+        let fg = !measuring && self.frame_gen.on
             && !self.frame_gen.paused
             && self.hdr.is_none()
             && self.output.frame.format == self.config.format.remove_srgb_suffix()
@@ -8579,7 +8587,21 @@ impl Renderer {
         // The present thread failed: this frame acquires as without frame generation.
         let fg = fg_frames.is_some();
         let mut fg_made = false;
-        let acquired = if fg {
+        // In between display slots draw a complete SDR frame to a reusable target.
+        // Do not alter the swapchain, HDR path, captures or headless renderer.
+        let can_spare = measuring && self.hdr.is_none() && self.screenshot.is_none()
+            && self.output.frame.format == self.config.format.remove_srgb_suffix()
+            && self.output.frame.overlay_format == self.output.frame.format;
+        let spare = can_spare && self.render_rate.spare(acquire);
+        if !can_spare {
+            self.rate_target = None;
+        } else if spare && self.rate_target.as_ref().is_none_or(|t| {
+            t.width() != self.config.width || t.height() != self.config.height
+                || t.format() != self.config.format || t.usage() != self.config.usage
+        }) {
+            self.rate_target = Some(Self::offscreen_target(&self.device, &self.config));
+        }
+        let acquired = if fg || spare {
             None
         } else {
             self.surface.as_ref().map(|s| s.get_current_texture())
@@ -8634,6 +8656,7 @@ impl Renderer {
             (f, None) => {
                 let image = match f {
                     Some(f) => f.texture.clone(),
+                    None if spare => self.rate_target.clone().ok_or("no render-rate target")?,
                     None => self.offscreen.clone().ok_or("no offscreen target")?,
                 };
                 self.readback
@@ -12572,7 +12595,8 @@ impl Renderer {
         // Frame generation presents its own frames (`frame_gen.present` below).
         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
         // finish.
-        let (encoder, surface_frame, after) = if readback.is_none()
+        // Submit here so the completion callback belongs to this exact frame.
+        let (encoder, surface_frame, after) = if !measuring && readback.is_none()
             && frame.pack.frame_timing.is_none()
             && fg_frames.is_none()
             && hdr_readback.is_none()
@@ -12629,6 +12653,9 @@ impl Renderer {
             self.first_frame = FirstFrame::Drawn;
         }
         let submission = crate::spans::time("submit", || self.queue.submit([commands]));
+        if measuring {
+            self.queue.on_submitted_work_done(self.render_rate.done());
+        }
         if let Some(read) = after.or_else(|| self.after_submit()) {
             read();
         }
@@ -12697,6 +12724,9 @@ impl Renderer {
                 startup_step(format_args!("presenting the first frame"));
             }
             self.queue.present(surface_frame);
+            if measuring {
+                self.render_rate.presented(acquire);
+            }
             if self.hdr.is_some()
                 && let Some(marker) = self.hdr_marker.take()
             {
@@ -12712,7 +12742,7 @@ impl Renderer {
         } else if let Some((real, generated)) = fg_frames {
             self.frame_gen.present(real, generated, fg_made);
         }
-        if self.surface.is_none() {
+        if self.surface.is_none() || measuring {
             // No swapchain paces offscreen frames: keep two on the GPU at most.
             self.in_flight.push_back(submission);
             if !self.paced_elsewhere {

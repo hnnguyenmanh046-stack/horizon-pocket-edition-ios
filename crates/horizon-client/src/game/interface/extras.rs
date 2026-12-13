@@ -65,6 +65,27 @@ impl Game<'_> {
         if !playing {
             self.extras.mouse = [false; 2];
         }
+        if self.renderer.as_ref().is_some_and(|r| r.render_rate.enabled()) {
+            let hz = self.debug_refresh_rate().map_or(60.0, |v| f64::from(v) / 1000.0);
+            let run = playing && self.focused && !self.pause && self.player.is_some()
+                && !self.options.paced_by_split && self.options.frames.is_none();
+            if let Some(r) = self.renderer.as_mut() {
+                let previous = r.render_rate.active();
+                r.render_rate.begin(run, hz, std::time::Instant::now());
+                if previous != run {
+                    r.wait_submissions();
+                    if run {
+                        // Prefer an uncapped surface only when the backend advertises one.
+                        r.set_present_mode(false, horizon_client::graphics::PresentMode::Immediate);
+                    } else {
+                        r.set_present_mode(self.settings.vsync, self.settings.horizon.present_mode);
+                    }
+                }
+                if let Some(fps) = r.render_rate.fps() {
+                    self.fps = fps as f32;
+                }
+            }
+        }
         self.update_minimap();
         // For mods (`render.frame-stats`, `native_frame_rate`).
         let now = self.extras_now();
@@ -83,7 +104,8 @@ impl Game<'_> {
     /// The frame counter for mods: fps, min, 1% low.
     pub(super) fn frame_reading(&self) -> (u32, u32, u32) {
         let r = self.extras.fps.reading();
-        (r.fps, r.min, r.low)
+        let fps = self.renderer.as_ref().and_then(|v| v.render_rate.fps()).unwrap_or(r.fps);
+        (fps, r.min, r.low)
     }
     /// Attack and use clicks in the last second.
     pub(super) fn click_reading(&mut self) -> (u32, u32) {
@@ -224,6 +246,13 @@ impl Game<'_> {
         self.native_render_gui_post(batch, &mut corners);
         // Starling: the old hook, for the mods made for it (native_compat.rs).
         self.native_hud(batch, &mut corners);
+        if !self.debug && let Some(r) = self.renderer.as_ref().filter(|r| r.render_rate.hud()) {
+            let line = r.render_rate.line();
+            let w = self.native_text_width(batch, &line) + 6.0;
+            let (x, y) = corners.place(Corner::TopLeft, w, 13.0);
+            self.native_fill(batch, [x, y, w, 13.0], 0xB0101823);
+            self.native_text(batch, &line, [x + 3.0, y + 2.0], 0xFF9DFFD2, true);
+        }
         // Who is talking, in a shared world's voice chat.
         let top_left = !self.debug;
         self.voice_hud(batch, &mut corners, top_left);

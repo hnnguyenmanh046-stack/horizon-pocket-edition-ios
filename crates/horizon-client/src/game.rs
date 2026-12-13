@@ -10787,7 +10787,8 @@ impl Game<'_> {
                         self.fps_frames += 1;
                         horizon_client::crash::debug_crash_tick();
                         if self.fps_at.elapsed() >= Duration::from_secs(1) {
-                            self.fps = self.fps_frames as f32 / self.fps_at.elapsed().as_secs_f32();
+                            self.fps = self.renderer.as_ref().and_then(|r| r.render_rate.fps())
+                                .map_or_else(|| self.fps_frames as f32 / self.fps_at.elapsed().as_secs_f32(), |n| n as f32);
                             self.fps_frames = 0;
                             self.fps_at = Instant::now();
                         }

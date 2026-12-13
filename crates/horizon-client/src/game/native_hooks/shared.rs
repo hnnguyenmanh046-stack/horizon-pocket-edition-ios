@@ -3337,6 +3337,19 @@ impl Game<'_> {
         if self.lan_acting.is_some() {
             return false;
         }
+        if cfg!(target_os = "ios") && command.split_whitespace().next() == Some("rfps") {
+            let arg = command.trim_start().trim_start_matches("rfps").trim();
+            if let Some(r) = self.renderer.as_mut() {
+                let previous = r.render_rate.active();
+                let message = r.render_rate.command(arg);
+                if previous && !r.render_rate.active() {
+                    r.wait_submissions();
+                    r.set_present_mode(self.settings.vsync, self.settings.horizon.present_mode);
+                }
+                self.native_chat(&message);
+            }
+            return true;
+        }
         let mut ran = false;
         self.native_command(command, &mut ran);
         ran

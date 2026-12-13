@@ -1128,6 +1128,12 @@ impl Game<'_> {
         if self.options.frames.is_some() || self.options.paced_by_split {
             return;
         }
+        if self.focused && self.screen == super::Screen::Playing
+            && let Some(r) = self.renderer.as_mut().filter(|r| r.render_rate.active())
+        {
+            r.render_rate.pace();
+            return;
+        }
         let limit = self.framerate_limit();
         #[cfg(target_os = "ios")]
         if self.display_paced(limit) {

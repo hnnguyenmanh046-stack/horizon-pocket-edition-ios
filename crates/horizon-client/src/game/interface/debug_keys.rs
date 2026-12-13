@@ -402,7 +402,7 @@ impl Game<'_> {
     }
     /// The monitor's refresh rate in millihertz, asked of the OS at most once a second (on
     /// Windows, winit calls `EnumDisplaySettingsExW` each time).
-    fn debug_refresh_rate(&self) -> Option<u32> {
+    pub(super) fn debug_refresh_rate(&self) -> Option<u32> {
         if let Some((at, rate)) = self.debug_refresh.get()
             && at.elapsed() < Duration::from_secs(1)
         {
@@ -432,6 +432,10 @@ impl Game<'_> {
         let refresh = self.debug_refresh_rate().map_or("0".into(), |mhz| {
             debug_overlay::refresh_rate_label(f64::from(mhz) / 1000.0)
         });
+        if let Some(r) = self.renderer.as_ref().filter(|r| r.render_rate.active()) {
+            d.priority(format!("{}{present} @{refresh}Hz", r.render_rate.line()));
+            return;
+        }
         // Horizon: with frame generation running, the frames reaching the screen too.
         let generated = self
             .renderer
