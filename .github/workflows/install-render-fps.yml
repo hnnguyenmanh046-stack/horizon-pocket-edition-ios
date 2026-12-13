@@ -1,0 +1,142 @@
+name: Install Render FPS and build iOS
+on:
+  push:
+    branches: [bikini]
+    paths: ['.github/workflows/install-render-fps.yml']
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: install-render-fps-bikini
+  cancel-in-progress: false
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - name: Unpack patch, check and commit only Render FPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch="$RUNNER_TEMP/fps.patch"
+          base64 -d <<'FPS' | gzip -dc > "$patch"
+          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
+          FPS
+          echo "f97c6cdb3e791f00539cbd78359b6fdf1d0ec6ed1b852757809e6139021f203e  $patch" | sha256sum -c -
+          if git apply --reverse --check --index "$patch" 2>/dev/null; then
+            echo 'Already installed.'
+            exit 0
+          fi
+          git apply --check --index "$patch"
+          git apply --index "$patch"
+          git diff --cached --check
+          git diff --cached --stat
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Install Render FPS (iOS direct mode and optional benchmark)'
+          git push origin HEAD:refs/heads/bikini
+      - name: Collect native mods and start ios.yml on the updated branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG: statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          import json, pathlib, re
+          mods = []
+          for file in sorted(pathlib.Path('native-mods').glob('*/horizon-native.json')):
+              name = file.parent.name
+              if not re.fullmatch(r'[a-z0-9_-]+', name) or json.loads(file.read_text())['id'] != name:
+                  raise SystemExit(f'Invalid native id: {file}')
+              if not (file.parent / 'mixins' / name / 'horizon-mixin.toml').is_file():
+                  raise SystemExit(f'Missing mixin: {name}')
+              mods.append(name)
+          if not {'flow_moves', 'litematica_lite', 'meteor_lite'}.issubset(mods) or len(mods) > 100:
+              raise SystemExit('Check native mod inventory and the 100 native mod limit')
+          print(' '.join(mods))
+          PY
+          )
+          echo "Native: $mods"
+          echo "Catalog: $CATALOG"
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/bikini | cut -f1)" || {
+            echo '::error::Branch changed during install. Re-run this job.'; exit 1;
+          }
+          gh workflow run ios.yml --ref bikini -f deliver=true -f mods="$mods" -f catalog_mods="$CATALOG"
+          echo "IPA build requested: [ios runs]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/ios.yml?query=branch%3Abikini)" >> "$GITHUB_STEP_SUMMARY"
