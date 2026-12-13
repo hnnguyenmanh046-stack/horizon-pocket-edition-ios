@@ -256,6 +256,22 @@ impl WorldGeometry {
         }
         Ok(())
     }
+    /// Submit camera-relative, atlas-mapped block faces to the blended world pass.
+    /// These use the same budget as plain quads, without touching terrain or depth.
+    pub fn schematic_faces(&mut self, vertices: &[Vertex]) -> bool {
+        let usage = self.usage();
+        if vertices.len() % 4 != 0
+            || vertices.len() / 4 > usage.quad_capacity.saturating_sub(usage.quads) as usize
+            || vertices.iter().any(|v| {
+                v.layer != 0 || !v.pos.iter().chain(v.uv.iter()).all(|x| x.is_finite())
+            })
+        {
+            return false;
+        }
+        self.quads[0].extend_from_slice(vertices);
+        true
+    }
+
     /// Append an entire quad batch or leave the output unchanged.
     pub fn quads(&mut self, quads: &[WorldQuad]) -> Result<(), DrawError> {
         if quads.len() > (CAPACITY - self.usage().quads) as usize {

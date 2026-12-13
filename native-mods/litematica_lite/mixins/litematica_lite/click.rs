@@ -4,7 +4,7 @@ fn litematica_lite_click(game: &mut crate::game::Game<'_>, mod_id: &str, button:
     if mod_id != m::ID {
         return;
     }
-    let feet = game.camera().map(|c| m::feet(c.position));
+    let feet = game.native_player().map(|p| m::feet([p.x, p.y, p.z]));
     match button {
         0 => {
             let mut st = m::state();
@@ -44,11 +44,7 @@ fn litematica_lite_click(game: &mut crate::game::Game<'_>, mod_id: &str, button:
                 st.placed.as_ref().map(|p| {
                     m::tally(&p.schematic, st.origin, |at| {
                         let state = game.world.block(at[0], at[1], at[2]);
-                        game.pack
-                            .assets
-                            .registry
-                            .state(state)
-                            .map(|s| s.name.to_string())
+                        game.pack.assets.registry.state(state).map(|s| s.name.to_string())
                     })
                 })
             };
@@ -61,6 +57,35 @@ fn litematica_lite_click(game: &mut crate::game::Game<'_>, mod_id: &str, button:
             let mut st = m::state();
             st.placed = None;
             st.summary.clear();
+        }
+        6 => {
+            let mut st = m::state();
+            st.mode = (st.mode + 1) % m::MODES.len();
+        }
+        7 => {
+            let mut st = m::state();
+            st.alpha = match st.alpha {
+                0..=19 => 20,
+                20..=34 => 35,
+                35..=44 => 45,
+                45..=59 => 60,
+                60..=74 => 75,
+                75..=89 => 90,
+                _ => 20,
+            };
+        }
+        8 => {
+            let mut st = m::state();
+            if st.layer.is_some() {
+                st.layer = None;
+            } else {
+                m::layer_step(&mut st, 0);
+            }
+        }
+        9 | 10 => m::layer_step(&mut m::state(), if button == 9 { 1 } else { -1 }),
+        11 => {
+            let mut st = m::state();
+            st.hints = !st.hints;
         }
         _ => {}
     }

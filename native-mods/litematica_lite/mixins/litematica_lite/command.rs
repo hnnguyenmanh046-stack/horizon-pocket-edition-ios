@@ -6,6 +6,39 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
         return;
     }
     *ran = true;
+    if words.get(1) == Some(&"demo") {
+        if let Some(p) = game.native_player() {
+            let (s, at) = m::demo(f64::from(p.yaw), m::feet([p.x, p.y, p.z]));
+            let _ = m::install(s, at);
+            {
+                let mut st = m::state();
+                st.mode = 0;
+                st.alpha = 45;
+                st.hints = true;
+            }
+            game.native_chat("Ghost demo: 12 blocks ahead. /schem menu or /schem clear");
+        } else {
+            game.native_chat("Enter a world first.");
+        }
+        return;
+    }
+    if words.get(1) == Some(&"menu") {
+        if let Some(i) = game
+            .settings
+            .mods
+            .installed
+            .iter()
+            .position(|row| row.id == m::ID)
+        {
+            game.native_settings_refresh(i);
+            game.open_options_at(false, horizon_client::options_ui::Page::NativeMod(i));
+        }
+        return;
+    }
+    if let Some(line) = m::display(&words[1..]) {
+        game.native_chat(&line);
+        return;
+    }
     let folder = m::folder();
     let cmd = match m::parse_command(&words[1..]) {
         Ok(cmd) => cmd,
@@ -14,7 +47,7 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
             return;
         }
     };
-    let feet = || game.camera().map(|c| m::feet(c.position));
+    let feet = || game.native_player().map(|p| m::feet([p.x, p.y, p.z]));
     let mut say: Vec<String> = Vec::new();
     match cmd {
         m::Command::Help => say.extend(m::HELP.iter().map(|s| s.to_string())),
@@ -50,6 +83,9 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
                         st.origin = [at[0] - s.min[0], at[1] - s.min[1], at[2] - s.min[2]];
                         st.placed = Some(m::Placed::new(s));
                         st.shown = true;
+                        st.layer = None;
+                        st.summary.clear();
+                        st.hint.clear();
                     }
                     Err(e) => say.push(format!("Cannot load {name}: {e}")),
                 }
@@ -74,7 +110,7 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
         m::Command::Shift(d) => {
             let mut st = m::state();
             for i in 0..3 {
-                st.origin[i] += d[i];
+                st.origin[i] = (st.origin[i] + d[i]).clamp(-30_000_000, 30_000_000);
             }
             say.push(format!("Origin is now {:?}", st.origin));
         }
@@ -84,11 +120,11 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
         }
         m::Command::On => {
             m::state().shown = true;
-            say.push("Boxes on".into());
+            say.push("Preview on".into());
         }
         m::Command::Off => {
             m::state().shown = false;
-            say.push("Boxes off".into());
+            say.push("Preview off".into());
         }
         m::Command::Clear => {
             m::state().placed = None;
@@ -100,11 +136,7 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
                 st.placed.as_ref().map(|p| {
                     m::tally(&p.schematic, st.origin, |at| {
                         let state = game.world.block(at[0], at[1], at[2]);
-                        game.pack
-                            .assets
-                            .registry
-                            .state(state)
-                            .map(|s| s.name.to_string())
+                        game.pack.assets.registry.state(state).map(|s| s.name.to_string())
                     })
                 })
             };

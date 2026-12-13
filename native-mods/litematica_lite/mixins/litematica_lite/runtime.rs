@@ -1,4 +1,4 @@
-// Litematica Lite: reads a .litematic schematic and shows it as boxes in the world.
+// Litematica Lite: reads a .litematic schematic and previews its textured block models in the world.
 // It only draws and chats; it never places or breaks a block.
 // This file is both the mod's library (its tests) and the module the bundle adds.
 
@@ -8,9 +8,9 @@ use std::sync::Mutex;
 /// The mod's id: its row in Options > Mods.
 pub const ID: &str = "litematica_lite";
 pub const NAME: &str = "Litematica Lite";
-pub const VERSION: &str = "0.1.3";
+pub const VERSION: &str = "0.2.0";
 pub const DESCRIPTION: &str =
-    "Shows a .litematic schematic as boxes: blue = missing, red = wrong block. /schem";
+    "Textured ghost blocks and build layers. Red = wrong block, orange = wrong orientation. /schem menu";
 
 /// ARGB of a box for a block the schematic wants and the world lacks.
 pub const MISSING: u32 = 0xCC3C_8CFF;
@@ -193,6 +193,7 @@ pub struct Block {
 pub struct Schematic {
     pub name: String,
     pub palette: Vec<String>,
+    pub properties: Vec<Vec<(String, String)>>,
     pub blocks: Vec<Block>,
     /// Lowest corner and the extent of everything in it, relative to the placement.
     pub min: [i32; 3],
@@ -230,7 +231,8 @@ pub fn parse(name: &str, data: &[u8]) -> Result<Schematic, String> {
         return Err("no Regions: not a .litematic".into());
     };
     let mut palette: Vec<String> = Vec::new();
-    let mut by_name: HashMap<String, u16> = HashMap::new();
+    let mut properties = Vec::new();
+    let mut by_name = HashMap::new();
     let mut blocks: Vec<Block> = Vec::new();
     let mut min = [i32::MAX; 3];
     let mut max = [i32::MIN; 3];
@@ -238,6 +240,13 @@ pub fn parse(name: &str, data: &[u8]) -> Result<Schematic, String> {
         let at = |what: &str| format!("region '{region_name}': {what}");
         let pos = triple(region.get("Position")).ok_or_else(|| at("no Position"))?;
         let size = triple(region.get("Size")).ok_or_else(|| at("no Size"))?;
+        if pos
+            .iter()
+            .chain(size.iter())
+            .any(|x| x.unsigned_abs() > 64_000_000)
+        {
+            return Err(at("invalid extent"));
+        }
         let Some(Nbt::List(states)) = region.get("BlockStatePalette") else {
             return Err(at("no BlockStatePalette"));
         };
@@ -278,17 +287,28 @@ pub fn parse(name: &str, data: &[u8]) -> Result<Schematic, String> {
             max[axis] = max[axis].max(low[axis] + extent[axis] as i32 - 1);
         }
         let mut ids: Vec<Option<u16>> = Vec::with_capacity(names.len());
-        for n in &names {
+        for (n, tag) in names.iter().zip(states) {
             if is_air(n) {
                 ids.push(None);
                 continue;
             }
-            let id = match by_name.get(*n) {
+            let mut props = Vec::new();
+            if let Some(Nbt::Compound(values)) = tag.get("Properties") {
+                for (key, value) in values {
+                    if let Some(v) = value.str() {
+                        props.push((key.clone(), v.to_owned()));
+                    }
+                }
+            }
+            props.sort();
+            let key = ((*n).to_owned(), props.clone());
+            let id = match by_name.get(&key) {
                 Some(id) => *id,
                 None => {
                     let id = u16::try_from(palette.len()).map_err(|_| at("too many kinds of block"))?;
                     palette.push((*n).to_owned());
-                    by_name.insert((*n).to_owned(), id);
+                    properties.push(props);
+                    by_name.insert(key, id);
                     id
                 }
             };
@@ -316,7 +336,14 @@ pub fn parse(name: &str, data: &[u8]) -> Result<Schematic, String> {
         return Err("the schematic has no blocks".into());
     }
     let size = [max[0] - min[0] + 1, max[1] - min[1] + 1, max[2] - min[2] + 1];
-    Ok(Schematic { name: name.to_owned(), palette, blocks, min, size })
+    Ok(Schematic {
+        name: name.to_owned(),
+        palette,
+        properties,
+        blocks,
+        min,
+        size,
+    })
 }
 
 /// A schematic placed in the world, with its blocks sorted into 16-wide columns so that
@@ -362,7 +389,10 @@ impl Placed {
                     let b = &self.schematic.blocks[i as usize];
                     let d = [b.pos[0] - c[0], b.pos[1] - c[1], b.pos[2] - c[2]];
                     if d.iter().all(|v| v.abs() <= radius) {
-                        each(b, [b.pos[0] + origin[0], b.pos[1] + origin[1], b.pos[2] + origin[2]]);
+                        each(
+                            b,
+                            [b.pos[0] + origin[0], b.pos[1] + origin[1], b.pos[2] + origin[2]],
+                        );
                     }
                 }
             }
@@ -422,6 +452,11 @@ pub struct State {
     pub origin: [i32; 3],
     pub radius: i32,
     pub shown: bool,
+    pub mode: usize,
+    pub alpha: u8,
+    pub layer: Option<i32>,
+    pub hints: bool,
+    pub hint: String,
     /// What the last materials check found, for the settings page.
     pub summary: String,
 }
@@ -431,6 +466,11 @@ pub static STATE: Mutex<State> = Mutex::new(State {
     origin: [0; 3],
     radius: 16,
     shown: true,
+    mode: 0,
+    alpha: 45,
+    layer: None,
+    hints: true,
+    hint: String::new(),
     summary: String::new(),
 });
 
@@ -443,7 +483,6 @@ pub fn state() -> std::sync::MutexGuard<'static, State> {
 }
 
 /// Reads and parses `path`, gzipped as a .litematic is, or plain NBT.
-#[cfg(not(test))]
 pub fn load_file(name: &str, path: &std::path::Path) -> Result<Schematic, String> {
     use std::io::Read;
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -482,7 +521,12 @@ fn ints(words: &[&str]) -> Result<[i32; 3], String> {
     let [x, y, z] = words else {
         return Err("needs three numbers: x y z".into());
     };
-    let n = |s: &str| s.parse::<i32>().map_err(|_| format!("'{s}' is not a whole number"));
+    let n = |s: &str| {
+        s.parse::<i32>()
+            .ok()
+            .filter(|x| x.unsigned_abs() <= 30_000_000)
+            .ok_or_else(|| format!("Invalid coordinate: {s}"))
+    };
     Ok([n(x)?, n(y)?, n(z)?])
 }
 
@@ -512,12 +556,15 @@ pub fn parse_command(words: &[&str]) -> Result<Command, String> {
     }
 }
 
-pub const HELP: [&str; 5] = [
+pub const HELP: [&str; 8] = [
+    "/schem demo | menu | mode ghost/edges/boxes",
+    "/schem opacity <10-90> | layer <world Y/all/up/down>",
+    "/schem hud on/off: name and orientation under your crosshair",
     "/schem list | load <name> | clear",
     "/schem here | pos <x y z> | move <x y z>: where the schematic sits",
-    "/schem radius <4-48>: how far boxes are drawn",
+    "/schem radius <4-48>: preview distance",
     "/schem materials: blocks needed and still missing",
-    "/schem on | off: show or hide the boxes (blue = missing, red = wrong block)",
+    "/schem on | off: show or hide the schematic",
 ];
 
 /// A file name that stays inside the schematics folder, without its extension.
@@ -550,24 +597,26 @@ pub fn tally(
             row.1 += 1;
         }
     }
-    let mut out: Vec<(String, u32, u32)> = schematic
-        .palette
-        .iter()
-        .zip(rows)
-        .map(|(n, (total, missing))| (short(n).to_owned(), total, missing))
+    let mut merged = HashMap::new();
+    for (n, (total, missing)) in schematic.palette.iter().zip(rows) {
+        let counts = merged.entry(short(n)).or_insert((0u32, 0u32));
+        counts.0 += total;
+        counts.1 += missing;
+    }
+    let mut out: Vec<_> = merged
+        .into_iter()
+        .map(|(n, (t, m))| (n.to_owned(), t, m))
         .collect();
     out.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0)));
     out
 }
 
 /// The folder the schematics are read from.
-#[cfg(not(test))]
 pub fn folder() -> std::path::PathBuf {
     std::env::current_dir().unwrap_or_default().join("schematics")
 }
 
 /// The names (without `.litematic`) of the files in `folder`, sorted.
-#[cfg(not(test))]
 pub fn names(folder: &std::path::Path) -> Vec<String> {
     // Made here, so the player finds the folder to put files in.
     let _ = std::fs::create_dir_all(folder);
@@ -586,7 +635,11 @@ pub fn names(folder: &std::path::Path) -> Vec<String> {
 
 /// The block under a camera at `position`.
 pub fn feet(position: [f64; 3]) -> [i32; 3] {
-    [position[0].floor() as i32, position[1].floor() as i32, position[2].floor() as i32]
+    [
+        position[0].floor() as i32,
+        position[1].floor() as i32,
+        position[2].floor() as i32,
+    ]
 }
 
 /// The name after `current` in `names`, wrapping; the first when `current` is not there.
@@ -610,10 +663,16 @@ pub fn install(schematic: Schematic, at: [i32; 3]) -> String {
         schematic.size[2]
     );
     let mut st = state();
-    st.origin = [at[0] - schematic.min[0], at[1] - schematic.min[1], at[2] - schematic.min[2]];
+    st.origin = [
+        at[0] - schematic.min[0],
+        at[1] - schematic.min[1],
+        at[2] - schematic.min[2],
+    ];
     st.placed = Some(Placed::new(schematic));
     st.shown = true;
     st.summary.clear();
+    st.layer = None;
+    st.hint.clear();
     message
 }
 
@@ -625,7 +684,7 @@ pub fn labels() -> Vec<String> {
     let on = |v: bool| if v { "ON" } else { "OFF" };
     let loaded = st.placed.as_ref().map(|p| p.schematic.name.as_str());
     vec![
-        format!("Boxes: {}", on(st.shown)),
+        format!("Schematic: {}", on(st.shown)),
         format!("Radius: {}", st.radius),
         format!("Schematic (tap = next file): {}", loaded.unwrap_or("none")),
         "Move schematic to my feet".to_owned(),
@@ -635,6 +694,15 @@ pub fn labels() -> Vec<String> {
             format!("Check materials: {}", st.summary)
         },
         "Unload schematic".to_owned(),
+        format!("Preview: {}", MODES[st.mode]),
+        format!("Opacity: {}%", st.alpha),
+        format!(
+            "Layer Y: {}",
+            st.layer.map_or_else(|| "All".into(), |y| y.to_string())
+        ),
+        "Layer +1".into(),
+        "Layer -1".into(),
+        format!("Target HUD: {}", on(st.hints)),
     ]
 }
 
@@ -649,7 +717,12 @@ pub fn summary(rows: &[(String, u32, u32)]) -> String {
     if missing == 0 {
         return "nothing missing".to_owned();
     }
-    let top: Vec<String> = rows.iter().filter(|r| r.2 > 0).take(3).map(|r| format!("{} {}", r.2, r.0)).collect();
+    let top: Vec<String> = rows
+        .iter()
+        .filter(|r| r.2 > 0)
+        .take(3)
+        .map(|r| format!("{} {}", r.2, r.0))
+        .collect();
     format!("{missing} missing ({})", top.join(", "))
 }
 
@@ -664,8 +737,14 @@ mod tests {
     #[test]
     fn commands_parse() {
         assert_eq!(parse_command(&[]), Ok(Command::Help));
-        assert_eq!(parse_command(&["load", "my", "house"]), Ok(Command::Load("my house".into())));
-        assert_eq!(parse_command(&["pos", "1", "-2", "3"]), Ok(Command::Pos([1, -2, 3])));
+        assert_eq!(
+            parse_command(&["load", "my", "house"]),
+            Ok(Command::Load("my house".into()))
+        );
+        assert_eq!(
+            parse_command(&["pos", "1", "-2", "3"]),
+            Ok(Command::Pos([1, -2, 3]))
+        );
         assert_eq!(parse_command(&["radius", "999"]), Ok(Command::Radius(MAX_RADIUS)));
         assert!(parse_command(&["move", "1", "2"]).is_err());
         assert!(parse_command(&["load"]).is_err());
@@ -685,15 +764,21 @@ mod tests {
         assert_eq!(next_radius(16), 24);
         assert_eq!(next_radius(48), 8);
         assert_eq!(feet([1.5, -0.2, 3.0]), [1, -1, 3]);
-        assert_eq!(labels().len(), 6);
+        assert_eq!(labels().len(), 12);
         assert_eq!(summary(&[("stone".into(), 5, 0)]), "nothing missing");
-        assert_eq!(summary(&[("stone".into(), 5, 3), ("dirt".into(), 2, 1)]), "4 missing (3 stone, 1 dirt)");
+        assert_eq!(
+            summary(&[("stone".into(), 5, 3), ("dirt".into(), 2, 1)]),
+            "4 missing (3 stone, 1 dirt)"
+        );
     }
 
     #[test]
     fn statuses() {
         assert_eq!(status(None, "minecraft:stone"), Status::Correct);
-        assert_eq!(status(Some("minecraft:stone"), "minecraft:stone"), Status::Correct);
+        assert_eq!(
+            status(Some("minecraft:stone"), "minecraft:stone"),
+            Status::Correct
+        );
         assert_eq!(status(Some("minecraft:air"), "minecraft:stone"), Status::Missing);
         assert_eq!(status(Some("minecraft:dirt"), "minecraft:stone"), Status::Wrong);
     }
@@ -712,18 +797,32 @@ mod tests {
     fn reads_a_litematic() {
         let s = parse("t", &fixture()).unwrap();
         // The fixture is written by tests/make_fixture.py: see expected.txt next to it.
-        let expected = std::fs::read_to_string(format!("{}/expected.txt", std::env::var("LL_FIXTURE").unwrap())).unwrap();
+        let expected =
+            std::fs::read_to_string(format!("{}/expected.txt", std::env::var("LL_FIXTURE").unwrap()))
+                .unwrap();
         let mut want: Vec<(i32, i32, i32, String)> = expected
             .lines()
             .map(|l| {
                 let p: Vec<&str> = l.split(' ').collect();
-                (p[0].parse().unwrap(), p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].to_owned())
+                (
+                    p[0].parse().unwrap(),
+                    p[1].parse().unwrap(),
+                    p[2].parse().unwrap(),
+                    p[3].to_owned(),
+                )
             })
             .collect();
         let mut got: Vec<(i32, i32, i32, String)> = s
             .blocks
             .iter()
-            .map(|b| (b.pos[0], b.pos[1], b.pos[2], s.palette[usize::from(b.name)].clone()))
+            .map(|b| {
+                (
+                    b.pos[0],
+                    b.pos[1],
+                    b.pos[2],
+                    s.palette[usize::from(b.name)].clone(),
+                )
+            })
             .collect();
         want.sort();
         got.sort();
@@ -740,4 +839,182 @@ mod tests {
         placed.near([100, 0, 100], [101.0, 0.0, 101.0], 1, |_, _| near += 1);
         assert!(near < n);
     }
+}
+
+pub const MODES: [&str; 3] = ["ghost", "edges", "boxes"];
+pub const WRONG_AXIS: u32 = 0xFFFFAB26;
+pub fn placement_key(s: &str) -> bool {
+    matches!(
+        s,
+        "axis"
+            | "facing"
+            | "half"
+            | "type"
+            | "rotation"
+            | "face"
+            | "hinge"
+            | "part"
+            | "orientation"
+            | "vertical_direction"
+    )
+}
+pub fn layer_step(st: &mut State, step: i32) {
+    let bottom = st
+        .placed
+        .as_ref()
+        .map_or(st.origin[1], |p| st.origin[1] + p.schematic.min[1]);
+    st.layer = Some(st.layer.map_or(bottom, |y| y.saturating_add(step)));
+}
+pub fn display(words: &[&str]) -> Option<String> {
+    let mut st = state();
+    Some(match words {
+        ["mode", name] => {
+            let Some(i) = MODES.iter().position(|m| m == name) else {
+                return Some("/schem mode ghost|edges|boxes".into());
+            };
+            st.mode = i;
+            format!("Preview: {name}")
+        }
+        ["opacity", n] => {
+            let Ok(v) = n.parse::<u8>() else {
+                return Some("/schem opacity 10..90".into());
+            };
+            st.alpha = v.clamp(10, 90);
+            format!("Opacity: {}%", st.alpha)
+        }
+        ["layer", arg] => {
+            match *arg {
+                "all" => st.layer = None,
+                "up" => layer_step(&mut st, 1),
+                "down" => layer_step(&mut st, -1),
+                n => match n.parse::<i32>() {
+                    Ok(y) => st.layer = Some(y),
+                    Err(_) => return Some("/schem layer all|up|down|Y".into()),
+                },
+            };
+            st.layer
+                .map_or_else(|| "All layers".into(), |y| format!("Layer Y: {y}"))
+        }
+        ["hud", v] if matches!(*v, "on" | "off") => {
+            st.hints = *v == "on";
+            format!("Target HUD: {v}")
+        }
+        _ => return None,
+    })
+}
+// Intersect the eye ray with a target cell, using absolute world coordinates.
+pub fn ray_cell(eye: [f64; 3], dir: [f64; 3], at: [i32; 3]) -> Option<f64> {
+    let (mut low, mut high) = (0.0_f64, 8.0_f64);
+    for i in 0..3 {
+        let a = f64::from(at[i]) - eye[i];
+        let b = a + 1.;
+        if dir[i].abs() < 1e-8 {
+            if a > 0. || b < 0. {
+                return None;
+            }
+            continue;
+        }
+        let (u, v) = (a / dir[i], b / dir[i]);
+        low = low.max(u.min(v));
+        high = high.min(u.max(v));
+        if low > high {
+            return None;
+        }
+    }
+    (low > 0.).then_some(low)
+}
+// Boundary plane of a block-model face, if any. Leave interior geometry (slabs, stairs) intact.
+pub fn boundary(pos: [[f32; 3]; 4]) -> Option<(usize, i32)> {
+    for axis in 0..3 {
+        for side in [0., 1.] {
+            if pos.iter().all(|p| (p[axis] - side).abs() < 0.0001) {
+                return Some((axis, if side == 0. { -1 } else { 1 }));
+            }
+        }
+    }
+    None
+}
+#[cfg(test)]
+mod ghost_checks {
+    use super::*;
+    #[test]
+    fn intersection() {
+        assert_eq!(ray_cell([0.5; 3], [0., 0., 1.], [0, 0, 2]), Some(1.5));
+        assert!(ray_cell([0.5; 3], [0., 0., 1.], [1, 0, 2]).is_none());
+        assert!(ray_cell([0.5; 3], [0., 0., 1.], [0, 0, -2]).is_none());
+    }
+    #[test]
+    fn slab_surface() {
+        assert_eq!(
+            boundary([[0., 0.5, 0.], [1., 0.5, 0.], [1., 0.5, 1.], [0., 0.5, 1.]]),
+            None
+        );
+    }
+    #[test]
+    fn props() {
+        assert!(placement_key("axis"));
+        assert!(placement_key("facing"));
+        assert!(!placement_key("powered"));
+    }
+}
+
+/// Small original 5x3 doorway. Orient its long side across the player's view.
+pub fn demo(yaw: f64, mut at: [i32; 3]) -> (Schematic, [i32; 3]) {
+    let (sin, cos) = yaw.to_radians().sin_cos();
+    let sideways = sin.abs() > cos.abs();
+    let mut data = parse(
+        "Demo",
+        &[
+            10, 0, 0, 3, 0, 7, 86, 101, 114, 115, 105, 111, 110, 0, 0, 0, 6, 3, 0, 20, 77, 105, 110, 101, 99,
+            114, 97, 102, 116, 68, 97, 116, 97, 86, 101, 114, 115, 105, 111, 110, 0, 0, 14, 116, 10, 0, 8,
+            77, 101, 116, 97, 100, 97, 116, 97, 8, 0, 4, 78, 97, 109, 101, 0, 10, 71, 104, 111, 115, 116, 32,
+            100, 101, 109, 111, 8, 0, 6, 65, 117, 116, 104, 111, 114, 0, 12, 72, 111, 114, 105, 122, 111,
+            110, 32, 100, 101, 109, 111, 10, 0, 13, 69, 110, 99, 108, 111, 115, 105, 110, 103, 83, 105, 122,
+            101, 3, 0, 1, 120, 0, 0, 0, 5, 3, 0, 1, 121, 0, 0, 0, 3, 3, 0, 1, 122, 0, 0, 0, 1, 0, 3, 0, 11,
+            82, 101, 103, 105, 111, 110, 67, 111, 117, 110, 116, 0, 0, 0, 1, 3, 0, 11, 84, 111, 116, 97, 108,
+            86, 111, 108, 117, 109, 101, 0, 0, 0, 15, 3, 0, 11, 84, 111, 116, 97, 108, 66, 108, 111, 99, 107,
+            115, 0, 0, 0, 12, 0, 10, 0, 7, 82, 101, 103, 105, 111, 110, 115, 10, 0, 4, 68, 101, 109, 111, 10,
+            0, 8, 80, 111, 115, 105, 116, 105, 111, 110, 3, 0, 1, 120, 0, 0, 0, 0, 3, 0, 1, 121, 0, 0, 0, 0,
+            3, 0, 1, 122, 0, 0, 0, 0, 0, 10, 0, 4, 83, 105, 122, 101, 3, 0, 1, 120, 0, 0, 0, 5, 3, 0, 1, 121,
+            0, 0, 0, 3, 3, 0, 1, 122, 0, 0, 0, 1, 0, 9, 0, 17, 66, 108, 111, 99, 107, 83, 116, 97, 116, 101,
+            80, 97, 108, 101, 116, 116, 101, 10, 0, 0, 0, 6, 8, 0, 4, 78, 97, 109, 101, 0, 13, 109, 105, 110,
+            101, 99, 114, 97, 102, 116, 58, 97, 105, 114, 0, 8, 0, 4, 78, 97, 109, 101, 0, 17, 109, 105, 110,
+            101, 99, 114, 97, 102, 116, 58, 111, 97, 107, 95, 108, 111, 103, 10, 0, 10, 80, 114, 111, 112,
+            101, 114, 116, 105, 101, 115, 8, 0, 4, 97, 120, 105, 115, 0, 1, 121, 0, 0, 8, 0, 4, 78, 97, 109,
+            101, 0, 15, 109, 105, 110, 101, 99, 114, 97, 102, 116, 58, 115, 116, 111, 110, 101, 0, 8, 0, 4,
+            78, 97, 109, 101, 0, 17, 109, 105, 110, 101, 99, 114, 97, 102, 116, 58, 111, 97, 107, 95, 108,
+            111, 103, 10, 0, 10, 80, 114, 111, 112, 101, 114, 116, 105, 101, 115, 8, 0, 4, 97, 120, 105, 115,
+            0, 1, 120, 0, 0, 8, 0, 4, 78, 97, 109, 101, 0, 20, 109, 105, 110, 101, 99, 114, 97, 102, 116, 58,
+            111, 97, 107, 95, 115, 116, 97, 105, 114, 115, 10, 0, 10, 80, 114, 111, 112, 101, 114, 116, 105,
+            101, 115, 8, 0, 6, 102, 97, 99, 105, 110, 103, 0, 4, 101, 97, 115, 116, 8, 0, 4, 104, 97, 108,
+            102, 0, 6, 98, 111, 116, 116, 111, 109, 8, 0, 5, 115, 104, 97, 112, 101, 0, 8, 115, 116, 114, 97,
+            105, 103, 104, 116, 8, 0, 11, 119, 97, 116, 101, 114, 108, 111, 103, 103, 101, 100, 0, 5, 102,
+            97, 108, 115, 101, 0, 0, 8, 0, 4, 78, 97, 109, 101, 0, 20, 109, 105, 110, 101, 99, 114, 97, 102,
+            116, 58, 115, 116, 111, 110, 101, 95, 115, 108, 97, 98, 10, 0, 10, 80, 114, 111, 112, 101, 114,
+            116, 105, 101, 115, 8, 0, 4, 116, 121, 112, 101, 0, 3, 116, 111, 112, 8, 0, 11, 119, 97, 116,
+            101, 114, 108, 111, 103, 103, 101, 100, 0, 5, 102, 97, 108, 115, 101, 0, 0, 12, 0, 11, 66, 108,
+            111, 99, 107, 83, 116, 97, 116, 101, 115, 0, 0, 0, 1, 0, 0, 13, 182, 200, 0, 155, 17, 9, 0, 8,
+            69, 110, 116, 105, 116, 105, 101, 115, 10, 0, 0, 0, 0, 9, 0, 12, 84, 105, 108, 101, 69, 110, 116,
+            105, 116, 105, 101, 115, 10, 0, 0, 0, 0, 9, 0, 17, 80, 101, 110, 100, 105, 110, 103, 66, 108,
+            111, 99, 107, 84, 105, 99, 107, 115, 10, 0, 0, 0, 0, 9, 0, 17, 80, 101, 110, 100, 105, 110, 103,
+            70, 108, 117, 105, 100, 84, 105, 99, 107, 115, 10, 0, 0, 0, 0, 0, 0, 0,
+        ],
+    )
+    .expect("static demo NBT");
+    if sideways {
+        data.size.swap(0, 2);
+        for block in &mut data.blocks {
+            block.pos.swap(0, 2);
+        }
+        for (_, v) in data.properties.iter_mut().flatten() {
+            match v.as_str() {
+                "x" => *v = "z".into(),
+                "east" => *v = "south".into(),
+                _ => {}
+            }
+        }
+    }
+    at[0] += (-4. * sin).round() as i32 - data.size[0] / 2;
+    at[2] += (4. * cos).round() as i32 - data.size[2] / 2;
+    (data, at)
 }
