@@ -1,0 +1,152 @@
+name: patch-pointer-ios
+
+# Hides the mouse pointer on iPhones running iOS 16-26 (it already works on 27).
+# UIKit only switches UIPointerInteraction on for the iPad idiom before iOS 27, so the
+# view's hiddenPointerStyle delegate never runs on those phones. This adds the same
+# fix Hynis (TrollPad) uses: a replacement for the interaction's private
+# _updateInteractionIsEnabled, installed once, only on a phone below iOS 27.
+# Idempotent. Runs when this file is added or changed, or by hand.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/patch-pointer-ios.yml']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: patch-pointer-ios
+  cancel-in-progress: false
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Add the pointer hook
+        run: |
+          set -euo pipefail
+          D=third_party/winit/src/platform_impl/ios
+          test -f "$D/view.rs"
+          if [ ! -f "$D/pointer_hook.rs" ]; then
+            cat > "$D/pointer_hook.rs" <<'RSEOF'
+          //! Horizon PE: lets UIKit's pointer interaction run on an iPhone before iOS 27.
+          //!
+          //! `UIPointerInteraction` switches itself on only for the iPad idiom until iOS 27, so on a
+          //! phone with iOS 16-26 the delegate in view.rs (`hiddenPointerStyle`) is never asked and
+          //! the system pointer stays on screen. Boardwalk's launchers (Hynis, from TrollPad) replace
+          //! the interaction's private `_updateInteractionIsEnabled` with one that does not look at the
+          //! idiom. This does the same: only on a phone, only below iOS 27, and only if the private
+          //! method exists. When it does not, nothing changes.
+
+          use std::ffi::{c_char, c_void};
+          use std::sync::Once;
+
+          use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+          use objc2::{msg_send, sel, ClassType};
+          use objc2_foundation::{MainThreadMarker, NSProcessInfo};
+          use objc2_ui_kit::{UIDevice, UIPointerInteraction, UIUserInterfaceIdiom};
+
+          #[allow(improper_ctypes)]
+          extern "C" {
+              fn class_getInstanceMethod(cls: *const AnyClass, name: Sel) -> *const c_void;
+              fn class_replaceMethod(
+                  cls: *const AnyClass,
+                  name: Sel,
+                  imp: unsafe extern "C" fn(*mut AnyObject, Sel),
+                  types: *const c_char,
+              ) -> *const c_void;
+          }
+
+          /// `-[UIPointerInteraction _updateInteractionIsEnabled]`: points each driver at the view when
+          /// the interaction is enabled, at nothing when it is not.
+          unsafe extern "C" fn update_interaction_is_enabled(this: *mut AnyObject, _cmd: Sel) {
+              let enabled: Bool = msg_send![this, isEnabled];
+              let view: *mut AnyObject = msg_send![this, view];
+              let target = if enabled.as_bool() { view } else { std::ptr::null_mut() };
+              let drivers_known: Bool = msg_send![this, respondsToSelector: sel!(drivers)];
+              if drivers_known.as_bool() {
+                  let drivers: *mut AnyObject = msg_send![this, drivers];
+                  if drivers.is_null() {
+                      return;
+                  }
+                  let each: *mut AnyObject = msg_send![drivers, objectEnumerator];
+                  loop {
+                      let driver: *mut AnyObject = msg_send![each, nextObject];
+                      if driver.is_null() {
+                          break;
+                      }
+                      let _: () = msg_send![driver, setView: target];
+                  }
+              } else {
+                  let driver: *mut AnyObject = msg_send![this, driver];
+                  if !driver.is_null() {
+                      let _: () = msg_send![driver, setView: target];
+                  }
+              }
+          }
+
+          /// Installs the replacement once, before the first pointer interaction is made.
+          pub(crate) fn install(mtm: MainThreadMarker) {
+              static ONCE: Once = Once::new();
+              ONCE.call_once(|| {
+                  let phone = UIDevice::currentDevice(mtm).userInterfaceIdiom() == UIUserInterfaceIdiom::Phone;
+                  let major = NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
+                  if !phone || major >= 27 {
+                      return;
+                  }
+                  let class: *const AnyClass = UIPointerInteraction::class();
+                  let selector = sel!(_updateInteractionIsEnabled);
+                  unsafe {
+                      if class_getInstanceMethod(class, selector).is_null() {
+                          return;
+                      }
+                      class_replaceMethod(
+                          class,
+                          selector,
+                          update_interaction_is_enabled,
+                          c"v@:".as_ptr(),
+                      );
+                  }
+              });
+          }
+          RSEOF
+          fi
+          python3 - <<'PYEOF'
+          import sys
+          D = "third_party/winit/src/platform_impl/ios/"
+          def edit(path, old, new, marker):
+              s = open(D + path, encoding="utf-8").read()
+              if marker in s:
+                  print(path + ": already patched")
+                  return
+              if s.count(old) != 1:
+                  print("::error::" + path + ": expected the anchor exactly once, found " + str(s.count(old)))
+                  sys.exit(1)
+              open(D + path, "w", encoding="utf-8").write(s.replace(old, new))
+              print(path + ": patched")
+          edit("mod.rs", "mod notification_center;\n", "mod notification_center;\nmod pointer_hook;\n", "mod pointer_hook;")
+          edit(
+              "view.rs",
+              "        // Horizon PE: this view is the pointer interaction's delegate, so the system's\n",
+              "        // Horizon PE: lets the pointer interaction run on a phone below iOS 27 (pointer_hook.rs).\n"
+              "        super::pointer_hook::install(mtm);\n\n"
+              "        // Horizon PE: this view is the pointer interaction's delegate, so the system's\n",
+              "pointer_hook::install",
+          )
+          PYEOF
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          if git diff --quiet && [ -z "$(git status --porcelain)" ]; then
+            echo "Already patched: nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -qm "iOS: let the pointer interaction run on iPhone before iOS 27, so the pointer hides"
+          git push
