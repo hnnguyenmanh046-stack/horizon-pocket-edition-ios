@@ -8,7 +8,7 @@ use std::sync::Mutex;
 /// The mod's id: its row in Options > Mods.
 pub const ID: &str = "litematica_lite";
 pub const NAME: &str = "Litematica Lite";
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 pub const DESCRIPTION: &str =
     "Textured ghost blocks and build layers. Red = wrong block, orange = wrong orientation. /schem menu";
 
@@ -17,8 +17,6 @@ pub const MISSING: u32 = 0xCC3C_8CFF;
 /// ARGB of a box where the world has a different block.
 pub const WRONG: u32 = 0xCCFF_3C3C;
 
-/// Most boxes one frame draws (the nearest ones).
-pub const MAX_BOXES: usize = 1200;
 /// Most blocks a schematic may hold.
 pub const MAX_BLOCKS: usize = 4_000_000;
 
@@ -351,6 +349,7 @@ pub fn parse(name: &str, data: &[u8]) -> Result<Schematic, String> {
 pub struct Placed {
     pub schematic: Schematic,
     grid: HashMap<(i32, i32), Vec<u32>>,
+    overview: std::cell::RefCell<Option<Overview>>,
 }
 
 impl Placed {
@@ -361,7 +360,11 @@ impl Placed {
                 .or_default()
                 .push(i as u32);
         }
-        Placed { schematic, grid }
+        Placed {
+            schematic,
+            grid,
+            overview: Default::default(),
+        }
     }
 
     /// Every block within `radius` of `center` once the schematic sits at `origin`, with
@@ -451,6 +454,9 @@ pub struct State {
     pub placed: Option<Placed>,
     pub origin: [i32; 3],
     pub radius: i32,
+    pub full: bool,
+    pub through: bool,
+    pub simplified: bool,
     pub shown: bool,
     pub mode: usize,
     pub alpha: u8,
@@ -465,6 +471,9 @@ pub static STATE: Mutex<State> = Mutex::new(State {
     placed: None,
     origin: [0; 3],
     radius: 16,
+    full: true,
+    simplified: false,
+    through: false,
     shown: true,
     mode: 0,
     alpha: 45,
@@ -556,7 +565,9 @@ pub fn parse_command(words: &[&str]) -> Result<Command, String> {
     }
 }
 
-pub const HELP: [&str; 8] = [
+pub const HELP: [&str; 10] = [
+    "/schem through on/off | info",
+    "/schem full: all layers, entire build | /schem near: local only",
     "/schem demo | menu | mode ghost/edges/boxes",
     "/schem opacity <10-90> | layer <world Y/all/up/down>",
     "/schem hud on/off: name and orientation under your crosshair",
@@ -670,6 +681,9 @@ pub fn install(schematic: Schematic, at: [i32; 3]) -> String {
     ];
     st.placed = Some(Placed::new(schematic));
     st.shown = true;
+    st.full = true;
+    st.simplified = false;
+    st.mode = 0;
     st.summary.clear();
     st.layer = None;
     st.hint.clear();
@@ -685,7 +699,11 @@ pub fn labels() -> Vec<String> {
     let loaded = st.placed.as_ref().map(|p| p.schematic.name.as_str());
     vec![
         format!("Schematic: {}", on(st.shown)),
-        format!("Radius: {}", st.radius),
+        if st.full {
+            "Range: Full (tap for local)".into()
+        } else {
+            format!("Radius: {}", st.radius)
+        },
         format!("Schematic (tap = next file): {}", loaded.unwrap_or("none")),
         "Move schematic to my feet".to_owned(),
         if st.summary.is_empty() {
@@ -703,6 +721,8 @@ pub fn labels() -> Vec<String> {
         "Layer +1".into(),
         "Layer -1".into(),
         format!("Target HUD: {}", on(st.hints)),
+        "Show full build + all layers".into(),
+        format!("Through terrain: {}", on(st.through)),
     ]
 }
 
@@ -764,7 +784,7 @@ mod tests {
         assert_eq!(next_radius(16), 24);
         assert_eq!(next_radius(48), 8);
         assert_eq!(feet([1.5, -0.2, 3.0]), [1, -1, 3]);
-        assert_eq!(labels().len(), 12);
+        assert_eq!(labels().len(), 14);
         assert_eq!(summary(&[("stone".into(), 5, 0)]), "nothing missing");
         assert_eq!(
             summary(&[("stone".into(), 5, 3), ("dirt".into(), 2, 1)]),
@@ -868,6 +888,30 @@ pub fn layer_step(st: &mut State, step: i32) {
 pub fn display(words: &[&str]) -> Option<String> {
     let mut st = state();
     Some(match words {
+        ["full"] | ["radius", "all"] => {
+            show_full(&mut st);
+            "Full schematic, all layers".into()
+        }
+        ["through", v] if matches!(*v, "on" | "off") => {
+            st.through = *v == "on";
+            format!("Through terrain: {v}")
+        }
+        ["near"] => {
+            st.full = false;
+            format!("Local radius: {}", st.radius)
+        }
+        ["info"] => {
+            let Some(p) = st.placed.as_ref() else {
+                return Some("Load a schematic first".into());
+            };
+            let [x, y, z] = p.schematic.size;
+            format!(
+                "{x}x{y}x{z} | {} blocks | {} | {}",
+                p.schematic.blocks.len(),
+                if st.full { "Full" } else { "Local" },
+                if st.simplified { "Overview LOD" } else { "Detail" }
+            )
+        }
         ["mode", name] => {
             let Some(i) = MODES.iter().position(|m| m == name) else {
                 return Some("/schem mode ghost|edges|boxes".into());
@@ -883,6 +927,7 @@ pub fn display(words: &[&str]) -> Option<String> {
             format!("Opacity: {}%", st.alpha)
         }
         ["layer", arg] => {
+            st.simplified = false;
             match *arg {
                 "all" => st.layer = None,
                 "up" => layer_step(&mut st, 1),
@@ -1017,4 +1062,122 @@ pub fn demo(yaw: f64, mut at: [i32; 3]) -> (Schematic, [i32; 3]) {
     at[0] += (-4. * sin).round() as i32 - data.size[0] / 2;
     at[2] += (4. * cos).round() as i32 - data.size[2] / 2;
     (data, at)
+}
+
+pub fn show_full(st: &mut State) {
+    st.simplified = false;
+    st.full = true;
+    st.shown = true;
+    st.layer = None;
+    st.mode = 0;
+}
+// Cache one spatial overview per selected layer. Each occupied cell retains the
+// real bounds of its contents (thin walls and roofs do not grow to fill a cube).
+#[derive(Clone, Copy)]
+pub struct Tile {
+    pub lo: [i32; 3],
+    pub hi: [i32; 3],
+    pub sample: u32,
+    pub count: u32,
+}
+struct Overview {
+    layer: Option<i64>,
+    step: i32,
+    tiles: Vec<Tile>,
+}
+impl Placed {
+    fn overview(&self, layer: Option<i64>) -> Overview {
+        let blocks = &self.schematic.blocks;
+        let mut step = if layer.is_some() { 1i32 } else { 2i32 };
+        'size: loop {
+            let mut map: HashMap<[i32; 3], Tile> = HashMap::new();
+            for (idx, b) in blocks.iter().enumerate() {
+                if layer.is_some_and(|y| y != i64::from(b.pos[1])) {
+                    continue;
+                }
+                let key = std::array::from_fn(|a| (b.pos[a] - self.schematic.min[a]).div_euclid(step));
+                let t = map.entry(key).or_insert(Tile {
+                    lo: b.pos,
+                    hi: b.pos,
+                    sample: idx as u32,
+                    count: 0,
+                });
+                if b.pos[1] > t.hi[1] {
+                    t.sample = idx as u32;
+                }
+                t.count += 1;
+                for a in 0..3 {
+                    t.lo[a] = t.lo[a].min(b.pos[a]);
+                    t.hi[a] = t.hi[a].max(b.pos[a]);
+                }
+                if map.len() > 8192 {
+                    step *= 2;
+                    continue 'size;
+                }
+            }
+            return Overview {
+                layer,
+                step,
+                tiles: map.into_values().collect(),
+            };
+        }
+    }
+    // Exact nearby models, one textured bounding solid per remaining occupied tile.
+    pub fn overview_visit(
+        &self,
+        origin: [i32; 3],
+        eye: [f64; 3],
+        layer: Option<i32>,
+        mut exact: impl FnMut(&Block, [i32; 3]),
+        mut coarse: impl FnMut(Tile),
+    ) {
+        let y = layer.map(|v| i64::from(v) - i64::from(origin[1]));
+        let mut cache = self.overview.borrow_mut();
+        if cache.as_ref().is_none_or(|v| v.layer != y) {
+            *cache = Some(self.overview(y));
+        }
+        let view = cache.as_ref().unwrap();
+        let radius = 10;
+        let center: [i32; 3] = std::array::from_fn(|a| eye[a].floor() as i32 - origin[a]);
+        let detail = |p: [i32; 3]| {
+            (0..3).all(|a| {
+                let low =
+                    (p[a] - self.schematic.min[a]).div_euclid(view.step) * view.step + self.schematic.min[a];
+                low <= center[a] + radius && low + view.step > center[a] - radius
+            })
+        };
+        let expand = view.step <= 16
+            && view
+                .tiles
+                .iter()
+                .filter(|t| detail(t.lo))
+                .map(|t| t.count as usize)
+                .sum::<usize>()
+                < 12500;
+        let close = |point: [i32; 3]| (0..3).all(|a| (point[a] - center[a]).abs() <= radius);
+        for &tile in &view.tiles {
+            if expand && detail(tile.lo) {
+                continue;
+            }
+            if !expand && close(tile.lo) && close(tile.hi) {
+                continue;
+            }
+            if tile.count == 1 {
+                let b = &self.schematic.blocks[tile.sample as usize];
+                exact(b, std::array::from_fn(|a| b.pos[a] + origin[a]));
+            } else {
+                coarse(tile);
+            }
+        }
+        self.near(
+            origin,
+            eye,
+            if expand { radius + view.step } else { radius },
+            |b, at| {
+                if (!expand || detail(b.pos)) && layer.is_none_or(|v| at[1] == v) {
+                    exact(b, at);
+                }
+            },
+        );
+    }
 }

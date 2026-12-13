@@ -276,7 +276,7 @@ mod game {
         let mut g = Game::default();
         let mut rows = vec![];
         b::menu(&g, &mut rows);
-        assert_eq!(rows.len(), 22);
+        assert_eq!(rows.len(), 23);
         b::click(&mut g, 5);
         b::drive(&mut g);
         b::release(&mut g);

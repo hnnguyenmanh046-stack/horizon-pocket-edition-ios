@@ -8343,10 +8343,32 @@ impl Renderer {
         // the device was armed for ray queries at the start).
         self.rt_sync(frame.camera);
         let scaled = self.screenshot_size();
+        // Boost is temporary and only changes the 3D world, not GUI resolution.
+        let old = (self.world_post.scale, self.world_post.antialias, self.world_post.taa, self.world_post.upscale);
+        let boost = self.render_rate.boost() && !frame.title && self.screenshot.is_none()
+            && self.surface.is_some() && self.shader_pack_kind().is_none();
+        if boost {
+            self.world_post.scale = old.0.min(0.60);
+            self.world_post.antialias = false;
+            self.world_post.taa = false;
+            self.world_post.upscale = 1.0;
+        }
         let rendered = match scaled {
             Some(size) => self.draw_scaled_frame(frame, size),
             None => self.draw_frame(frame, None, self.output),
         };
+        if boost {
+            (self.world_post.scale, self.world_post.antialias, self.world_post.taa, self.world_post.upscale) = old;
+        }
+        if self.render_rate.active() && matches!(rendered, Ok(true)) {
+            let mode = match self.config.present_mode {
+                wgpu::PresentMode::Immediate => "Immediate",
+                wgpu::PresentMode::Mailbox => "Mailbox",
+                wgpu::PresentMode::Fifo => "FIFO",
+                _ => "Other",
+            };
+            self.render_rate.observe_surface(mode, self.last_wait);
+        }
         self.finish_prepared_frame();
         // A frame that was not drawn still submits the section copies and
         // atlas patches (glyphs, skins, maps), which the caller already took.
@@ -12742,7 +12764,7 @@ impl Renderer {
         } else if let Some((real, generated)) = fg_frames {
             self.frame_gen.present(real, generated, fg_made);
         }
-        if self.surface.is_none() || measuring {
+        if self.surface.is_none() || spare {
             // No swapchain paces offscreen frames: keep two on the GPU at most.
             self.in_flight.push_back(submission);
             if !self.paced_elsewhere {

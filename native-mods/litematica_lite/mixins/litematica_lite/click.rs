@@ -12,7 +12,14 @@ fn litematica_lite_click(game: &mut crate::game::Game<'_>, mod_id: &str, button:
         }
         1 => {
             let mut st = m::state();
-            st.radius = m::next_radius(st.radius);
+            if st.full {
+                st.full = false;
+            } else if st.radius >= m::MAX_RADIUS {
+                st.full = true;
+                st.radius = 8;
+            } else {
+                st.radius = m::next_radius(st.radius);
+            }
         }
         2 => {
             let folder = m::folder();
@@ -86,6 +93,11 @@ fn litematica_lite_click(game: &mut crate::game::Game<'_>, mod_id: &str, button:
         11 => {
             let mut st = m::state();
             st.hints = !st.hints;
+        }
+        12 => m::show_full(&mut m::state()),
+        13 => {
+            let mut st = m::state();
+            st.through = !st.through;
         }
         _ => {}
     }

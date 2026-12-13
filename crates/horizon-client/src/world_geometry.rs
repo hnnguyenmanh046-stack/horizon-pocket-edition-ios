@@ -39,6 +39,7 @@ pub struct WorldGeometry {
     white: [f32; 2],
     lines: [Vec<[f32; 8]>; 2],
     quads: [Vec<Vertex>; 2],
+    schematic_count: u32,
     /// Quads drawn by mod pipelines, 4 vertices each, and the runs that share a pipeline and
     /// a stage. They count against the quad capacity.
     pipeline_quads: Vec<PipelineVertex>,
@@ -57,6 +58,7 @@ pub struct WorldGeometry {
 impl Default for WorldGeometry {
     fn default() -> Self {
         Self {
+            schematic_count: 0,
             camera: [0.0; 3],
             view: Mat4::IDENTITY,
             white: [0.0; 2],
@@ -82,6 +84,7 @@ impl WorldGeometry {
         self.white = white;
         self.lines.iter_mut().for_each(Vec::clear);
         self.quads.iter_mut().for_each(Vec::clear);
+        self.schematic_count = 0;
         self.pipeline_quads.clear();
         self.pipeline_runs.clear();
         self.clear_copies();
@@ -123,7 +126,7 @@ impl WorldGeometry {
             self.lines.iter().map(|v| v.len() as u32).sum(),
             CAPACITY,
             self.quads.iter().map(|v| v.len() as u32 / 4).sum::<u32>()
-                + self.pipeline_quads.len() as u32 / 4,
+                + self.pipeline_quads.len() as u32 / 4 - self.schematic_count,
             CAPACITY,
             self.accepted_models,
             INSTANCE_CAPACITY,
@@ -256,19 +259,23 @@ impl WorldGeometry {
         }
         Ok(())
     }
-    /// Submit camera-relative, atlas-mapped block faces to the blended world pass.
-    /// These use the same budget as plain quads, without touching terrain or depth.
-    pub fn schematic_faces(&mut self, vertices: &[Vertex]) -> bool {
-        let usage = self.usage();
+    /// Extra capacity on demand; the GPU's prepare() grows its buffers from batch counts.
+    /// Keep the standard mod budget independent of the schematic pass.
+    pub fn schematic_room(&self) -> usize {
+        65_536usize.saturating_sub(self.schematic_count as usize)
+    }
+    /// Submit atlas-mapped block faces, camera relative, without writing world depth.
+    pub fn schematic_faces(&mut self, vertices: &[Vertex], through: bool) -> bool {
         if vertices.len() % 4 != 0
-            || vertices.len() / 4 > usage.quad_capacity.saturating_sub(usage.quads) as usize
+            || vertices.len() / 4 > self.schematic_room()
             || vertices.iter().any(|v| {
                 v.layer != 0 || !v.pos.iter().chain(v.uv.iter()).all(|x| x.is_finite())
             })
         {
             return false;
         }
-        self.quads[0].extend_from_slice(vertices);
+        self.quads[usize::from(through)].extend_from_slice(vertices);
+        self.schematic_count += (vertices.len() / 4) as u32;
         true
     }
 

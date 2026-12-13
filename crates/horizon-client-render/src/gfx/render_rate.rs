@@ -11,6 +11,11 @@ pub struct Rate {
     active: bool,
     hud: bool,
     bench: bool,
+    boost: bool,
+    surface: &'static str,
+    waits: f64,
+    samples: u64,
+    avg_wait: f64,
     completed: Arc<AtomicU64>,
     sent: u64,
     fps: u32,
@@ -37,13 +42,23 @@ impl Rate {
             Some(n) => n.to_string(),
         }
     }
+    pub fn boost(&self) -> bool {
+        self.active && self.boost
+    }
+    pub fn observe_surface(&mut self, surface: &'static str, wait: Duration) {
+        self.surface = surface;
+        self.waits += wait.as_secs_f64() * 1000.;
+        self.samples += 1;
+    }
     pub fn line(&self) -> String {
         format!(
-            "{} {} FPS | Present {}/s | Cap {}",
+            "{} {} FPS | Present {}/s | {} | {} | wait {:.1}ms",
             if self.bench { "Bench GPU" } else { "GPU" },
             self.fps,
             self.presents,
-            self.label()
+            if self.boost { "Boost".into() } else { self.label() },
+            self.surface,
+            self.avg_wait
         )
     }
     pub fn hud(&self) -> bool {
@@ -52,7 +67,7 @@ impl Rate {
     pub fn command(&mut self, arg: &str) -> String {
         let cap = match arg {
             "off" => None,
-            "unlimited" | "on" | "bench" => Some(0),
+            "unlimited" | "on" | "bench" | "boost" | "bench boost" => Some(0),
             "hud on" | "hud off" => {
                 self.hud = arg == "hud on";
                 return format!("Render FPS: {arg}");
@@ -60,12 +75,16 @@ impl Rate {
             "status" => return self.line(),
             n => match n.parse::<u32>() {
                 Ok(v) if (30..=800).contains(&v) => Some(v),
-                _ => return "/rfps unlimited | bench | 30..800 | status | hud on/off | off".into(),
+                _ => {
+                    return "/rfps boost | unlimited | bench [boost] | 30..800 | status | hud on/off | off"
+                        .into()
+                }
             },
         };
         *self = Self {
             limit: cap,
-            bench: arg == "bench",
+            bench: arg.starts_with("bench"),
+            boost: arg.ends_with("boost"),
             hud: true,
             ..Self::default()
         };
@@ -76,6 +95,8 @@ impl Rate {
         if self.active != active {
             self.active = active;
             self.completed = Arc::default();
+            self.waits = 0.;
+            self.samples = 0;
             self.sent = 0;
             if active {
                 self.fps = 0;
@@ -94,6 +115,9 @@ impl Rate {
             let rate = |count: u64| (count as f64 / elapsed.as_secs_f64()).round() as u32;
             self.fps = rate(self.completed.swap(0, Ordering::Relaxed));
             self.presents = rate(self.sent);
+            self.avg_wait = self.waits / self.samples.max(1) as f64;
+            self.waits = 0.;
+            self.samples = 0;
             self.sent = 0;
             self.sample = Some(now);
         }
@@ -169,6 +193,21 @@ mod tests {
         assert_eq!(r.presents, 120);
         r.begin(false, 60., t + Duration::from_secs(2));
         assert!(r.command("status").contains("120 FPS"));
+    }
+    #[test]
+    fn boost_keeps_present() {
+        let mut r = Rate::default();
+        let t = Instant::now();
+        r.command("boost");
+        r.begin(true, 60., t);
+        r.presented(t);
+        r.observe_surface("FIFO", Duration::from_millis(5));
+        assert!(r.boost());
+        assert!(!r.spare(t));
+        r.begin(true, 60., t + Duration::from_secs(1));
+        assert!(r.line().contains("FIFO | wait 5.0ms"));
+        r.command("off");
+        assert!(!r.boost());
     }
     #[test]
     fn slow_gpu() {

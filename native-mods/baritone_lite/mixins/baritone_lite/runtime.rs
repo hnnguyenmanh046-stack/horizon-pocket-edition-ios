@@ -1,8 +1,7 @@
 // Baritone Lite: walks to a place (`/baritone goto x y z`) or mines the nearest
 // block of a kind (`/baritone mine diamond_ore`) by pressing the same keys you
 // would. For your own worlds. It plans over plain terrain (walk, jump up one
-// block, drop up to three, swim); it does not place or break blocks to get
-// somewhere, except the block it is mining.
+// block, drop up to three, swim); mining can excavate natural rock to reach enclosed ore.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
@@ -10,7 +9,7 @@ use std::sync::Mutex;
 
 pub const ID: &str = "baritone_lite";
 pub const NAME: &str = "Baritone Lite";
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 pub const DESCRIPTION: &str =
     "/bt menu, follow, waypoints, auto-walk and auto-mine. /baritone goto <x y z>, /baritone mine <block>, /baritone stop.";
 
@@ -236,6 +235,7 @@ enum Task {
 }
 
 struct Mining {
+    clearing: bool,
     ore: P,
     stand: P,
     ticks: u32,
@@ -598,7 +598,10 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
                 }
                 None => {
                     p.idle();
-                    say(game, &format!("no reachable {name} in scan"));
+                    say(
+                        game,
+                        &format!("no safe route to visible {name}; try /bt find diamond_ore"),
+                    );
                     return;
                 }
             }
@@ -608,8 +611,13 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
             let near = here[0] == stand[0] && here[2] == stand[2] && (me.y - f64::from(stand[1])).abs() < 1.3;
             if near {
                 if dig(game, m, &me) {
+                    let clearing = m.clearing;
                     let ore = m.ore;
                     p.mining = None;
+                    if clearing {
+                        p.reset_path();
+                        return;
+                    }
                     p.skip.push(ore);
                     if let Task::Mine { left, .. } = &mut p.task {
                         *left -= 1;
@@ -768,7 +776,10 @@ fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) ->
     let found = scan(game, name, here, &p.skip);
     let terrain = Terrain(game);
     let mut attempts = 0;
-    for (_, ore) in found {
+    'exposed: for &(_, ore) in &found {
+        if !safe_cut(&terrain, ore, &|b| material(game, b)) {
+            continue;
+        }
         let [x, y, z] = ore;
         let mut stands = [
             [x + 1, y, z],
@@ -779,27 +790,51 @@ fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) ->
             [x - 1, y - 1, z],
             [x, y - 1, z + 1],
             [x, y - 1, z - 1],
+            [x + 1, y + 1, z],
+            [x - 1, y + 1, z],
+            [x, y + 1, z + 1],
+            [x, y + 1, z - 1],
         ];
         stands.sort_by_key(|s| (s[0] - here[0]).abs() + (s[1] - here[1]).abs() + (s[2] - here[2]).abs());
         for stand in stands {
             // No stand directly on top of the ore: do not remove our own floor.
+            if stand[1] > y && terrain.cell(x, y + 1, z) != Cell::Open {
+                continue;
+            }
             if !standable(&terrain, stand) {
                 continue;
             }
             // Bound search work per scan, especially for enclosed targets on a phone.
-            if attempts >= 12 {
-                return None;
+            if attempts >= 6 {
+                break 'exposed;
             }
             attempts += 1;
             if let Some(plan) = find(&terrain, here, Goal::At(stand), 3000) {
                 if plan.complete {
                     return Some(Mining {
+                        clearing: false,
                         ore,
                         stand,
                         ticks: 0,
                         started: false,
                     });
                 }
+            }
+        }
+    }
+    if option(game, "tunnel", true) && (name.ends_with("_ore") || name.ends_with("ancient_debris")) {
+        for (_, target) in found.into_iter().take(3) {
+            if !safe_cut(&terrain, target, &|b| material(game, b)) {
+                continue;
+            }
+            if let Some((stand, ore)) = tunnel(&terrain, here, target, |b| material(game, b), &p.skip) {
+                return Some(Mining {
+                    ore,
+                    stand,
+                    clearing: ore != target,
+                    ticks: 0,
+                    started: false,
+                });
             }
         }
     }
@@ -826,6 +861,13 @@ fn dig(game: &mut crate::game::Game<'_>, m: &mut Mining, me: &Me) -> bool {
     if game.res.facts().is_air(state) {
         game.remote_continue_attack(false);
         return true;
+    }
+    if (m.clearing && !natural(&material(game, m.ore)))
+        || !safe_cut(&Terrain(game), m.ore, &|b| material(game, b))
+    {
+        game.remote_continue_attack(false);
+        m.ticks = 501;
+        return false;
     }
     m.ticks += 1;
     if (m.ore[0] == me.x.floor() as i32 && m.ore[2] == me.z.floor() as i32 && m.ore[1] < me.y.floor() as i32)
@@ -1016,11 +1058,12 @@ fn status() -> String {
 fn option(game: &crate::game::Game<'_>, key: &str, default: bool) -> bool {
     game.native_setting(ID, key).map_or(default, |s| s == "true")
 }
-const OPTIONS: [(&str, &str, bool); 4] = [
+const OPTIONS: [(&str, &str, bool); 5] = [
     ("render", "Show route", true),
     ("sprint", "Sprint", true),
     ("auto-tool", "Auto tool", true),
     ("short-scan", "Short scan (12)", false),
+    ("tunnel", "Tunnel to buried ores", true),
 ];
 const ACTIONS: &[(&str, &str)] = &[
     ("Status", "status"),
@@ -1109,4 +1152,189 @@ fn scope(game: &crate::game::Game<'_>) -> Option<String> {
             (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
         });
     Some(format!("{hash:016x}"))
+}
+
+// Plan a two-high corridor, but commit to only the first reachable dig.
+// Re-read the world after each break. No direct world writes or virtual reach.
+fn natural(n: &str) -> bool {
+    matches!(
+        n.strip_prefix("minecraft:").unwrap_or(n),
+        "stone"
+            | "deepslate"
+            | "andesite"
+            | "diorite"
+            | "granite"
+            | "tuff"
+            | "dirt"
+            | "grass_block"
+            | "calcite"
+            | "netherrack"
+            | "basalt"
+            | "blackstone"
+            | "dripstone_block"
+    )
+}
+fn material(game: &crate::game::Game<'_>, [x, y, z]: P) -> String {
+    game.res.facts().get(game.world.block(x, y, z)).name.to_string()
+}
+fn safe_cut(g: &impl Grid, [x, y, z]: P, name: &impl Fn(P) -> String) -> bool {
+    for (dx, dy, dz) in [
+        (0, 1, 0),
+        (0, -1, 0),
+        (1, 0, 0),
+        (-1, 0, 0),
+        (0, 0, 1),
+        (0, 0, -1),
+    ] {
+        if matches!(g.cell(x + dx, y + dy, z + dz), Cell::Danger | Cell::Water) {
+            return false;
+        }
+    }
+    let top = name([x, y + 1, z]);
+    !top.ends_with("sand") && !top.ends_with("gravel") && !top.ends_with("concrete_powder")
+}
+fn tunnel(g: &impl Grid, start: P, target: P, name: impl Fn(P) -> String, skip: &[P]) -> Option<(P, P)> {
+    let [tx, ty, tz] = target;
+    let heuristic = |[x, y, z]: P| (x - tx).abs() + (z - tz).abs() + (y - ty).abs();
+    let mut best = HashMap::new();
+    let mut open = BinaryHeap::new();
+    best.insert(start, (0i32, None::<(P, P)>));
+    open.push(Reverse((0, 0, start)));
+    let mut budget = 2400;
+    while let Some(Reverse((_, cost, at))) = open.pop() {
+        let (known, first) = best[&at];
+        if known != cost {
+            continue;
+        }
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+        let [x, y, z] = at;
+        if (x - tx).abs() + (z - tz).abs() == 1 && (y == ty || y + 1 == ty) {
+            return Some(first.unwrap_or((at, target)));
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for dy in [0, -1, 1] {
+                let next = [x + dx, y + dy, z + dz];
+                let [nx, ny, nz] = next;
+                if (nx - start[0]).abs() > 27
+                    || (ny - start[1]).abs() > 26
+                    || (nz - start[2]).abs() > 27
+                    || ny < -63
+                {
+                    continue;
+                }
+                if g.cell(nx, ny - 1, nz) != Cell::Solid || [nx, ny - 1, nz] == target {
+                    continue;
+                }
+                let mut cut = first;
+                let mut price = cost + 10 + dy.abs() * 4;
+                if best.get(&next).is_some_and(|v| v.0 <= price) {
+                    continue;
+                }
+                let mut clear = true;
+                let cells = [[x, y + 2, z], [nx, y + 1, nz], [nx, y, nz], [nx, ny, nz]];
+                for (idx, b) in cells.into_iter().enumerate() {
+                    if (idx == 0 && dy != 1) || (idx == 2 && dy == 1) || (idx == 3 && dy == 0) {
+                        continue;
+                    }
+                    let b = if idx == 3 && dy == 1 { [nx, y + 2, nz] } else { b };
+                    let [a, h, c] = b;
+                    if b == target || b == [start[0], start[1] - 1, start[2]] {
+                        clear = false;
+                        break;
+                    }
+                    match g.cell(a, h, c) {
+                        Cell::Open => {}
+                        Cell::Solid if !skip.contains(&b) && natural(&name(b)) => {
+                            if cut.is_none() {
+                                if !safe_cut(g, b, &name) {
+                                    clear = false;
+                                    break;
+                                }
+                                cut = Some((at, b));
+                            }
+                            price += 14;
+                        }
+                        _ => {
+                            clear = false;
+                            break;
+                        }
+                    }
+                }
+                if clear && best.get(&next).is_none_or(|v| price < v.0) {
+                    best.insert(next, (price, cut));
+                    open.push(Reverse((price + heuristic(next) * 31, price, next)));
+                }
+            }
+        }
+    }
+    None
+}
+#[cfg(test)]
+mod tunnel_tests {
+    use super::*;
+    struct Rock;
+    impl Grid for Rock {
+        fn cell(&self, x: i32, y: i32, z: i32) -> Cell {
+            if x == 0 && z == 0 && (0..2).contains(&y) {
+                Cell::Open
+            } else {
+                Cell::Solid
+            }
+        }
+    }
+    #[test]
+    fn buried() {
+        for target in [[5, 0, 0], [2, -5, 0], [2, 5, 0], [0, -6, 0]] {
+            let (at, b) = tunnel(&Rock, [0; 3], target, |_| "minecraft:deepslate".into(), &[]).unwrap();
+            assert_eq!(at, [0; 3]);
+            assert_ne!(b, [0, -1, 0]);
+            assert_ne!(b, target);
+        }
+    }
+    #[test]
+    fn adjacent() {
+        assert_eq!(
+            tunnel(&Rock, [0; 3], [1, 0, 0], |_| "stone".into(), &[]),
+            Some(([0; 3], [1, 0, 0]))
+        );
+    }
+    #[test]
+    fn excavate_sequence() {
+        struct Site(Vec<P>);
+        impl Grid for Site {
+            fn cell(&self, x: i32, y: i32, z: i32) -> Cell {
+                if self.0.contains(&[x, y, z]) {
+                    Cell::Open
+                } else {
+                    Cell::Solid
+                }
+            }
+        }
+        for target in [[6, 0, 0], [7, -4, 0], [7, 4, 0], [0, -6, 0]] {
+            let mut g = Site(vec![[0, 0, 0], [0, 1, 0]]);
+            let mut here = [0; 3];
+            for _ in 0..64 {
+                let (stand, b) = tunnel(&g, here, target, |_| "stone".into(), &[]).unwrap();
+                assert!(standable(&g, stand));
+                assert!(find(&g, here, Goal::At(stand), 3000).unwrap().complete);
+                assert_ne!(b, [stand[0], stand[1] - 1, stand[2]]);
+                assert!(!g.0.contains(&b));
+                g.0.push(b);
+                here = stand;
+                if b == target {
+                    break;
+                }
+            }
+            assert!(g.0.contains(&target), "target {target:?}");
+        }
+    }
+    #[test]
+    fn protected() {
+        assert!(tunnel(&Rock, [0; 3], [4, 0, 0], |_| "minecraft:chest".into(), &[]).is_none());
+        assert!(!natural("minecraft:bedrock"));
+        assert!(!safe_cut(&Rock, [1, 0, 0], &|_| "gravel".into()));
+    }
 }

@@ -82,7 +82,8 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
                         let mut st = m::state();
                         st.origin = [at[0] - s.min[0], at[1] - s.min[1], at[2] - s.min[2]];
                         st.placed = Some(m::Placed::new(s));
-                        st.shown = true;
+                        m::show_full(&mut st);
+                        st.simplified = false;
                         st.layer = None;
                         st.summary.clear();
                         st.hint.clear();
@@ -115,7 +116,9 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
             say.push(format!("Origin is now {:?}", st.origin));
         }
         m::Command::Radius(n) => {
-            m::state().radius = n;
+            let mut st = m::state();
+            st.radius = n;
+            st.full = false;
             say.push(format!("Radius {n}"));
         }
         m::Command::On => {

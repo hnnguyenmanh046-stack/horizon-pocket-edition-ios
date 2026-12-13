@@ -1,4 +1,4 @@
-# Baritone Lite 0.2.0 • Horizon PE
+# Baritone Lite 0.3.0 • Horizon PE
 
 Mở trong thế giới bằng `/bt`, `/bt menu`, `/baritone` hoặc phím **]**. Trên iPhone thêm nút **+ Add Button → Keyboard Key → ]**. Có thể mở bằng Options → Mods → Baritone Lite → Settings. Đóng menu để bắt đầu chạy. Dòng trạng thái cập nhật khi mở lại hoặc bấm nút.
 
@@ -17,4 +17,4 @@ Mở trong thế giới bằng `/bt`, `/bt menu`, `/baritone` hoặc phím **]**
 
 **Menu:** bật/tắt đường dẫn (xanh: đường hoàn chỉnh, cam: đường từng phần), Sprint, Auto tool, Short scan (12 thay vì 24 block mỗi phía). Nút đào nhanh dùng số lượng ghi trên nút. Chỉ chọn dụng cụ trong hotbar, không tự chế tạo. Tránh đào khi không có dụng cụ phù hợp.
 
-A* chỉ đi ở địa hình được tải, nhảy 1 block, xuống tối đa 3, tránh một số chướng ngại và chất nguy hiểm. Giới hạn quét và số lần thử đường giúp giảm tải, nên có thể bỏ sót mục tiêu. Không tự phá tường chắn, không bắc cầu, không tự né mob. WASD bàn phím hoặc phím di chuyển tay cầm được ánh xạ sẽ hủy tác vụ. Dùng `/bt stop` khi cần. Dành cho thế giới riêng/LAN được phép.
+A* chỉ đi ở địa hình được tải, nhảy 1 block, xuống tối đa 3, tránh một số chướng ngại và chất nguy hiểm. Giới hạn quét và số lần thử đường giúp giảm tải, nên có thể bỏ sót mục tiêu. Khi bật Tunnel to buried ores (mặc định), lệnh mine có thể đào đá/đất để tiếp cận quặng trong vùng đã tải. Có thể phá công trình làm từ các khối này, nên sao lưu thế giới. Không bắc cầu, không tự né mob. WASD bàn phím hoặc phím di chuyển tay cầm được ánh xạ sẽ hủy tác vụ. Dùng `/bt stop` khi cần. Dành cho thế giới riêng/LAN được phép.

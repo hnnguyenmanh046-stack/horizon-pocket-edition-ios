@@ -32,6 +32,7 @@ pub(super) struct MobileControls {
     pub loaded: bool,
     frame_at: Option<Instant>,
     was_in_menu: Option<bool>,
+    native_pointer_page: Option<usize>,
     /// The options changed the touch settings since they were last written (`mobile_options_apply`).
     touch_unsaved: bool,
     /// Horizon PE: the press of the Attack button being held (`attack_hold_step`).
@@ -718,7 +719,7 @@ impl Game<'_> {
         if !self.mobile.ui.virtual_mouse
             || !self.has_touch()
             || self.ui.hide_gui
-            || !self.title_card_open()
+            || (!self.title_card_open() && self.native_pointer_page().is_none())
         {
             return;
         }
@@ -734,6 +735,7 @@ impl Game<'_> {
     pub(in crate::game) fn mobile_draw(&self, b: &mut HudBatch) {
         use horizon_client::android_control_ui as ui;
         if !self.has_touch()
+            && self.native_pointer_page().is_none()
             && !self.settings.keypad.enabled
             && self.mobile.controls.editor.is_none()
             && !self.mobile.ui.floating_menu
@@ -741,6 +743,7 @@ impl Game<'_> {
             return;
         }
         if self.ui.hide_gui
+            && self.native_pointer_page().is_none()
             && self.mobile.controls.editor.is_none()
             && !self.mobile.ui.floating_menu
         {
@@ -1591,6 +1594,13 @@ impl Game<'_> {
         }
     }
 
+    // Native options opened by a chat command/key skip the normal mouse toggle.
+    fn native_pointer_page(&self) -> Option<usize> {
+        if !cfg!(target_os = "ios") || self.screen != Screen::Options { return None; }
+        let horizon_client::options_ui::Page::NativeMod(i) = self.ui.options.page() else { return None; };
+        Some(i)
+    }
+
     /// State-driven Virtual Mouse visibility synchronization across MCPE and GoyControl.
     pub(super) fn android_sync_pointer(&mut self) {
         self.mobile.ui.pointer_off = !self.mobile.controls.settings.virtual_mouse_enabled;
@@ -1600,6 +1610,16 @@ impl Game<'_> {
                 .ui
                 .sync_viewport_cursor(&mut self.cursor, [b.width, b.height]);
         }
+        let page = self.native_pointer_page();
+        let entered = page.is_some() && page != self.mobile.native_pointer_page;
+        self.mobile.native_pointer_page = page;
+        let enabled = self.mobile.controls.settings.virtual_mouse_enabled;
+        let hidden = self.mobile.ui.menu_direct_pointer;
+        // Only for the visibility query. Do not save any changes to touch settings.
+        if page.is_some() {
+            self.mobile.controls.settings.virtual_mouse_enabled = true;
+            self.mobile.ui.menu_direct_pointer = false;
+        }
         let want = self.mobile.ui.compute_virtual_mouse_visibility(
             &self.mobile.controls,
             in_menu,
@@ -1607,6 +1627,12 @@ impl Game<'_> {
             self.touch_shown(),
             self.captured,
         );
+        self.mobile.controls.settings.virtual_mouse_enabled = enabled;
+        self.mobile.ui.menu_direct_pointer = hidden;
+        if entered && want && let Some(b) = self.gui_batch() {
+            self.mobile.ui.cancel_relative();
+            self.cursor = (b.width * 0.5, b.height * 0.5);
+        }
         if self.mobile.ui.virtual_mouse != want {
             self.android_set_virtual_mouse(want);
         }

@@ -24,6 +24,16 @@ const FILES: &[&str] = &[
 ];
 const SELECT: &[&str] = &[
     "idle",
+    "run_start_left",
+    "run_start_right",
+    "stop_running",
+    "hoprunning_left",
+    "hoprunning_right",
+    "crawling_backward",
+    "crawling_leftward",
+    "crawling_rightward",
+    "sf_add",
+    "nf_add",
     "normal_forward",
     "slow_forward",
     "sprint_add",
@@ -181,7 +191,24 @@ fn pack() -> Result<Library, String> {
     if original.is_file() {
         return load(&original);
     }
-    Err("Missing Fluid-Foolish.zip".into())
+    // Also recognize renamed downloads without unpacking them.
+    if let Ok(files) = std::fs::read_dir(&dir) {
+        let mut files: Vec<_> = files
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+                n.ends_with(".zip") && n.contains("fluid") && n.contains("foolish")
+            })
+            .collect();
+        files.sort();
+        for path in files.into_iter().take(4) {
+            if let Ok(lib) = load(&path) {
+                return Ok(lib);
+            }
+        }
+    }
+    Err("Missing resourcepacks/Fluid-Foolish.zip".into())
 }
 #[derive(Debug, Clone)]
 struct Layer {
@@ -199,6 +226,9 @@ impl Layer {
             elapsed.rem_euclid(self.clip.duration)
         };
         let root = sample(&self.clip.bones[6].p, t).unwrap_or([0.; 3]);
+        let tilt = sample(&self.clip.bones[6].r, t)
+            .unwrap_or_default()
+            .map(|a| a.clamp(-28., 28.));
         for i in 0..6 {
             if arms_free && (i == 2 || i == 3) {
                 continue;
@@ -216,6 +246,9 @@ impl Layer {
                     };
                     let diff = base + delta - out[i][j + 3];
                     out[i][j + 3] += weight * diff.sin().atan2(diff.cos());
+                }
+                if !add && i != 0 {
+                    out[i][j + 3] += weight * tilt[j].to_radians() * [-1., -1., 1.][j];
                 }
                 let offset = (root[j] + p.unwrap_or_default()[j]).clamp(-6., 6.) * [1., -1., 1.][j];
                 if p.is_some() || root[j] != 0. {
@@ -264,6 +297,9 @@ struct State {
     action_at: f32,
     dance: u8,
     ground: Option<bool>,
+    sprint: bool,
+    transition: Option<(&'static str, f32)>,
+    warned: bool,
     landing: f32,
     yaw: Option<f32>,
     camera: f32,
@@ -278,7 +314,7 @@ fn number(g: &Game<'_>, key: &str, def: usize, n: usize) -> usize {
 }
 const SETTINGS: [(&str, &str, usize, &[&str]); 5] = [
     ("motion", "Pack animation", 1, &["OFF", "ON"]),
-    ("strength", "Pose blend", 1, &["50%", "80%", "100%"]),
+    ("strength", "Pose blend", 2, &["50%", "80%", "100%"]),
     (
         "distance",
         "Third person distance",
@@ -425,6 +461,8 @@ pub fn tick(g: &mut Game<'_>) {
             let mut s = s.borrow_mut();
             s.dance = 0;
             s.ground = None;
+            s.sprint = false;
+            s.transition = None;
             s.current = None;
             s.last = None;
             s.name = "";
@@ -455,6 +493,7 @@ pub fn tick(g: &mut Game<'_>) {
     let crawling = p.pose == horizon_client::pose::Pose::Swimming && !water;
     let yaw = g.yaw;
     let r = f64::from(yaw).to_radians();
+    let forward = p.velocity.z * r.cos() - p.velocity.x * r.sin();
     let side = p.velocity.x * r.cos() + p.velocity.z * r.sin();
     let dead = p.health.dead_or_dying();
     let busy = g.swing.swinging() || g.using.is_some() || g.mining.is_some();
@@ -545,6 +584,20 @@ pub fn tick(g: &mut Game<'_>) {
             s.landing = age + 5.;
         }
         s.ground = Some(ground);
+        let lead = age as i64 % 2 == 0;
+        if !ground || sneak || water || flying || gliding || busy || s.dance != 0 {
+            s.transition = None;
+        } else if running && !s.sprint && forward > 0.02 {
+            s.transition = Some((if lead { "run_start_left" } else { "run_start_right" }, age + 10.));
+        } else if !running && s.sprint && speed < 0.13 {
+            s.transition = Some(("stop_running", age + 12.));
+        }
+        if s.transition
+            .is_some_and(|(n, end)| age >= end || (n == "stop_running" && speed > 0.13))
+        {
+            s.transition = None;
+        }
+        s.sprint = running;
         let name = if gliding {
             "elytra_loop"
         } else if flying {
@@ -558,7 +611,25 @@ pub fn tick(g: &mut Game<'_>) {
                 "swimming_vertical"
             }
         } else if crawling {
-            "crawling_forward"
+            if side.abs() > speed * 0.8 {
+                if side > 0. {
+                    "crawling_leftward"
+                } else {
+                    "crawling_rightward"
+                }
+            } else if forward < -0.015 {
+                "crawling_backward"
+            } else {
+                "crawling_forward"
+            }
+        } else if !ground && running && vy > -0.17 {
+            if matches!(s.name, "hoprunning_left" | "hoprunning_right") {
+                s.name
+            } else if lead {
+                "hoprunning_left"
+            } else {
+                "hoprunning_right"
+            }
         } else if !ground {
             if vy < -0.17 {
                 "free_fall"
@@ -569,6 +640,8 @@ pub fn tick(g: &mut Game<'_>) {
             "shuuba_dance"
         } else if s.dance == 2 {
             "butt_wiggle"
+        } else if let Some((clip, _)) = s.transition {
+            clip
         } else if age < s.landing {
             "jump-landing"
         } else if sneak && speed < 0.02 {
@@ -594,6 +667,17 @@ pub fn tick(g: &mut Game<'_>) {
         } else {
             "idle"
         };
+        let name = if lib.contains_key(name) {
+            name
+        } else if crawling {
+            "crawling_forward"
+        } else if !ground {
+            "jumping"
+        } else if speed > 0.02 {
+            "normal_forward"
+        } else {
+            "idle"
+        };
         let clip = lib.get(name)?;
         if name != s.name || s.current.as_ref().is_none_or(|c| age < c.start) {
             s.last = s.current.take();
@@ -604,21 +688,38 @@ pub fn tick(g: &mut Game<'_>) {
                 rate: 1.,
                 once: matches!(
                     name,
-                    "jumping" | "jump-landing" | "sneaking" | "step_right" | "step_left"
+                    "run_start_left"
+                        | "run_start_right"
+                        | "stop_running"
+                        | "hoprunning_left"
+                        | "hoprunning_right"
+                        | "jumping"
+                        | "jump-landing"
+                        | "sneaking"
+                        | "step_right"
+                        | "step_left"
                 ),
             });
         }
         let main = s.current.as_mut()?;
-        main.rate = if running && name == "normal_forward" {
-            1.24
-        } else {
-            1.
+        let new_rate = match name {
+            "normal_forward" => (speed as f32 / 0.14).clamp(0.78, 1.55),
+            "slow_forward" | "sidestep_left" | "sidestep_right" => (speed as f32 / 0.08).clamp(0.68, 1.35),
+            _ => 1.,
         };
+        if !main.once && (new_rate - main.rate).abs() > 0.001 {
+            main.start = age - (age - main.start) * main.rate / new_rate;
+            main.rate = new_rate;
+        }
         if age - main.start >= 4. {
             s.last = None;
         }
         if action.is_empty() && running && !busy && name == "normal_forward" {
             action = "sprint_add".into();
+        } else if !busy && action.is_empty() && name == "normal_forward" {
+            action = "nf_add".into();
+        } else if !busy && action.is_empty() && name == "slow_forward" {
+            action = "sf_add".into();
         }
         if s.action != action {
             s.action = action;
@@ -638,6 +739,18 @@ pub fn tick(g: &mut Game<'_>) {
             gain,
         })
     });
+    let warning = STATE.with(|slot| {
+        let mut s = slot.borrow_mut();
+        if s.warned {
+            return None;
+        }
+        let err = s.lib.as_ref()?.as_ref().err()?.clone();
+        s.warned = true;
+        Some(err)
+    });
+    if let Some(msg) = warning {
+        g.native_chat(&format!("Flow Moves: {msg}. /moves reload"));
+    }
     if let (Some(m), Some(pose)) = (g.player_model.as_mut(), pose) {
         m.emote = Some(Arc::new(pose));
     } else {
