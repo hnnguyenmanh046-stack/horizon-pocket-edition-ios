@@ -2,7 +2,7 @@
 fn meteor_lite_motion(world: &mut crate::motion::MotionWorld<'_, '_, '_>) {
     let p = &mut *world.player;
     let moving = p.move_vector[0] != 0.0 || p.move_vector[1] != 0.0;
-    crate::game::meteor_lite::body(crate::game::meteor_lite::Body {
+    crate::motion::meteor_lite_body::body(crate::motion::meteor_lite_body::Body {
         flying: &mut p.flying,
         flying_speed: &mut p.flying_speed,
         spectator: &mut p.spectator,

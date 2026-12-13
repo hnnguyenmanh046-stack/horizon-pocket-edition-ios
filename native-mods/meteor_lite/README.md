@@ -1,4 +1,4 @@
-# Meteor Lite 0.2.0
+# Meteor Lite 0.2.1
 
 Bật/tắt trong Options > Mods > Meteor Lite, hoặc gõ `/meteor` (liệt kê) và `/meteor <module>`.
 

@@ -1,12 +1,19 @@
 [mod]
 id = "meteor_lite"
-version = "0.2.0"
+version = "0.2.1"
 priority = 100
 
 # Uses Horizon's native hook points and a few of the game's own calls (the
 # death screen's button), so it is pinned to the commit it was written for.
 [compatibility]
 horizon_revision = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a"
+
+[[module]]
+id = "body"
+file = "crates/horizon-client/src/motion.rs"
+name = "meteor_lite_body"
+source = "body.rs"
+visibility = "pub"
 
 [[module]]
 id = "runtime"
