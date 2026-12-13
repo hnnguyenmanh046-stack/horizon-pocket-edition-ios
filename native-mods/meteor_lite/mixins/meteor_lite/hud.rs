@@ -29,6 +29,61 @@ fn meteor_lite_hud(
             left.push(format!("XYZ: {:.1} {:.1} {:.1}", p.x, p.y, p.z));
         }
     }
+    if is(m::Module::Direction) {
+        if let Some(p) = game.native_player() {
+            left.push(format!("Facing: {} ({:.0})", m::facing(f64::from(p.yaw)), f64::from(p.yaw)));
+        }
+    }
+    if let Some(p) = game.native_player() {
+        if is(m::Module::PitchHud) {
+            left.push(format!("Pitch: {:.0}", p.pitch));
+        }
+        if is(m::Module::NetherCoords) {
+            if let Some((name, x, z)) = m::other_dimension(p.dimension, p.x, p.z) {
+                left.push(format!("{name}: {x:.0} {z:.0}"));
+            }
+        }
+        if is(m::Module::ChunkHud) {
+            let (c, i) = m::chunk_of(p.x, p.z);
+            left.push(format!("Chunk: {} {} (in {} {})", c[0], c[1], i[0], i[1]));
+        }
+        if is(m::Module::LowY) && p.y < -50.0 {
+            left.push("LOW Y: the void is near".to_owned());
+        }
+    }
+    if is(m::Module::BlockUnder) {
+        if let Some(name) = m::block_under(game) {
+            left.push(format!("Standing on: {name}"));
+        }
+    }
+    let (speed, walked, secs) = m::track_read();
+    if is(m::Module::SpeedHud) {
+        left.push(format!("Speed: {speed:.1} b/s"));
+    }
+    if is(m::Module::Odometer) {
+        left.push(format!("Walked: {walked:.0} blocks"));
+    }
+    if is(m::Module::Session) {
+        left.push(format!("Time: {}", m::clock(secs)));
+    }
+    if is(m::Module::LookingAt) {
+        if let Some(name) = m::looking_at(game) {
+            left.push(format!("Looking at: {name}"));
+        }
+    }
+    let here = game.native_player().map(|p| [p.x, p.y, p.z]);
+    for (module, key, label) in [
+        (m::Module::Waypoint, m::WAYPOINT_KEY, "Waypoint"),
+        (m::Module::DeathPoint, m::DEATH_KEY, "Death"),
+    ] {
+        if !is(module) {
+            continue;
+        }
+        let at = game.native_setting(m::ID, key).and_then(|v| m::parse_point(&v));
+        if let (Some(at), Some(here)) = (at, here) {
+            left.push(format!("{label}: {:.0} m", m::distance(here, at)));
+        }
+    }
     if is(m::Module::Cps) {
         let (attack, used) = game.native_clicks();
         left.push(format!("CPS: {attack} | {used}"));

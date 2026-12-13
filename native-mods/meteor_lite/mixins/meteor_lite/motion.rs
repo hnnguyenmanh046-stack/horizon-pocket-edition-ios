@@ -8,6 +8,7 @@ fn meteor_lite_motion(world: &mut crate::motion::MotionWorld<'_, '_, '_>) {
         spectator: &mut p.spectator,
         fall_distance: &mut p.fall_distance,
         vx: &mut p.velocity.x,
+        vy: &mut p.velocity.y,
         vz: &mut p.velocity.z,
         on_ground: p.ground.on_ground,
         moving,

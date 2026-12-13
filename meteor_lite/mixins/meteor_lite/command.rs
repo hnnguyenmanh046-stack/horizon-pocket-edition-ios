@@ -1,5 +1,6 @@
 // /meteor lists the modules; /meteor <module> switches one;
-// /meteor fly-speed <n> and /meteor speed <n> set the two multipliers.
+// /meteor fly-speed <n>, /meteor speed <n> and /meteor esp-radius <n> set the numbers;
+// /meteor search <block> looks for a block by name; /meteor waypoint [set|clear] marks where you stand.
 fn meteor_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran: &mut bool) {
     use crate::game::meteor_lite as m;
     let mut words = command.split(' ').filter(|w| !w.is_empty());
@@ -12,13 +13,105 @@ fn meteor_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran: &mu
         game.native_chat(&format!("{}: {}", m::NAME, lines.join(", ")));
         return;
     };
-    if let Some(key) = m::number_key(name) {
-        match words.next().and_then(m::parse_number) {
+    if name == "waypoint" || name == "wp" {
+        match words.next() {
+            Some("clear") => {
+                game.native_set_setting(m::ID, m::WAYPOINT_KEY, "");
+                game.native_chat("Waypoint cleared");
+            }
+            Some("set") | None => {
+                if let Some(p) = game.native_player() {
+                    game.native_set_setting(m::ID, m::WAYPOINT_KEY, &m::fmt_point([p.x, p.y, p.z]));
+                    game.native_set_setting(m::ID, "waypoint", "true");
+                    game.native_chat(&format!("Waypoint set at {:.0} {:.0} {:.0}", p.x, p.y, p.z));
+                }
+            }
+            Some(_) => game.native_chat("/meteor waypoint [set|clear]"),
+        }
+        return;
+    }
+    match name {
+        "coords" => {
+            if let Some(p) = game.native_player() {
+                game.native_chat(&format!("XYZ: {:.1} {:.1} {:.1} ({})", p.x, p.y, p.z, p.dimension));
+            }
+            return;
+        }
+        "nether" => {
+            if let Some(p) = game.native_player() {
+                match m::other_dimension(p.dimension, p.x, p.z) {
+                    Some((n, x, z)) => game.native_chat(&format!("{n}: {x:.0} {z:.0}")),
+                    None => game.native_chat("No conversion in this dimension"),
+                }
+            }
+            return;
+        }
+        "face" => {
+            let yaw = match words.next() {
+                Some("s" | "south") => Some(0.0),
+                Some("w" | "west") => Some(90.0),
+                Some("n" | "north") => Some(180.0),
+                Some("e" | "east") => Some(-90.0),
+                _ => None,
+            };
+            match yaw {
+                Some(y) => game.yaw = y,
+                None => game.native_chat("/meteor face <north|south|east|west>"),
+            }
+            return;
+        }
+        "look" => {
+            match words.next() {
+                Some("down") => game.pitch = 90.0,
+                Some("up") => game.pitch = -90.0,
+                Some("level" | "forward") => game.pitch = 0.0,
+                _ => game.native_chat("/meteor look <down|up|level>"),
+            }
+            return;
+        }
+        "reset" | "off" => {
+            for module in m::Module::ALL {
+                if module != m::Module::ActiveModules {
+                    game.native_set_setting(m::ID, module.key(), "false");
+                }
+            }
+            game.native_chat("Every Meteor module is off");
+            return;
+        }
+        "preset" => {
+            let list: &[m::Module] = match words.next() {
+                Some("cave") => &[m::Module::OreEsp, m::Module::LavaEsp, m::Module::Tracers, m::Module::Coords, m::Module::LowY],
+                Some("explore") => &[m::Module::SpecialEsp, m::Module::PortalEsp, m::Module::SpawnerEsp, m::Module::Waypoint, m::Module::DeathPoint, m::Module::Direction, m::Module::Coords, m::Module::NetherCoords],
+                Some("travel") => &[m::Module::Fly, m::Module::Speed, m::Module::NoFall, m::Module::SpeedHud, m::Module::Coords, m::Module::Direction],
+                Some("loot") => &[m::Module::ChestEsp, m::Module::TreasureEsp, m::Module::SpawnerEsp, m::Module::DungeonEsp, m::Module::Tracers],
+                _ => {
+                    game.native_chat("/meteor preset <cave|explore|travel|loot>");
+                    return;
+                }
+            };
+            for module in list {
+                game.native_set_setting(m::ID, module.key(), "true");
+            }
+            game.native_chat("Preset on. /meteor reset turns everything off.");
+            return;
+        }
+        _ => {}
+    }
+    if name == "search" {
+        if let Some(word) = words.next() {
+            game.native_set_setting(m::ID, m::SEARCH_KEY, &word.to_ascii_lowercase());
+            game.native_set_setting(m::ID, "search", "true");
+            game.native_chat(&format!("Search: {word}"));
+            return;
+        }
+    }
+    if let Some((key, lo, hi)) = m::number_key(name) {
+        match words.next().and_then(|w| m::parse_number(w, lo, hi)) {
             Some(n) => {
                 game.native_set_setting(m::ID, key, &n.to_string());
                 game.native_chat(&format!("{key}: {n}"));
             }
-            None => game.native_chat(&format!("/meteor {key} <1 to 20>")),
+            None => game.native_chat(&format!("/meteor {key} <{lo} to {hi}>")),
         }
         return;
     }

@@ -12,7 +12,7 @@
 
 pub const ID: &str = "goodplace";
 pub const NAME: &str = "Good Place";
-pub const VERSION: &str = "0.2.1";
+pub const VERSION: &str = "0.3.0";
 pub const DESCRIPTION: &str =
     "Placed blocks pop in. Animations are JSON files in goodplace/placement_animations.";
 
@@ -539,11 +539,20 @@ fn outward(start: f64) -> f64 {
 /// `age` ticks into the pop. The pop is drawn a little larger than the block so it
 /// covers the block while it slides and turns.
 pub fn pose(m: &Motion, age: f64, v: [f64; 3]) -> [f64; 3] {
+    pose_with(m, age, v, true)
+}
+
+/// [`pose`], with or without the margin that makes the pop cover the block.
+pub fn pose_with(m: &Motion, age: f64, v: [f64; 3], cover: bool) -> [f64; 3] {
     let t = (age / m.duration).clamp(0.0, 1.0);
     let slide_left = 1.0 - fancy(t, m.slide_curve);
     let rot_left = 1.0 - fancy(t, m.rot_curve);
     let rot_size = m.rot.iter().fold(0.0_f64, |a, r| a.max(r.abs()));
-    let margin = m.slide[0].hypot(m.slide[1]) * slide_left + 0.5 * rot_size * rot_left;
+    let margin = if cover {
+        m.slide[0].hypot(m.slide[1]) * slide_left + 0.5 * rot_size * rot_left
+    } else {
+        0.0
+    };
     let s0 = outward(m.scale0);
     let scale = (s0 + (1.0 - s0) * fancy(t, m.scale_curve)).max(1.0) + margin + 0.002;
     let h0 = outward(m.height0);
@@ -563,6 +572,18 @@ pub fn pose(m: &Motion, age: f64, v: [f64; 3]) -> [f64; 3] {
     p[2] += m.slide[1] * slide_left;
     p = rot_y(p, m.yaw);
     [p[0] + 0.5, p[1] + 0.5, p[2] + 0.5]
+}
+
+/// The twelve edges of a box, by corner (bottom four, then top four).
+pub const EDGES: [(usize, usize); 12] = [
+    (0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6),
+    (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7),
+];
+
+/// A block's map colour lifted toward white so its outline shows, opaque.
+pub fn glow(rgb: u32) -> u32 {
+    let lift = |c: u32| (c + (255 - c) * 45 / 100).min(255);
+    0xFF00_0000 | (lift((rgb >> 16) & 255) << 16) | (lift((rgb >> 8) & 255) << 8) | lift(rgb & 255)
 }
 
 /// The pop's colour for a face: the block's colour, shaded like the game shades
@@ -818,19 +839,20 @@ mod live {
         });
     }
 
-    /// The pops of this frame: each a copy of the block's shape in the block's map
-    /// colour, drawn as the world's solid depth-tested quads.
+    /// The pops of this frame: the block's outline, in a brightened map colour,
+    /// sliding and turning into place over the real block (which is never hidden).
     pub fn draw(
         game: &crate::game::Game<'_>,
         draw: &mut horizon_client::world_geometry::WorldGeometry,
     ) {
-        use mod_api::{WorldDepth, WorldQuad};
+        use mod_api::{WorldDepth, WorldLine};
         if !game.native_on(ID) {
             return;
         }
-        let room = (draw.usage().quad_capacity as usize).saturating_sub(draw.usage().quads as usize);
+        let usage = draw.usage();
+        let room = usage.line_capacity.saturating_sub(usage.lines) as usize;
         let camera = draw.camera();
-        let mut quads: Vec<WorldQuad> = Vec::new();
+        let mut lines: Vec<WorldLine> = Vec::new();
         {
             let mut pops = pops();
             pops.retain(|p| p.start.elapsed().as_secs_f64() / TICK < f64::from(p.anim.duration));
@@ -850,32 +872,30 @@ mod live {
                     .copied()
                     .filter(|c| *c != 0)
                     .unwrap_or(0x00a0_a0a0);
-                let mut boxes: Vec<[f64; 6]> = placed.outline.iter().take(8).copied().collect();
+                let color = glow(rgb);
+                let mut boxes: Vec<[f64; 6]> = placed.outline.iter().take(4).copied().collect();
                 if boxes.is_empty() {
                     boxes.push([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
                 }
                 let place = |c: [f64; 3]| {
-                    let p = pose(&motion, age, c);
+                    let p = pose_with(&motion, age, c, false);
                     [at[0] + p[0], at[1] + p[1], at[2] + p[2]]
                 };
                 for b in boxes {
-                    let inside = place([
-                        (b[0] + b[3]) / 2.0,
-                        (b[1] + b[4]) / 2.0,
-                        (b[2] + b[5]) / 2.0,
-                    ]);
-                    for (corners, factor) in faces(b) {
-                        let moved = corners.map(place);
-                        if faces_camera(&moved, inside, camera) {
-                            quads.push(WorldQuad::new(moved, shade(rgb, factor), WorldDepth::Tested));
-                        }
+                    let c = [
+                        [b[0], b[1], b[2]], [b[3], b[1], b[2]], [b[3], b[1], b[5]], [b[0], b[1], b[5]],
+                        [b[0], b[4], b[2]], [b[3], b[4], b[2]], [b[3], b[4], b[5]], [b[0], b[4], b[5]],
+                    ]
+                    .map(place);
+                    for (i, j) in EDGES {
+                        lines.push(WorldLine::new(c[i], c[j], color, 2.5, WorldDepth::Tested));
                     }
                 }
             }
         }
-        quads.truncate(room);
-        if !quads.is_empty() {
-            let _ = draw.quads(&quads);
+        lines.truncate(room);
+        if !lines.is_empty() {
+            let _ = draw.lines(&lines);
         }
     }
 
@@ -896,6 +916,20 @@ pub use live::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_pop_stays_near_the_block() {
+        let anims = built_in();
+        for a in &anims {
+            let m = motion(a, [5.0, 3.0, 5.0], [0.5, 0.5, 0.5]);
+            for v in [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]] {
+                let p = pose_with(&m, 0.0, v, false);
+                // Never wildly bigger than the block: within 4 blocks of it.
+                assert!(p.iter().all(|c| c.abs() < 4.0), "{p:?}");
+            }
+        }
+        assert_eq!(glow(0), 0xFF72_7272);
+    }
 
     fn close(a: f64, b: f64, e: f64) -> bool {
         (a - b).abs() <= e

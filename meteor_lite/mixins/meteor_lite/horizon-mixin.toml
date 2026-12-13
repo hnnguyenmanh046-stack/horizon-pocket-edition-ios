@@ -1,6 +1,6 @@
 [mod]
 id = "meteor_lite"
-version = "0.2.1"
+version = "0.4.0"
 priority = 100
 
 # Uses Horizon's native hook points and a few of the game's own calls (the

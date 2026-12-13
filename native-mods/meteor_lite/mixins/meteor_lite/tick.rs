@@ -4,7 +4,10 @@
 fn meteor_lite_tick(game: &mut crate::game::Game<'_>) {
     use crate::game::meteor_lite as m;
     let on = game.native_on(m::ID);
-    m::sync(on, |key| game.native_setting(m::ID, key));
+    let down = game.keys.contains(&winit::keyboard::KeyCode::ShiftLeft);
+    let up = game.keys.contains(&winit::keyboard::KeyCode::Space);
+    m::sync(on, down, up, |key| game.native_setting(m::ID, key));
+    m::per_tick(game);
     if !on || game.screen != crate::game::Screen::Dead {
         return;
     }
