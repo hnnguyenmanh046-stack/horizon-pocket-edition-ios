@@ -476,6 +476,9 @@ impl WinitView {
         };
         this.addGestureRecognizer(&hover);
 
+        // Horizon PE: lets the pointer interaction run on a phone below iOS 27 (pointer_hook.rs).
+        super::pointer_hook::install(mtm);
+
         // Horizon PE: this view is the pointer interaction's delegate, so the system's
         // pointer hides here while the mouse is captured (`UIPointerStyle::hiddenPointerStyle`
         // in `pointerInteraction:styleForRegion:` above) and returns when it is not. The view

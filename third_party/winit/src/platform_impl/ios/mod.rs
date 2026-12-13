@@ -6,6 +6,7 @@ mod hardware_keyboard;
 mod hardware_mouse;
 mod monitor;
 mod notification_center;
+mod pointer_hook;
 mod scene;
 mod view;
 mod view_controller;
