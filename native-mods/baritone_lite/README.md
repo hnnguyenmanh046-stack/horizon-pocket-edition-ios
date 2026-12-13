@@ -1,13 +1,20 @@
-# Baritone Lite 0.1.0
+# Baritone Lite 0.2.0 • Horizon PE
 
-Tự đi và tự đào bằng cách bấm phím như người chơi. Dành cho map riêng / LAN của bạn.
+Mở trong thế giới bằng `/bt`, `/bt menu`, `/baritone` hoặc phím **]**. Trên iPhone thêm nút **+ Add Button → Keyboard Key → ]**. Có thể mở bằng Options → Mods → Baritone Lite → Settings. Đóng menu để bắt đầu chạy. Dòng trạng thái cập nhật khi mở lại hoặc bấm nút.
 
-- `/baritone goto <x> <y> <z>` hoặc `/baritone goto <x> <z>` (dùng `~` cho vị trí hiện tại, ví dụ `~ ~ ~20`)
-- `/baritone mine <block> [số lượng]` ví dụ `/baritone mine diamond_ore 5` (mặc định 32; ore thường cũng tìm cả bản deepslate)
-- `/baritone stop`, `/baritone status`  (`/bt` viết tắt)
+| Lệnh | Chức năng |
+|---|---|
+| `/bt goto 100 64 -50` hoặc `/bt goto ~20 ~` | Đi ngay đến XYZ hoặc cột XZ. Mục tiêu XYZ chấp nhận chênh 1 block theo Y. |
+| `/bt goal 100 -50` rồi `/bt path` | Lưu đích trong bộ nhớ rồi đi. `goto` cũng lưu đích. |
+| `/bt thisway 32` | Đi 1–4096 block theo hướng nhìn ngang. |
+| `/bt follow Alex` | Bám theo người chơi đang được tải, dừng gần họ, hủy nếu mất dấu. |
+| `/bt sethome` và `/bt home` | Một nhà cho mỗi thế giới và chiều không gian. |
+| `/bt waypoint` hoặc `/bt death` | Đọc mốc tương ứng do Meteor Lite 0.5.0 lưu trong cùng thế giới và chiều. |
+| `/bt find diamond_ore` | Báo tối đa ba tọa độ gần nhất, không đảm bảo có đường đến. |
+| `/bt mine iron_ore 8` | Tìm cả deepslate; số lượng 1–1000, mặc định 32. Đếm block biến mất, không đếm vật phẩm nhặt được. |
+| `/bt blacklist` | Bỏ qua block đang nhắm trong nhiệm vụ đào hiện tại. |
+| `/bt pause`, `/bt resume`, `/bt repath`, `/bt status`, `/bt stop` | Tạm dừng, tiếp tục, tính lại, xem trạng thái, hủy. |
 
-Đi được: đi bộ, nhảy lên 1 block, nhảy xuống tối đa 3, bơi, đi chéo. Tránh lava, lửa, xương rồng, magma, mạng nhện.
-Đào: chỉ đào block mục tiêu (và block chắn ngay trước tầm nhìn); dùng dụng cụ đang cầm trên tay.
-Chưa có: tự đặt block (bắc cầu/ trụ), tự đào xuyên tường để đi, follow, tự chọn cúp, tự ăn, né mob.
-Bấm phím W/A/S/D bằng bàn phím thì Baritone dừng. Mở menu thì nó tạm dừng.
-Lưu ý: cần cầm đúng dụng cụ; cần đứng trên đường đi hợp lệ (bậc thang/slab xem như vật cản).
+**Menu:** bật/tắt đường dẫn (xanh: đường hoàn chỉnh, cam: đường từng phần), Sprint, Auto tool, Short scan (12 thay vì 24 block mỗi phía). Nút đào nhanh dùng số lượng ghi trên nút. Chỉ chọn dụng cụ trong hotbar, không tự chế tạo. Tránh đào khi không có dụng cụ phù hợp.
+
+A* chỉ đi ở địa hình được tải, nhảy 1 block, xuống tối đa 3, tránh một số chướng ngại và chất nguy hiểm. Giới hạn quét và số lần thử đường giúp giảm tải, nên có thể bỏ sót mục tiêu. Không tự phá tường chắn, không bắc cầu, không tự né mob. WASD bàn phím hoặc phím di chuyển tay cầm được ánh xạ sẽ hủy tác vụ. Dùng `/bt stop` khi cần. Dành cho thế giới riêng/LAN được phép.

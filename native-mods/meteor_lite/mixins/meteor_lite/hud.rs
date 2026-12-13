@@ -12,17 +12,35 @@ fn meteor_lite_hud(
     }
     let on: Vec<(m::Module, bool)> = m::Module::ALL
         .into_iter()
-        .map(|module| {
-            (
-                module,
-                m::is_on(module, |key| game.native_setting(m::ID, key)),
-            )
-        })
+        .map(|module| (module, m::is_on(module, |key| m::draw_setting(game, key))))
         .collect();
     let is = |wanted: m::Module| on.iter().any(|(module, on)| *module == wanted && *on);
     let mut left = Vec::new();
     if is(m::Module::Fps) {
         left.push(format!("FPS: {}", game.native_frame_rate().0));
+    }
+    if is(m::Module::Vitals) {
+        if let Some(p) = &game.player {
+            left.push(format!(
+                "HP {:.1} | Food {} | Sat {:.1}",
+                p.health.health(),
+                p.health.food.food,
+                p.health.food.saturation
+            ));
+        }
+    }
+    if is(m::Module::Frames) {
+        let (_, slow, low) = game.native_frame_rate();
+        left.push(format!("FPS min {slow} | 1% low {low}"));
+    }
+    if is(m::Module::HandHud) {
+        if let Some(stack) = game.held() {
+            left.push(format!(
+                "{} x{}",
+                stack.item.strip_prefix("minecraft:").unwrap_or(&stack.item),
+                stack.count
+            ));
+        }
     }
     if is(m::Module::Coords) {
         if let Some(p) = game.native_player() {
@@ -31,7 +49,11 @@ fn meteor_lite_hud(
     }
     if is(m::Module::Direction) {
         if let Some(p) = game.native_player() {
-            left.push(format!("Facing: {} ({:.0})", m::facing(f64::from(p.yaw)), f64::from(p.yaw)));
+            left.push(format!(
+                "Facing: {} ({:.0})",
+                m::facing(f64::from(p.yaw)),
+                f64::from(p.yaw)
+            ));
         }
     }
     if let Some(p) = game.native_player() {
@@ -79,7 +101,7 @@ fn meteor_lite_hud(
         if !is(module) {
             continue;
         }
-        let at = game.native_setting(m::ID, key).and_then(|v| m::parse_point(&v));
+        let at = m::point(game, key).and_then(|v| m::parse_point(&v));
         if let (Some(at), Some(here)) = (at, here) {
             left.push(format!("{label}: {:.0} m", m::distance(here, at)));
         }
@@ -95,6 +117,12 @@ fn meteor_lite_hud(
                 .filter(|(module, on)| *on && *module != m::Module::ActiveModules)
                 .map(|(module, _)| module.label().to_owned()),
         );
+    }
+    // A large number of active modules must not obscure the whole screen.
+    if right.len() > 12 {
+        let extra = right.len() - 11;
+        right.truncate(11);
+        right.push(format!("+{extra} more"));
     }
     let game = &*game;
     let mut draw_box = |corner: Corner, lines: &[String], right_aligned: bool| {

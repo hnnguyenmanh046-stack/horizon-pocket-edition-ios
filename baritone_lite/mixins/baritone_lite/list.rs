@@ -5,6 +5,6 @@ fn baritone_lite_listed(mods: &mut Vec<crate::game::native_hooks::NativeMod>) {
         id: b::ID.into(),
         title: format!("{} {}", b::NAME, b::VERSION),
         description: b::DESCRIPTION.into(),
-        keys: Vec::new(),
+        keys: vec![["menu".into(), format!("{} menu", b::NAME), b::MENU_KEY.into()]],
     });
 }

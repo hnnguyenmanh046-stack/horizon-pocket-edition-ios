@@ -10,9 +10,9 @@ use std::sync::Mutex;
 
 pub const ID: &str = "baritone_lite";
 pub const NAME: &str = "Baritone Lite";
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.2.0";
 pub const DESCRIPTION: &str =
-    "Auto-walk and auto-mine. /baritone goto <x y z>, /baritone mine <block>, /baritone stop.";
+    "/bt menu, follow, waypoints, auto-walk and auto-mine. /baritone goto <x y z>, /baritone mine <block>, /baritone stop.";
 
 // ---- planning (no game types) -------------------------------------------------
 
@@ -74,7 +74,11 @@ fn moves(g: &impl Grid, p: P, out: &mut Vec<(P, f32)>) {
         let (nx, nz) = (x + dx, z + dz);
         let same = [nx, y, nz];
         if standable(g, same) {
-            let wet = if g.cell(nx, y, nz) == Cell::Water { 2.0 } else { 1.0 };
+            let wet = if g.cell(nx, y, nz) == Cell::Water {
+                2.0
+            } else {
+                1.0
+            };
             out.push((same, wet));
             continue;
         }
@@ -121,13 +125,19 @@ pub fn find(g: &impl Grid, start: P, goal: Goal, limit: usize) -> Option<Plan> {
     let mut best: HashMap<P, (f32, P)> = HashMap::new();
     let mut open = BinaryHeap::new();
     best.insert(start, (0.0, start));
-    open.push(Reverse((key(goal.h(start)), start)));
+    open.push(Reverse((key(goal.h(start)), start, 0)));
     let mut closest = (goal.h(start), start);
     let mut scratch = Vec::new();
     let mut expanded = 0usize;
-    while let Some(Reverse((_, p))) = open.pop() {
+    while let Some(Reverse((_, p, queued_cost))) = open.pop() {
+        if queued_cost != key(best[&p].0) {
+            continue;
+        }
         if goal.reached(p) {
-            return Some(Plan { path: unwind(&best, p), complete: true });
+            return Some(Plan {
+                path: unwind(&best, p),
+                complete: true,
+            });
         }
         expanded += 1;
         if expanded > limit {
@@ -143,14 +153,17 @@ pub fn find(g: &impl Grid, start: P, goal: Goal, limit: usize) -> Option<Plan> {
                 if h < closest.0 {
                     closest = (h, n);
                 }
-                open.push(Reverse((key(g_new + h), n)));
+                open.push(Reverse((key(g_new + h), n, key(g_new))));
             }
         }
     }
     if closest.1 == start {
         return None;
     }
-    Some(Plan { path: unwind(&best, closest.1), complete: false })
+    Some(Plan {
+        path: unwind(&best, closest.1),
+        complete: false,
+    })
 }
 
 fn unwind(best: &HashMap<P, (f32, P)>, end: P) -> Vec<P> {
@@ -195,11 +208,13 @@ pub fn turn(cur: f32, target: f32, max: f32) -> f32 {
 }
 
 pub fn parse_coord(word: &str, here: f64) -> Option<i32> {
-    if let Some(rest) = word.strip_prefix('~') {
+    let v = if let Some(rest) = word.strip_prefix('~') {
         let off: f64 = if rest.is_empty() { 0.0 } else { rest.parse().ok()? };
-        return Some((here + off).floor() as i32);
-    }
-    word.parse::<f64>().ok().map(|v| v.floor() as i32)
+        here + off
+    } else {
+        word.parse::<f64>().ok()?
+    };
+    (v.is_finite() && v.abs() <= 30_000_000.0).then(|| v.floor() as i32)
 }
 
 /// Whether the block `name` is what `want` asks for: `diamond_ore`,
@@ -216,6 +231,7 @@ pub fn matches_block(name: &str, want: &str) -> bool {
 enum Task {
     Idle,
     Goto(Goal),
+    Follow(String),
     Mine { name: String, left: u32 },
 }
 
@@ -228,6 +244,9 @@ struct Mining {
 
 struct Pilot {
     task: Task,
+    saved: Option<(Goal, String)>,
+    paused: bool,
+    dimension: String,
     path: Vec<P>,
     at: usize,
     complete: bool,
@@ -246,6 +265,9 @@ fn pilot() -> std::sync::MutexGuard<'static, Option<Pilot>> {
     if g.is_none() {
         *g = Some(Pilot {
             task: Task::Idle,
+            saved: None,
+            paused: false,
+            dimension: String::new(),
             path: Vec::new(),
             at: 0,
             complete: true,
@@ -268,6 +290,8 @@ impl Pilot {
     }
     fn idle(&mut self) {
         self.task = Task::Idle;
+        self.paused = false;
+        self.dimension.clear();
         self.mining = None;
         self.skip.clear();
         self.fails = 0;
@@ -298,7 +322,17 @@ fn classify(name: &str, full: bool) -> Cell {
     {
         return Cell::Danger;
     }
-    if full || n.ends_with("_fence") || n.ends_with("_wall") || n.ends_with("_fence_gate") {
+    if n.ends_with("_fence")
+        || n.ends_with("_wall")
+        || n.ends_with("_fence_gate")
+        || n.ends_with("_slab")
+        || n.ends_with("_stairs")
+        || n.ends_with("_door")
+        || n.ends_with("_trapdoor")
+    {
+        return Cell::Danger;
+    }
+    if full {
         return Cell::Solid;
     }
     Cell::Open
@@ -329,11 +363,19 @@ struct Me {
 
 fn me_of(game: &crate::game::Game<'_>) -> Option<Me> {
     let p = game.native_player()?;
-    Some(Me { x: p.x, y: p.y, z: p.z })
+    Some(Me {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+    })
 }
 
 fn feet(me: &Me) -> P {
-    [me.x.floor() as i32, (me.y + 0.01).floor() as i32, me.z.floor() as i32]
+    [
+        me.x.floor() as i32,
+        (me.y + 0.01).floor() as i32,
+        me.z.floor() as i32,
+    ]
 }
 
 const MOVE_KEYS: [winit::keyboard::KeyCode; 4] = [
@@ -360,30 +402,103 @@ pub fn release(game: &mut crate::game::Game<'_>) {
 // ---- commands -------------------------------------------------------------------
 
 pub fn command(game: &mut crate::game::Game<'_>, args: &[&str]) {
+    if matches!(args, [] | ["menu"] | ["gui"]) {
+        open_menu(game);
+        return;
+    }
+    if matches!(args, ["stop"] | ["cancel"]) {
+        reset(game);
+        say(game, "stopped");
+        return;
+    }
+    if args == ["status"] {
+        say(game, &status());
+        return;
+    }
     let Some(me) = me_of(game) else {
         return;
     };
     match args {
-        ["stop"] | ["cancel"] => {
-            let mut g = pilot();
-            if let Some(p) = g.as_mut() {
-                if p.mining.is_some() {
-                    game.remote_continue_attack(false);
-                }
-                p.idle();
+        ["pause"] | ["resume"] => {
+            let mut lock = pilot();
+            if let Some(p) = lock.as_mut() {
+                if matches!(p.task,Task::Idle) { say(game,"idle"); return; }
+                p.paused = args[0]=="pause";
+                p.reset_path();
+                if p.mining.take().is_some() { game.remote_continue_attack(false); }
             }
-            drop(g);
-            say(game, "stopped");
+            drop(lock);
+            release(game);
+            say(game,&status());
         }
-        ["status"] => {
-            let text = match pilot().as_ref().map(|p| p.task.clone()) {
-                Some(Task::Goto(_)) => "walking".to_string(),
-                Some(Task::Mine { name, left }) => format!("mining {name}, {left} to go"),
-                _ => "idle".to_string(),
+        ["repath"] => {
+            if let Some(p) = pilot().as_mut() { p.reset_path(); p.fails=0; }
+            say(game,"path cleared");
+        }
+        ["follow",name] => {
+            if locate(game,name).is_none() { say(game,"player not loaded"); return; }
+            start(game,Task::Follow((*name).to_owned()));
+            say(game,&format!("following {name}"));
+        }
+        ["thisway",n] => {
+            let Ok(n) = n.parse::<u16>() else { say(game,"thisway 1..4096"); return; };
+            if !(1..=4096).contains(&n) { say(game,"thisway 1..4096"); return; }
+            let angle=f64::from(game.yaw).to_radians();
+            let x=(me.x-angle.sin()*f64::from(n)).floor() as i32;
+            let z=(me.z+angle.cos()*f64::from(n)).floor() as i32;
+            start(game,Task::Goto(Goal::Column(x,z)));
+            say(game,&format!("going to {x} {z}"));
+        }
+        ["sethome"] => {
+            let [x,y,z]=feet(&me);
+            if let Some(player)=game.native_player() {
+                let Some(id)=scope(game) else { return; };
+                game.native_set_setting(ID,&format!("home-{id}"),&format!("{} {x} {y} {z}",player.dimension));
+                say(game,"home saved");
+            }
+        }
+        ["home"] | ["waypoint"] | ["death"] => {
+            let Some(player)=game.native_player() else { return; };
+            let Some(id)=scope(game) else { return; };
+            let point = match args[0] {
+                "home" => game.native_setting(ID,&format!("home-{id}")),
+                "death" => game.native_setting("meteor_lite",&format!("death-at-{id}")),
+                _ => game.native_setting("meteor_lite",&format!("waypoint-at-{id}")),
+            }.unwrap_or_default();
+            let mut fields=point.split_whitespace();
+            if args[0]=="home" && fields.next()!=Some(player.dimension) { say(game,"no home in this dimension"); return; }
+            let coords:Vec<_>=fields.collect();
+            if let [x,y,z]=coords.as_slice() { command(game,&["goto",x,y,z]); }
+            else { say(game,"point not set"); }
+        }
+        ["find",name] => {
+            let targets=scan(game,&name.to_ascii_lowercase(),feet(&me),&[]);
+            if targets.is_empty() { say(game,"block not found in scan"); }
+            for (_, [x,y,z]) in targets.into_iter().take(3) {say(game,&format!("{name}: {x} {y} {z}"));}
+        }
+        ["blacklist"] => {
+            let skipped={
+                let mut guard=pilot();
+                guard.as_mut().and_then(|p| {
+                    let target=p.mining.take()?;
+                    p.skip.push(target.ore);
+                    p.reset_path();
+                    Some(target)
+                })
             };
-            say(game, &text);
+            if let Some(target)=skipped {
+                if target.started { game.remote_continue_attack(false); }
+                say(game,"skipped current target");
+            } else { say(game,"no mining target"); }
         }
-        ["goto", rest @ ..] => {
+        ["path"] => {
+            let saved=pilot().as_ref().and_then(|p|p.saved.clone());
+            match saved {
+                Some((goal,id)) if scope(game).as_ref()==Some(&id) => {start(game,Task::Goto(goal));say(game,"going");}
+                _ => say(game,"set a goal in this world first"),
+            }
+        }
+        ["goto" | "goal", rest @ ..] => {
             let here = [me.x, me.y, me.z];
             let goal = match rest {
                 [x, z] => match (parse_coord(x, here[0]), parse_coord(z, here[2])) {
@@ -404,27 +519,22 @@ pub fn command(game: &mut crate::game::Game<'_>, args: &[&str]) {
                 say(game, "usage: /baritone goto <x> <y> <z> or <x> <z> (~ for here)");
                 return;
             };
-            let mut g = pilot();
-            if let Some(p) = g.as_mut() {
-                p.idle();
-                p.task = Task::Goto(goal);
+            if let Some(id)=scope(game) {
+                if let Some(p)=pilot().as_mut() { p.saved=Some((goal,id)); }
             }
-            drop(g);
+            if args[0]=="goal" {say(game,"goal saved; /bt path to walk");return;}
+            start(game,Task::Goto(goal));
             say(game, "going");
         }
         ["mine", name, rest @ ..] => {
-            let left = rest.first().and_then(|n| n.parse().ok()).unwrap_or(32u32).clamp(1, 1000);
-            let mut g = pilot();
-            if let Some(p) = g.as_mut() {
-                p.idle();
-                p.task = Task::Mine { name: (*name).to_string(), left };
-            }
-            drop(g);
+            let left = match rest { [] => Some(32u32), [n] => n.parse().ok(), _ => None };
+            let Some(left @ 1..=1000) = left else { say(game,"mine <block> [1..1000]"); return; };
+            start(game,Task::Mine { name: name.to_ascii_lowercase(), left });
             say(game, &format!("mining {name}"));
         }
         _ => say(
             game,
-            "/baritone goto <x y z | x z> | mine <block> [count] | stop | status",
+            "/bt menu | goto/goal x [y] z | path | find block | blacklist | thisway n | mine block [n] | follow name | sethome | home | waypoint | death | pause | resume | repath | stop | status",
         ),
     }
 }
@@ -436,19 +546,34 @@ const SEARCH: i32 = 24;
 const REACH: f64 = 4.3;
 
 pub fn drive(game: &mut crate::game::Game<'_>) {
-    if !game.native_on(ID) || game.screen != crate::game::Screen::Playing {
+    if !game.native_on(ID) || game.screen == crate::game::Screen::Dead {
+        reset(game);
+        return;
+    }
+    if game.screen != crate::game::Screen::Playing {
+        let was_digging = pilot()
+            .as_mut()
+            .and_then(|p| p.mining.as_mut())
+            .is_some_and(|m| std::mem::take(&mut m.started));
+        if was_digging {
+            game.remote_continue_attack(false);
+        }
         return;
     }
     let mut g = pilot();
     let Some(p) = g.as_mut() else { return };
-    if matches!(p.task, Task::Idle) {
+    if p.paused || matches!(p.task, Task::Idle) {
         return;
     }
     let Some(me) = me_of(game) else { return };
-    if MOVE_KEYS
-        .iter()
-        .any(|k| game.keys.held_by(k, horizon_client::held::Source::Keyboard))
-    {
+    if game.native_player().is_none_or(|me| me.dimension != p.dimension) {
+        p.idle();
+        return;
+    }
+    if MOVE_KEYS.iter().any(|k| {
+        game.keys.held_by(k, horizon_client::held::Source::Keyboard)
+            || game.keys.held_by(k, horizon_client::held::Source::Pad)
+    }) {
         if p.mining.is_some() {
             game.remote_continue_attack(false);
         }
@@ -473,7 +598,7 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
                 }
                 None => {
                     p.idle();
-                    say(game, &format!("no reachable {name} within {SEARCH} blocks"));
+                    say(game, &format!("no reachable {name} in scan"));
                     return;
                 }
             }
@@ -503,9 +628,28 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
     let goal = match (&p.task, &p.mining) {
         (_, Some(m)) => Goal::At(m.stand),
         (Task::Goto(goal), _) => *goal,
+        (Task::Follow(name), _) => {
+            let Some(pos) = locate(game, name) else {
+                p.idle();
+                say(game, "player left view");
+                return;
+            };
+            let dist = |a: P, b: P| (a[0] - b[0]).abs().max((a[2] - b[2]).abs());
+            if dist(here, pos) <= 2 && (here[1] - pos[1]).abs() <= 2 {
+                p.reset_path();
+                return;
+            }
+            if p.path
+                .last()
+                .is_some_and(|&last| p.complete && (dist(last, pos) > 2 || (last[1] - pos[1]).abs() > 2))
+            {
+                p.reset_path();
+            }
+            Goal::At(pos)
+        }
         _ => return,
     };
-    if goal.reached(here) && p.at >= p.path.len() && p.complete {
+    if goal.reached(here) && p.at >= p.path.len() {
         if matches!(p.task, Task::Goto(_)) {
             p.idle();
             say(game, "arrived");
@@ -581,7 +725,7 @@ fn walk(game: &mut crate::game::Game<'_>, p: &mut Pilot, me: &Me) {
             .path
             .get(p.at + 1)
             .is_some_and(|m| m[1] == n[1] && (m[0] - n[0]).abs() + (m[2] - n[2]).abs() <= 1);
-        if straight && p.at + 1 < p.path.len() {
+        if straight && p.at + 1 < p.path.len() && option(game, "sprint", true) {
             press(game, p, K::ControlLeft);
         }
         let up = n[1] > (me.y + 0.01).floor() as i32;
@@ -591,40 +735,70 @@ fn walk(game: &mut crate::game::Game<'_>, p: &mut Pilot, me: &Me) {
     }
 }
 
-/// Finds the nearest ore with a reachable standing place.
-fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) -> Option<Mining> {
+/// Keep only the closest 48 targets, even if the search is for stone.
+fn scan(game: &crate::game::Game<'_>, name: &str, here: P, skip: &[P]) -> Vec<(i32, P)> {
     let facts = game.res.facts();
-    let mut found: Vec<(i32, P)> = Vec::new();
-    for x in here[0] - SEARCH..=here[0] + SEARCH {
-        for z in here[2] - SEARCH..=here[2] + SEARCH {
-            for y in (here[1] - SEARCH).max(-64)..=here[1] + SEARCH {
+    let search = if option(game, "short-scan", false) {
+        12
+    } else {
+        SEARCH
+    };
+    let mut found = BinaryHeap::new();
+    for x in here[0] - search..=here[0] + search {
+        for z in here[2] - search..=here[2] + search {
+            for y in (here[1] - search).max(-64)..=here[1] + search {
                 let state = game.world.block(x, y, z);
-                if facts.is_air(state) || p.skip.contains(&[x, y, z]) {
+                if facts.is_air(state) {
                     continue;
                 }
-                if matches_block(&facts.get(state).name, name) {
+                if matches_block(&facts.get(state).name, name) && !skip.contains(&[x, y, z]) {
                     let d = [x - here[0], y - here[1], z - here[2]];
                     found.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2], [x, y, z]));
+                    if found.len() > 48 {
+                        found.pop();
+                    }
                 }
             }
         }
     }
-    found.sort();
+    found.into_sorted_vec()
+}
+
+fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) -> Option<Mining> {
+    let found = scan(game, name, here, &p.skip);
     let terrain = Terrain(game);
-    for (_, ore) in found.into_iter().take(8) {
+    let mut attempts = 0;
+    for (_, ore) in found {
         let [x, y, z] = ore;
-        let stands = [
-            [x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1],
-            [x + 1, y - 1, z], [x - 1, y - 1, z], [x, y - 1, z + 1], [x, y - 1, z - 1],
-            [x, y + 1, z],
+        let mut stands = [
+            [x + 1, y, z],
+            [x - 1, y, z],
+            [x, y, z + 1],
+            [x, y, z - 1],
+            [x + 1, y - 1, z],
+            [x - 1, y - 1, z],
+            [x, y - 1, z + 1],
+            [x, y - 1, z - 1],
         ];
+        stands.sort_by_key(|s| (s[0] - here[0]).abs() + (s[1] - here[1]).abs() + (s[2] - here[2]).abs());
         for stand in stands {
+            // No stand directly on top of the ore: do not remove our own floor.
             if !standable(&terrain, stand) {
                 continue;
             }
-            if let Some(plan) = find(&terrain, here, Goal::At(stand), NODE_LIMIT) {
+            // Bound search work per scan, especially for enclosed targets on a phone.
+            if attempts >= 12 {
+                return None;
+            }
+            attempts += 1;
+            if let Some(plan) = find(&terrain, here, Goal::At(stand), 3000) {
                 if plan.complete {
-                    return Some(Mining { ore, stand, ticks: 0, started: false });
+                    return Some(Mining {
+                        ore,
+                        stand,
+                        ticks: 0,
+                        started: false,
+                    });
                 }
             }
         }
@@ -633,17 +807,18 @@ fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) ->
 }
 
 /// Looks at the ore and digs. True once the block is gone.
-fn dig(
-    game: &mut crate::game::Game<'_>,
-    m: &mut Mining,
-    me: &Me,
-) -> bool {
-    let c = [f64::from(m.ore[0]) + 0.5, f64::from(m.ore[1]) + 0.5, f64::from(m.ore[2]) + 0.5];
+fn dig(game: &mut crate::game::Game<'_>, m: &mut Mining, me: &Me) -> bool {
+    let c = [
+        f64::from(m.ore[0]) + 0.5,
+        f64::from(m.ore[1]) + 0.5,
+        f64::from(m.ore[2]) + 0.5,
+    ];
     let eye = [me.x, me.y + 1.62, me.z];
     let d = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]];
     let flat = (d[0] * d[0] + d[2] * d[2]).sqrt();
     if (flat * flat + d[1] * d[1]).sqrt() > REACH {
         m.ticks += 5;
+        return false;
     }
     game.yaw = yaw_to(d[0], d[2]);
     game.pitch = pitch_to(d[1], flat);
@@ -653,7 +828,20 @@ fn dig(
         return true;
     }
     m.ticks += 1;
+    if (m.ore[0] == me.x.floor() as i32 && m.ore[2] == me.z.floor() as i32 && m.ore[1] < me.y.floor() as i32)
+        || game.pick().is_none_or(|hit| hit.pos != m.ore)
+    {
+        if m.started {
+            game.remote_continue_attack(false);
+            m.started = false;
+        }
+        m.ticks += 15;
+        return false;
+    }
     if !m.started {
+        if option(game, "auto-tool", true) {
+            best_tool(game, m.ore);
+        }
         m.started = true;
         game.remote_start_attack();
     }
@@ -687,7 +875,10 @@ mod tests {
         let plan = find(&Flat, [0, 0, 0], Goal::At([4, 0, 0]), 20_000).unwrap();
         assert!(plan.complete);
         assert_eq!(*plan.path.last().unwrap(), [4, 0, 0]);
-        assert!(plan.path.iter().all(|p| !(p[0] == 3 && p[2].abs() < 5 && p[1] < 3)));
+        assert!(plan
+            .path
+            .iter()
+            .all(|p| !(p[0] == 3 && p[2].abs() < 5 && p[1] < 3)));
     }
 
     #[test]
@@ -725,6 +916,9 @@ mod tests {
         assert_eq!(parse_coord("~-3", 10.7), Some(7));
         assert_eq!(parse_coord("12", 0.0), Some(12));
         assert_eq!(parse_coord("x", 0.0), None);
+        for word in ["NaN", "~inf", "1e300", "-30000001"] {
+            assert_eq!(parse_coord(word, 0.0), None);
+        }
         assert!(matches_block("minecraft:deepslate_iron_ore", "iron_ore"));
         assert!(matches_block("minecraft:oak_log", "minecraft:oak_log"));
         assert!(!matches_block("minecraft:stone", "iron_ore"));
@@ -734,8 +928,185 @@ mod tests {
     fn blocks_are_classified() {
         assert_eq!(classify("minecraft:lava", false), Cell::Danger);
         assert_eq!(classify("minecraft:stone", true), Cell::Solid);
-        assert_eq!(classify("minecraft:oak_fence", false), Cell::Solid);
+        assert_eq!(classify("minecraft:oak_fence", false), Cell::Danger);
         assert_eq!(classify("minecraft:short_grass", false), Cell::Open);
         assert_eq!(classify("minecraft:water", false), Cell::Water);
     }
+}
+
+pub const MENU_KEY: &str = "key.keyboard.right.bracket";
+
+pub fn open_menu(game: &mut crate::game::Game<'_>) {
+    if let Some(i) = game.settings.mods.installed.iter().position(|row| row.id == ID) {
+        game.native_settings_refresh(i);
+        game.open_options_at(false, horizon_client::options_ui::Page::NativeMod(i));
+    } else {
+        game.native_chat("Mod page not available. Check the native build.");
+    }
+}
+
+// Compare the actual block and item rules, not item names. Keep the selected slot on ties.
+fn best_tool(game: &mut crate::game::Game<'_>, [x, y, z]: [i32; 3]) {
+    let facts = game.res.facts().get(game.world.block(x, y, z));
+    if facts.hardness <= 0.0 {
+        return;
+    }
+    let score = |slot| {
+        let stack = game.stack_in(slot);
+        let harvest = !facts.requires_tool || game.items().correct_for_drops(stack, &facts.name);
+        (harvest, game.items().mining_speed(stack, &facts.name))
+    };
+    let mut best = game.selected;
+    for i in 0..9 {
+        if game.stack_in(i).is_some() && score(i) > score(best) {
+            best = i;
+        }
+    }
+    if best != game.selected {
+        let _ = game.select_hotbar_slot(best as u8);
+    }
+}
+
+fn locate(game: &crate::game::Game<'_>, name: &str) -> Option<P> {
+    let (id, _) = game
+        .remote_player_names()
+        .into_iter()
+        .find(|(_, n)| n.eq_ignore_ascii_case(name))?;
+    let [x, y, z] = game.entity_position(game.entity(id)?)?;
+    Some(feet(&Me { x, y, z }))
+}
+pub fn reset(game: &mut crate::game::Game<'_>) {
+    release(game);
+    let digging = {
+        let mut guard = pilot();
+        let Some(p) = guard.as_mut() else { return };
+        let digging = p.mining.as_ref().is_some_and(|m| m.started);
+        p.idle();
+        digging
+    };
+    if digging {
+        game.remote_continue_attack(false);
+    }
+}
+fn start(game: &mut crate::game::Game<'_>, task: Task) {
+    reset(game);
+    if let (Some(p), Some(me)) = (pilot().as_mut(), game.native_player()) {
+        p.dimension = me.dimension.to_owned();
+        p.task = task;
+    }
+}
+fn status() -> String {
+    let guard = pilot();
+    let Some(p) = guard.as_ref() else {
+        return "idle".into();
+    };
+    let task = match &p.task {
+        Task::Idle => return "idle".into(),
+        Task::Mine { name, left } => format!("{name} x{left}"),
+        Task::Follow(name) => format!("follow {name}"),
+        Task::Goto(Goal::At([x, y, z])) => format!("goto {x} {y} {z}"),
+        Task::Goto(Goal::Column(x, z)) => format!("goto {x} {z}"),
+    };
+    format!(
+        "{}{task} | {} steps",
+        if p.paused { "paused " } else { "" },
+        p.path.len().saturating_sub(p.at)
+    )
+}
+fn option(game: &crate::game::Game<'_>, key: &str, default: bool) -> bool {
+    game.native_setting(ID, key).map_or(default, |s| s == "true")
+}
+const OPTIONS: [(&str, &str, bool); 4] = [
+    ("render", "Show route", true),
+    ("sprint", "Sprint", true),
+    ("auto-tool", "Auto tool", true),
+    ("short-scan", "Short scan (12)", false),
+];
+const ACTIONS: &[(&str, &str)] = &[
+    ("Status", "status"),
+    ("Stop", "stop"),
+    ("Pause", "pause"),
+    ("Resume", "resume"),
+    ("Recalculate", "repath"),
+    ("Walk forward 32", "thisway 32"),
+    ("Set home", "sethome"),
+    ("Go home", "home"),
+    ("Meteor waypoint", "waypoint"),
+    ("Meteor death point", "death"),
+    ("Mine diamond x8", "mine diamond_ore 8"),
+    ("Mine iron x16", "mine iron_ore 16"),
+    ("Mine coal x16", "mine coal_ore 16"),
+    ("Mine gold x8", "mine gold_ore 8"),
+    ("Mine debris x4", "mine ancient_debris 4"),
+    ("Mine oak x16", "mine oak_log 16"),
+    ("Skip current block", "blacklist"),
+    ("Walk to saved goal", "path"),
+];
+pub fn menu(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
+    for &(label, cmd) in ACTIONS {
+        buttons.push(if cmd == "status" {
+            format!("Status: {}", status())
+        } else {
+            label.into()
+        });
+    }
+    for (key, label, default) in OPTIONS {
+        buttons.push(format!(
+            "{label}: {}",
+            if option(game, key, default) { "ON" } else { "OFF" }
+        ));
+    }
+}
+pub fn click(game: &mut crate::game::Game<'_>, button: usize) {
+    if let Some((_, cmd)) = ACTIONS.get(button) {
+        if game.native_on(ID) && game.native_player().is_some() {
+            command(game, &cmd.split_whitespace().collect::<Vec<_>>());
+        }
+    } else if let Some(&(key, _, default)) = OPTIONS.get(button - ACTIONS.len()) {
+        game.native_set_setting(
+            ID,
+            key,
+            if option(game, key, default) {
+                "false"
+            } else {
+                "true"
+            },
+        );
+    }
+}
+pub fn route(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geometry::WorldGeometry) {
+    use mod_api::{WorldDepth, WorldLine};
+    if !game.native_on(ID) {
+        return;
+    }
+    let guard = pilot();
+    let Some(p) = guard.as_ref() else { return };
+    if p.path.is_empty() || !option(game, "render", true) {
+        return;
+    }
+    let usage = draw.usage();
+    let room = usage.line_capacity.saturating_sub(usage.lines).min(128) as usize;
+    let center = |[x, y, z]: P| [f64::from(x) + 0.5, f64::from(y) + 0.12, f64::from(z) + 0.5];
+    let color = if p.complete { 0xFF40_FFAA } else { 0xFFFF_B347 };
+    let lines: Vec<_> = p
+        .path
+        .windows(2)
+        .skip(p.at.saturating_sub(1))
+        .take(room)
+        .map(|w| WorldLine::new(center(w[0]), center(w[1]), color, 2.5, WorldDepth::ThroughWalls))
+        .collect();
+    drop(guard);
+    let _ = draw.lines(&lines);
+}
+
+// Stable per world and dimension, without putting a server address in the path.
+fn scope(game: &crate::game::Game<'_>) -> Option<String> {
+    let (kind, world) = game.native_world_key()?;
+    let dim = game.native_player()?.dimension;
+    let hash = format!("{kind}:{world}:{dim}")
+        .bytes()
+        .fold(0xcbf29ce484222325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    Some(format!("{hash:016x}"))
 }

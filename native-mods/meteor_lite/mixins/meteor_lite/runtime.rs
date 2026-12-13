@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "meteor_lite";
 pub const NAME: &str = "Meteor Lite";
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.5.0";
 pub const DESCRIPTION: &str =
-    "Movement, 20+ ESP kinds, tracers, waypoints, auto keys and HUD readouts. /meteor lists them, /meteor <module> switches one.";
+    "Movement, 20+ ESP kinds, tracers, waypoints, auto keys and HUD readouts. /meteor opens settings, /meteor <module> switches one.";
 pub const INK: u32 = 0xFFFF_FFFF;
 pub const BACKGROUND: u32 = 0x9000_0000;
 
@@ -67,11 +67,16 @@ pub enum Module {
     LowY,
     AutoJump,
     AutoSneak,
+    AutoTool,
+    Vitals,
+    Frames,
+    HandHud,
+    PlayerLines,
     AutoAttack,
 }
 
 impl Module {
-    pub const ALL: [Module; 51] = [
+    pub const ALL: [Module; 56] = [
         Module::ActiveModules,
         Module::Fps,
         Module::Cps,
@@ -122,6 +127,11 @@ impl Module {
         Module::LowY,
         Module::AutoJump,
         Module::AutoSneak,
+        Module::AutoTool,
+        Module::Vitals,
+        Module::Frames,
+        Module::HandHud,
+        Module::PlayerLines,
         Module::AutoAttack,
     ];
     pub const fn key(self) -> &'static str {
@@ -176,6 +186,11 @@ impl Module {
             Module::LowY => "low-y",
             Module::AutoJump => "auto-jump",
             Module::AutoSneak => "auto-sneak",
+            Module::AutoTool => "auto-tool",
+            Module::Vitals => "vitals",
+            Module::Frames => "frame-stats",
+            Module::HandHud => "held-item",
+            Module::PlayerLines => "player-tracers",
             Module::AutoAttack => "auto-attack",
         }
     }
@@ -231,6 +246,11 @@ impl Module {
             Module::LowY => "Low Y warning",
             Module::AutoJump => "Auto jump",
             Module::AutoSneak => "Auto sneak",
+            Module::AutoTool => "Auto tool",
+            Module::Vitals => "Health and food",
+            Module::Frames => "FPS lows",
+            Module::HandHud => "Held item",
+            Module::PlayerLines => "Player tracers",
             Module::AutoAttack => "Auto attack",
         }
     }
@@ -255,7 +275,11 @@ pub fn is_on(module: Module, get: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 pub fn stored(on: bool) -> &'static str {
-    if on { "true" } else { "false" }
+    if on {
+        "true"
+    } else {
+        "false"
+    }
 }
 
 pub fn labels(get: impl Fn(&str) -> Option<String>) -> Vec<String> {
@@ -283,9 +307,7 @@ pub fn parse_number(word: &str, lo: f32, hi: f32) -> Option<f32> {
 
 fn number(get: &impl Fn(&str) -> Option<String>, key: &str, default: f32) -> f32 {
     let (lo, hi) = number_key(key).map_or((1.0, 20.0), |(_, lo, hi)| (lo, hi));
-    get(key)
-        .and_then(|v| parse_number(&v, lo, hi))
-        .unwrap_or(default)
+    get(key).and_then(|v| parse_number(&v, lo, hi)).unwrap_or(default)
 }
 
 /// What the Search module looks for: a block name or a part of one.
@@ -316,7 +338,6 @@ pub fn sync(mod_on: bool, down: bool, up: bool, get: impl Fn(&str) -> Option<Str
     );
 }
 
-
 // ---- readouts ------------------------------------------------------------------------
 
 struct Track {
@@ -331,7 +352,12 @@ static TRACK: Mutex<Option<Track>> = Mutex::new(None);
 /// Called once a tick with where the player is.
 pub fn track_step(at: [f64; 3]) {
     let mut g = TRACK.lock().unwrap_or_else(|e| e.into_inner());
-    let t = g.get_or_insert(Track { last: None, speed: 0.0, walked: 0.0, since: Instant::now() });
+    let t = g.get_or_insert(Track {
+        last: None,
+        speed: 0.0,
+        walked: 0.0,
+        since: Instant::now(),
+    });
     if let Some(l) = t.last {
         let d = ((at[0] - l[0]).powi(2) + (at[2] - l[2]).powi(2)).sqrt();
         if d < 20.0 {
@@ -347,7 +373,9 @@ pub fn track_step(at: [f64; 3]) {
 /// (blocks per second, blocks walked, seconds in this session)
 pub fn track_read() -> (f64, f64, u64) {
     let g = TRACK.lock().unwrap_or_else(|e| e.into_inner());
-    g.as_ref().map_or((0.0, 0.0, 0), |t| (t.speed, t.walked, t.since.elapsed().as_secs()))
+    g.as_ref().map_or((0.0, 0.0, 0), |t| {
+        (t.speed, t.walked, t.since.elapsed().as_secs())
+    })
 }
 
 pub fn clock(secs: u64) -> String {
@@ -365,13 +393,18 @@ pub fn other_dimension(dimension: &str, x: f64, z: f64) -> Option<(&'static str,
 
 pub fn chunk_of(x: f64, z: f64) -> ([i32; 2], [i32; 2]) {
     let (bx, bz) = (x.floor() as i32, z.floor() as i32);
-    ([bx.div_euclid(16), bz.div_euclid(16)], [bx.rem_euclid(16), bz.rem_euclid(16)])
+    (
+        [bx.div_euclid(16), bz.div_euclid(16)],
+        [bx.rem_euclid(16), bz.rem_euclid(16)],
+    )
 }
 
 /// The block name under the feet.
 pub fn block_under(game: &crate::game::Game<'_>) -> Option<String> {
     let p = game.native_player()?;
-    let state = game.world.block(p.x.floor() as i32, (p.y - 0.1).floor() as i32, p.z.floor() as i32);
+    let state = game
+        .world
+        .block(p.x.floor() as i32, (p.y - 0.1).floor() as i32, p.z.floor() as i32);
     let name = game.res.facts().get(state).name.to_string();
     Some(name.strip_prefix("minecraft:").unwrap_or(&name).to_owned())
 }
@@ -382,11 +415,13 @@ pub const WAYPOINT_KEY: &str = "waypoint-at";
 pub const DEATH_KEY: &str = "death-at";
 
 pub fn fmt_point(p: [f64; 3]) -> String {
-    format!("{:.1} {:.1} {:.1}", p[0], p[1], p[2])
+    format!("{} {} {}", p[0], p[1], p[2])
 }
 
 pub fn parse_point(s: &str) -> Option<[f64; 3]> {
-    let mut it = s.split_whitespace().map(|w| w.parse::<f64>().ok().filter(|n| n.is_finite()));
+    let mut it = s
+        .split_whitespace()
+        .map(|w| w.parse::<f64>().ok().filter(|n| n.is_finite()));
     let p = [it.next()??, it.next()??, it.next()??];
     it.next().is_none().then_some(p)
 }
@@ -402,7 +437,10 @@ pub fn marks(get: &impl Fn(&str) -> Option<String>) -> Vec<([f64; 3], u32)> {
             continue;
         }
         if let Some(p) = get(key).and_then(|v| parse_point(&v)) {
-            out.push(([p[0].floor() + 0.5, p[1].floor() + 0.5, p[2].floor() + 0.5], color));
+            out.push((
+                [p[0].floor() + 0.5, p[1].floor() + 0.5, p[2].floor() + 0.5],
+                color,
+            ));
         }
     }
     out
@@ -452,15 +490,22 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     for (key, down) in want {
         let has = held.contains(&key);
-        if down && !has {
+        if down && (!has || !game.keys.held_by(&key, Source::Mod)) {
             game.keys.press(key, Source::Mod);
-            held.push(key);
+            if !has {
+                held.push(key);
+            }
         } else if !down && has {
             game.keys.release(&key, Source::Mod);
             held.retain(|k| *k != key);
         }
     }
     drop(held);
+    if on && is_on(Module::AutoTool, |k| game.native_setting(ID, k)) && (mine || game.mining.is_some()) {
+        if let Some(hit) = game.pick() {
+            best_tool(game, hit.pos);
+        }
+    }
     if mine {
         game.remote_continue_attack(true);
     }
@@ -477,7 +522,7 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
     if game.native_on(ID) && game.screen == crate::game::Screen::Dead {
         if !DEAD_SAVED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             if let Some(p) = game.native_player() {
-                game.native_set_setting(ID, DEATH_KEY, &fmt_point([p.x, p.y, p.z]));
+                save_point(game, DEATH_KEY, [p.x, p.y, p.z]);
             }
         }
     } else {
@@ -521,7 +566,12 @@ pub struct Wanted {
 
 impl Wanted {
     pub fn any(&self) -> bool {
-        self.ores || self.chests || self.spawners || self.lava || !self.groups.is_empty() || self.search.is_some()
+        self.ores
+            || self.chests
+            || self.spawners
+            || self.lava
+            || !self.groups.is_empty()
+            || self.search.is_some()
     }
     fn key(&self, radius: i32) -> String {
         format!(
@@ -594,31 +644,61 @@ pub fn wanted(get: impl Fn(&str) -> Option<String>) -> Wanted {
 }
 
 pub const GROUPS: [Module; 14] = [
-    Module::PortalEsp, Module::TechEsp, Module::TrapEsp, Module::SculkEsp, Module::SpecialEsp,
-    Module::GeodeEsp, Module::BedEsp, Module::DebrisEsp, Module::WebEsp, Module::RailEsp,
-    Module::ObsidianEsp, Module::DungeonEsp, Module::FortressEsp, Module::TreasureEsp,
+    Module::PortalEsp,
+    Module::TechEsp,
+    Module::TrapEsp,
+    Module::SculkEsp,
+    Module::SpecialEsp,
+    Module::GeodeEsp,
+    Module::BedEsp,
+    Module::DebrisEsp,
+    Module::WebEsp,
+    Module::RailEsp,
+    Module::ObsidianEsp,
+    Module::DungeonEsp,
+    Module::FortressEsp,
+    Module::TreasureEsp,
 ];
 
 /// The outline colour a block of the named ESP group gets (`name` has no namespace).
 pub fn group_color(module: Module, name: &str) -> Option<u32> {
     let hit = match module {
         Module::PortalEsp => {
-            matches!(name, "nether_portal" | "end_portal_frame" | "end_portal" | "end_gateway")
+            matches!(
+                name,
+                "nether_portal" | "end_portal_frame" | "end_portal" | "end_gateway"
+            )
         }
         Module::TechEsp => matches!(
             name,
-            "hopper" | "dispenser" | "dropper" | "observer" | "piston" | "sticky_piston"
-                | "comparator" | "repeater" | "redstone_lamp" | "daylight_detector"
+            "hopper"
+                | "dispenser"
+                | "dropper"
+                | "observer"
+                | "piston"
+                | "sticky_piston"
+                | "comparator"
+                | "repeater"
+                | "redstone_lamp"
+                | "daylight_detector"
         ),
         Module::TrapEsp => {
-            matches!(name, "tnt" | "tripwire" | "tripwire_hook")
-                || name.ends_with("_pressure_plate")
+            matches!(name, "tnt" | "tripwire" | "tripwire_hook") || name.ends_with("_pressure_plate")
         }
         Module::SculkEsp => name.starts_with("sculk_") || name.starts_with("calibrated_sculk"),
         Module::SpecialEsp => matches!(
             name,
-            "beacon" | "conduit" | "dragon_egg" | "enchanting_table" | "brewing_stand" | "anvil"
-                | "chipped_anvil" | "damaged_anvil" | "lectern" | "jukebox" | "bell"
+            "beacon"
+                | "conduit"
+                | "dragon_egg"
+                | "enchanting_table"
+                | "brewing_stand"
+                | "anvil"
+                | "chipped_anvil"
+                | "damaged_anvil"
+                | "lectern"
+                | "jukebox"
+                | "bell"
         ),
         Module::GeodeEsp => {
             name == "budding_amethyst" || name == "amethyst_cluster" || name.ends_with("_amethyst_bud")
@@ -659,7 +739,10 @@ pub fn ore_color(name: &str) -> Option<u32> {
     let c = if name == "ancient_debris" {
         0xFF8B_5A2B
     } else if name.ends_with("_ore") {
-        match name.trim_start_matches("deepslate_").trim_start_matches("nether_") {
+        match name
+            .trim_start_matches("deepslate_")
+            .trim_start_matches("nether_")
+        {
             "diamond_ore" => 0xFF33_FFFF,
             "emerald_ore" => 0xFF33_FF55,
             "gold_ore" => 0xFFFF_DD33,
@@ -677,17 +760,38 @@ pub fn ore_color(name: &str) -> Option<u32> {
     Some(c)
 }
 
-pub fn esp(
-    game: &crate::game::Game<'_>,
-    draw: &mut horizon_client::world_geometry::WorldGeometry,
-) {
+pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geometry::WorldGeometry) {
     use mod_api::{WorldDepth, WorldLine};
     if !game.native_on(ID) {
         return;
     }
-    let get = |k: &str| game.native_setting(ID, k);
+    let get = |k: &str| draw_setting(game, k);
     let want = wanted(&get);
-    let points = marks(&get);
+    let points = marks(&|key| match key {
+        WAYPOINT_KEY | DEATH_KEY => point(game, key),
+        _ => get(key),
+    });
+    if is_on(Module::PlayerLines, &get) {
+        let cam = draw.camera();
+        let used = draw.usage();
+        let limit = used.line_capacity.saturating_sub(used.lines).min(32) as usize;
+        let lines: Vec<_> = game
+            .remote_player_names()
+            .into_iter()
+            .filter_map(|(id, _)| {
+                let [x, y, z] = game.entity_position(game.entity(id)?)?;
+                Some(WorldLine::new(
+                    [cam[0], cam[1] - 0.25, cam[2]],
+                    [x, y + 1.0, z],
+                    0xFF67_E8F9,
+                    1.5,
+                    WorldDepth::ThroughWalls,
+                ))
+            })
+            .take(limit)
+            .collect();
+        let _ = draw.lines(&lines);
+    }
     if !want.any() && points.is_empty() {
         return;
     }
@@ -696,18 +800,23 @@ pub fn esp(
     let tracers = is_on(Module::Tracers, &get);
     let camera = draw.camera();
     let scan = want.any();
-    let at = [camera[0].floor() as i32, camera[1].floor() as i32, camera[2].floor() as i32];
+    let at = [
+        camera[0].floor() as i32,
+        camera[1].floor() as i32,
+        camera[2].floor() as i32,
+    ];
     let mut slot = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let stale = scan && match slot.as_ref() {
-        None => true,
-        Some(s) => {
-            s.sig != sig
-                || s.at.elapsed() > REFRESH
-                || (s.center[0] - at[0]).abs() > 3
-                || (s.center[1] - at[1]).abs() > 3
-                || (s.center[2] - at[2]).abs() > 3
-        }
-    };
+    let stale = scan
+        && match slot.as_ref() {
+            None => true,
+            Some(s) => {
+                s.sig != sig
+                    || s.at.elapsed() > REFRESH
+                    || (s.center[0] - at[0]).abs() > 3
+                    || (s.center[1] - at[1]).abs() > 3
+                    || (s.center[2] - at[2]).abs() > 3
+            }
+        };
     if stale {
         let facts = game.res.facts();
         let up = radius.min(24);
@@ -730,16 +839,35 @@ pub fn esp(
             d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         });
         found.truncate(MAX_BLOCKS);
-        *slot = Some(Seen { at: Instant::now(), center: at, sig, found });
+        *slot = Some(Seen {
+            at: Instant::now(),
+            center: at,
+            sig,
+            found,
+        });
     }
     let empty = Vec::new();
-    let found = if scan { slot.as_ref().map_or(&empty, |s| &s.found) } else { &empty };
+    let found = if scan {
+        slot.as_ref().map_or(&empty, |s| &s.found)
+    } else {
+        &empty
+    };
     let usage = draw.usage();
     let room = usage.line_capacity.saturating_sub(usage.lines) as usize;
     let mut lines: Vec<WorldLine> = Vec::new();
     const EDGES: [(usize, usize); 12] = [
-        (0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6),
-        (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7),
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
     ];
     for (n, (p, color)) in found.iter().enumerate() {
         if lines.len() + 13 > room {
@@ -748,8 +876,14 @@ pub fn esp(
         let (x0, y0, z0) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
         let (x1, y1, z1) = (x0 + 1.0, y0 + 1.0, z0 + 1.0);
         let c = [
-            [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1],
-            [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1],
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y0, z1],
+            [x0, y0, z1],
+            [x0, y1, z0],
+            [x1, y1, z0],
+            [x1, y1, z1],
+            [x0, y1, z1],
         ];
         for (a, b) in EDGES {
             lines.push(WorldLine::new(c[a], c[b], *color, 2.0, WorldDepth::ThroughWalls));
@@ -768,8 +902,20 @@ pub fn esp(
         }
         let from = [camera[0], camera[1] - 0.25, camera[2]];
         lines.push(WorldLine::new(from, *at, *color, 1.5, WorldDepth::ThroughWalls));
-        lines.push(WorldLine::new(*at, [at[0], at[1] + 40.0, at[2]], *color, 3.0, WorldDepth::ThroughWalls));
-        lines.push(WorldLine::new([at[0], at[1] - 40.0, at[2]], *at, *color, 3.0, WorldDepth::ThroughWalls));
+        lines.push(WorldLine::new(
+            *at,
+            [at[0], at[1] + 40.0, at[2]],
+            *color,
+            3.0,
+            WorldDepth::ThroughWalls,
+        ));
+        lines.push(WorldLine::new(
+            [at[0], at[1] - 40.0, at[2]],
+            *at,
+            *color,
+            3.0,
+            WorldDepth::ThroughWalls,
+        ));
     }
     let _ = draw.lines(&lines);
 }
@@ -828,8 +974,14 @@ mod tests {
 
     #[test]
     fn readouts_and_groups() {
-        assert_eq!(other_dimension("minecraft:overworld", 80.0, -17.0), Some(("Nether", 10.0, -3.0)));
-        assert_eq!(other_dimension("minecraft:the_nether", 10.0, 1.0), Some(("Overworld", 80.0, 8.0)));
+        assert_eq!(
+            other_dimension("minecraft:overworld", 80.0, -17.0),
+            Some(("Nether", 10.0, -3.0))
+        );
+        assert_eq!(
+            other_dimension("minecraft:the_nether", 10.0, 1.0),
+            Some(("Overworld", 80.0, 8.0))
+        );
         assert_eq!(other_dimension("minecraft:the_end", 0.0, 0.0), None);
         assert_eq!(chunk_of(-1.0, 17.0), ([-1, 1], [15, 1]));
         assert_eq!(clock(3725), "01:02:05");
@@ -884,4 +1036,205 @@ mod tests {
         assert!(ore_color("minecraft:ancient_debris").is_some());
         assert!(ore_color("minecraft:stone").is_none());
     }
+}
+
+pub const MENU_KEY: &str = "key.keyboard.right.shift";
+
+pub fn open_menu(game: &mut crate::game::Game<'_>) {
+    if let Some(i) = game.settings.mods.installed.iter().position(|row| row.id == ID) {
+        game.native_settings_refresh(i);
+        game.open_options_at(false, horizon_client::options_ui::Page::NativeMod(i));
+    } else {
+        game.native_chat("Mod page not available. Check the native build.");
+    }
+}
+
+// Compare the actual block and item rules, not item names. Keep the selected slot on ties.
+fn best_tool(game: &mut crate::game::Game<'_>, [x, y, z]: [i32; 3]) {
+    let facts = game.res.facts().get(game.world.block(x, y, z));
+    if facts.hardness <= 0.0 {
+        return;
+    }
+    let score = |slot| {
+        let stack = game.stack_in(slot);
+        let harvest = !facts.requires_tool || game.items().correct_for_drops(stack, &facts.name);
+        (harvest, game.items().mining_speed(stack, &facts.name))
+    };
+    let mut best = game.selected;
+    for i in 0..9 {
+        if game.stack_in(i).is_some() && score(i) > score(best) {
+            best = i;
+        }
+    }
+    if best != game.selected {
+        let _ = game.select_hotbar_slot(best as u8);
+    }
+}
+
+const TABS: [&str; 6] = ["All", "Movement", "ESP", "HUD", "Player", "Enabled"];
+fn tab(game: &crate::game::Game<'_>) -> usize {
+    game.native_setting(ID, "menu-tab")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0)
+        % TABS.len()
+}
+fn group(m: Module) -> usize {
+    use Module::*;
+    match m {
+        Fly | Speed | NoFall | Noclip | AutoWalk | AutoSprint | Jetpack | Hover | LowGravity | Glide
+        | AutoJump | AutoSneak => 1,
+        AutoRespawn | AutoMine | AutoAttack | AutoTool => 4,
+        Tracers | PlayerLines | Search | Waypoint | DeathPoint => 2,
+        _ if m.key().ends_with("-esp") => 2,
+        _ => 3,
+    }
+}
+fn visible(game: &crate::game::Game<'_>) -> Vec<Module> {
+    let index = tab(game);
+    Module::ALL
+        .into_iter()
+        .filter(|&m| match index {
+            0 => true,
+            5 => is_on(m, |k| game.native_setting(ID, k)),
+            _ => group(m) == index,
+        })
+        .collect()
+}
+const NUMBERS: [(&str, f32, &[f32]); 3] = [
+    ("fly-speed", 3.0, &[1., 2., 3., 5., 8., 12., 20.]),
+    ("speed", 1.6, &[1., 1.3, 1.6, 2., 3., 5., 10., 20.]),
+    ("esp-radius", 24., &[4., 8., 12., 16., 24., 32., 40.]),
+];
+pub fn menu(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
+    buttons.push(format!("Category >: {}", TABS[tab(game)]));
+    for (key, default, _) in NUMBERS {
+        buttons.push(format!(
+            "{key} >: {}",
+            number(&|k| game.native_setting(ID, k), key, default)
+        ));
+    }
+    buttons.push(format!(
+        "Fullbright (game): {}",
+        if game.settings.extras.fullbright {
+            "ON"
+        } else {
+            "OFF"
+        }
+    ));
+    buttons.extend(visible(game).into_iter().map(|m| {
+        format!(
+            "{}: {}",
+            m.label(),
+            if is_on(m, |k| game.native_setting(ID, k)) {
+                "ON"
+            } else {
+                "OFF"
+            }
+        )
+    }));
+    for action in [
+        "Set waypoint",
+        "Clear waypoint",
+        "Save switches",
+        "Load switches",
+        "All off",
+    ] {
+        buttons.push(action.into());
+    }
+}
+pub fn click(game: &mut crate::game::Game<'_>, button: usize) {
+    match button {
+        0 => game.native_set_setting(ID, "menu-tab", &((tab(game) + 1) % TABS.len()).to_string()),
+        1..=3 => {
+            let (key, default, values) = NUMBERS[button - 1];
+            let current = number(&|k| game.native_setting(ID, k), key, default);
+            let next = values.iter().copied().find(|v| *v > current).unwrap_or(values[0]);
+            game.native_set_setting(ID, key, &next.to_string());
+        }
+        4 => {
+            game.settings.extras.fullbright = !game.settings.extras.fullbright;
+            game.hold_fullbright();
+        }
+        _ => {
+            let modules = visible(game);
+            if let Some(&m) = modules.get(button - 5) {
+                game.native_set_setting(ID, m.key(), stored(!is_on(m, |k| game.native_setting(ID, k))));
+                return;
+            }
+            match button - 5 - modules.len() {
+                0 => {
+                    if let Some(p) = game.native_player() {
+                        save_point(game, WAYPOINT_KEY, [p.x, p.y, p.z]);
+                        game.native_set_setting(ID, "waypoint", "true");
+                    }
+                }
+                1 => clear_waypoint(game),
+                2 => {
+                    let keys: Vec<_> = Module::ALL
+                        .into_iter()
+                        .filter(|&m| is_on(m, |k| game.native_setting(ID, k)))
+                        .map(Module::key)
+                        .collect();
+                    game.native_set_setting(ID, "profile", &format!("v1 {}", keys.join(" ")));
+                }
+                action @ (3 | 4) => {
+                    let profile = game.native_setting(ID, "profile").unwrap_or_default();
+                    if action == 3 && !profile.starts_with("v1") {
+                        return;
+                    }
+                    for m in Module::ALL {
+                        let enabled = action == 3 && profile.split_whitespace().any(|k| k == m.key());
+                        game.native_set_setting(ID, m.key(), stored(enabled));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+// Stable per world and dimension, without putting a server address in the path.
+fn scope(game: &crate::game::Game<'_>) -> Option<String> {
+    let (kind, world) = game.native_world_key()?;
+    let dim = game.native_player()?.dimension;
+    let hash = format!("{kind}:{world}:{dim}")
+        .bytes()
+        .fold(0xcbf29ce484222325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+        });
+    Some(format!("{hash:016x}"))
+}
+
+pub fn save_point(game: &crate::game::Game<'_>, key: &str, at: [f64; 3]) {
+    if let Some(id) = scope(game) {
+        game.native_set_setting(ID, &format!("{key}-{id}"), &fmt_point(at));
+    }
+}
+pub fn point(game: &crate::game::Game<'_>, key: &str) -> Option<String> {
+    let id = scope(game)?;
+    game.native_setting(ID, &format!("{key}-{id}"))
+}
+pub fn clear_waypoint(game: &crate::game::Game<'_>) {
+    if let Some(id) = scope(game) {
+        game.native_set_setting(ID, &format!("{WAYPOINT_KEY}-{id}"), "");
+    }
+}
+
+// Legacy settings live in individual files. Avoid opening every file on each draw.
+thread_local! {
+    static DRAW_SETTINGS: std::cell::RefCell<(Instant,std::collections::HashMap<String,Option<String>>)> =
+        std::cell::RefCell::new((Instant::now(),std::collections::HashMap::new()));
+}
+pub fn draw_setting(game: &crate::game::Game<'_>, key: &str) -> Option<String> {
+    DRAW_SETTINGS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.0.elapsed() >= Duration::from_millis(200) {
+            slot.1.clear();
+            slot.0 = Instant::now();
+        }
+        slot.1
+            .entry(key.to_owned())
+            .or_insert_with(|| game.native_setting(ID, key))
+            .clone()
+    })
 }

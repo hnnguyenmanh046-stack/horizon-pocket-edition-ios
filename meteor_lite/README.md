@@ -1,26 +1,13 @@
-# Meteor Lite 0.4.0
+# Meteor Lite 0.5.0 • Horizon PE
 
-Bật/tắt trong Options > Mods > Meteor Lite, hoặc gõ `/meteor` (liệt kê) và `/meteor <module>`.
+Mở trong thế giới bằng `/meteor`, `/mt`, `/meteor menu`, `/meteor gui` hoặc **Shift phải**. Trên iPhone chọn **+ Add Button → Keyboard Key → RSHIFT** trong trình sửa điều khiển. Không cần bàn phím vật lý. Cũng có thể vào Options → Mods → Meteor Lite → Settings.
 
-HUD: Active modules, FPS, CPS, Coordinates. Auto respawn.
-Cơ thể: Fly, Speed, No fall, Noclip (thử nghiệm, dùng cờ spectator).
-Ore ESP: viền quặng trong 24 block, nhìn xuyên tường.
-`/meteor fly-speed 1..20` (mặc định 3), `/meteor speed 1..20` (mặc định 1.6).
+Đây là trang cài đặt gốc của Horizon, không phải ClickGUI Java. Bấm **Category** để chuyển All → Movement → ESP → HUD → Player → Enabled. Ba nút số xoay vòng giá trị. Fullbright điều khiển tùy chọn game; giữ nguyên giới hạn của Horizon khi vào server khác. Save/Load switches giữ một bộ công tắc, không gồm giá trị số hay Fullbright. All off tắt cả HUD của mod, không thay đổi Fullbright.
 
-Chỉ dành cho map riêng / LAN của bạn: Fly, Speed, No fall, Noclip chạy ở phía client,
-server có kiểm tra di chuyển sẽ kéo bạn lại. Trong sinh tồn một người chơi, server nội bộ
-cũng có thể sửa vị trí; nếu bị kéo lại hãy đổi sang creative.
-Chưa có: Nuker, Auto tool, Auto eat, Xray thật, Fullbright (game chưa lộ hook để làm).
+- `/meteor list` liệt kê; `/mt toggle coords`, `/mt on auto-tool`, `/mt disable fly`. Dùng `toggle` khi tên trùng lệnh như `coords` hoặc `waypoint`.
+- `/mt speed` bật/tắt Speed; `/mt speed 1.6`, `/mt fly-speed 3` (1–20), `/mt esp-radius 16` (4–40). Bán kính lớn có thể giảm FPS.
+- `/mt search glass`, `/mt waypoint set`, `/mt waypoint clear`. Điểm chết chỉ ghi khi bật Death point. Mốc mới tách theo thế giới và chiều không gian. Mốc cũ không có thông tin thế giới nên cần đặt lại.
+- `/mt preset cave`, `explore`, `travel`, `loot` bật thêm một nhóm; `/mt reset` tắt mọi công tắc. `/mt coords`, `/mt nether`, `/mt face north`, `/mt look level`.
+- 5 công tắc mới: **Auto tool** chọn trong 9 ô hotbar khi đang đào, **Health and food**, **FPS lows**, **Held item**, **Player tracers** (tối đa 32 người chơi đang được client tải). Khoảng trễ cập nhật hiển thị cài đặt tối đa khoảng 200 ms.
 
-## 0.4.0
-New modules (all off by default, switch in Options > Mods or `/meteor <key>`):
-- ESP: portal-esp, tech-esp (redstone), trap-esp, sculk-esp, special-esp (beacon, anvil, enchanting table...), geode-esp, bed-esp, debris-esp, web-esp, rail-esp, obsidian-esp, dungeon-esp, fortress-esp, treasure-esp (gold), lava-esp
-- Movement: jetpack (hold jump to climb), hover, low-gravity, glide, auto-walk, auto-sprint, auto-jump, auto-sneak, auto-mine, auto-attack
-- HUD: direction, pitch, nether-coords, chunk, block-under, looking-at, speed-hud, odometer, session, low-y
-- Marks: waypoint (`/meteor waypoint [set|clear]`), death-point (drawn with a line and a pillar, distance on the HUD)
-- Commands: `/meteor coords`, `nether`, `face <n|s|e|w>`, `look <down|up|level>`, `reset`, `preset <cave|explore|travel|loot>`
-
-## 0.3.0
-- Noclip and Fly: hold Left Shift to go down.
-- New modules: Chest ESP, Spawner ESP (spawners, vaults, end portal), Tracers (lines to the nearest ESP blocks), Search.
-- `/meteor search <block>` (e.g. `/meteor search glass`), `/meteor esp-radius 4..40`.
+Ưu tiên thế giới riêng/LAN được phép. Fly, Speed, Noclip có thể bị server chỉnh lại. Tránh bật Auto walk, Auto jump, Auto mine, Auto attack và Fly khi Baritone điều khiển. Xem `LITE-IOS.md` ở gốc repo để build và kiểm thử.
