@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 pub const ID: &str = "baritone_lite";
 pub const NAME: &str = "Baritone Lite";
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.4.0";
 pub const DESCRIPTION: &str =
     "/bt menu, follow, waypoints, auto-walk and auto-mine. /baritone goto <x y z>, /baritone mine <block>, /baritone stop.";
 
@@ -218,10 +218,116 @@ pub fn parse_coord(word: &str, here: f64) -> Option<i32> {
 
 /// Whether the block `name` is what `want` asks for: `diamond_ore`,
 /// `minecraft:diamond_ore`, and the deepslate kind of an ore.
+fn allowed(name: &str, hardness: f32) -> bool {
+    hardness.is_finite()
+        && hardness >= 0.
+        && !matches!(
+            name.strip_prefix("minecraft:").unwrap_or(name),
+            "air"
+                | "cave_air"
+                | "void_air"
+                | "water"
+                | "lava"
+                | "bubble_column"
+                | "bedrock"
+                | "barrier"
+                | "light"
+                | "end_portal"
+                | "nether_portal"
+                | "end_gateway"
+                | "end_portal_frame"
+                | "command_block"
+                | "repeating_command_block"
+                | "chain_command_block"
+                | "structure_block"
+                | "structure_void"
+                | "jigsaw"
+                | "fire"
+                | "soul_fire"
+        )
+}
+fn bulk_ok(n: &str) -> bool {
+    let Some(n) = n
+        .strip_prefix("minecraft:")
+        .or_else(|| (!n.contains(':')).then_some(n))
+    else {
+        return false;
+    };
+    ![
+        "chest",
+        "barrel",
+        "shulker_box",
+        "furnace",
+        "hopper",
+        "dispenser",
+        "dropper",
+        "smoker",
+        "brewing_stand",
+        "beacon",
+        "spawner",
+        "crafter",
+        "lectern",
+        "jukebox",
+        "chiseled_bookshelf",
+        "decorated_pot",
+        "beehive",
+        "bee_nest",
+        "campfire",
+        "vault",
+        "_bed",
+        "_sign",
+        "_banner",
+        "tnt",
+        "respawn_anchor",
+        "piston",
+        "redstone",
+        "tripwire",
+        "sculk_sensor",
+        "pressure_plate",
+    ]
+    .iter()
+    .any(|word| n.contains(word))
+}
 pub fn matches_block(name: &str, want: &str) -> bool {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    let want = want.strip_prefix("minecraft:").unwrap_or(want);
-    name == want || (want.ends_with("_ore") && name.strip_prefix("deepslate_") == Some(want))
+    let n = name.strip_prefix("minecraft:").unwrap_or(name);
+    if want == "all" {
+        return allowed(name, 0.) && bulk_ok(name);
+    }
+    want.split(',').any(|w| match w {
+        "ores" => n.ends_with("_ore") || n == "ancient_debris",
+        "logs" => {
+            n.ends_with("_log")
+                || n.ends_with("_wood")
+                || n.ends_with("_hyphae")
+                || matches!(
+                    n,
+                    "crimson_stem" | "warped_stem" | "stripped_crimson_stem" | "stripped_warped_stem"
+                )
+        }
+        "leaves" => n.ends_with("_leaves"),
+        "planks" => n.ends_with("_planks"),
+        _ => {
+            let id = w.strip_prefix("minecraft:").unwrap_or(w);
+            n == id || (id.ends_with("_ore") && n.strip_prefix("deepslate_") == Some(id))
+        }
+    })
+}
+fn area(origin: P, at: P) -> bool {
+    let dx = at[0] - origin[0];
+    let dz = at[2] - origin[2];
+    (0..=3).contains(&(at[1] - origin[1])) && dx.abs() <= 5 && dz.abs() <= 5 && dx * dx + dz * dz <= 25
+}
+fn valid_names(s: &str) -> bool {
+    s.len() <= 320
+        && s.split(',').count() <= 12
+        && s.split(',').all(|n| {
+            !n.is_empty()
+                && n != "all"
+                && n != "*"
+                && n.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-.:/".contains(&c))
+                && allowed(n, 0.)
+        })
 }
 
 // ---- the pilot ----------------------------------------------------------------
@@ -231,10 +337,11 @@ enum Task {
     Idle,
     Goto(Goal),
     Follow(String),
-    Mine { name: String, left: u32 },
+    Mine { name: String, left: u32, origin: P },
 }
 
 struct Mining {
+    expected: String,
     clearing: bool,
     ore: P,
     stand: P,
@@ -472,7 +579,7 @@ pub fn command(game: &mut crate::game::Game<'_>, args: &[&str]) {
             else { say(game,"point not set"); }
         }
         ["find",name] => {
-            let targets=scan(game,&name.to_ascii_lowercase(),feet(&me),&[]);
+            let targets=scan(game,&name.to_ascii_lowercase(),feet(&me),&[],feet(&me));
             if targets.is_empty() { say(game,"block not found in scan"); }
             for (_, [x,y,z]) in targets.into_iter().take(3) {say(game,&format!("{name}: {x} {y} {z}"));}
         }
@@ -527,11 +634,33 @@ pub fn command(game: &mut crate::game::Game<'_>, args: &[&str]) {
             say(game, "going");
         }
         ["mine", name, rest @ ..] => {
-            let left = match rest { [] => Some(32u32), [n] => n.parse().ok(), _ => None };
-            let Some(left @ 1..=1000) = left else { say(game,"mine <block> [1..1000]"); return; };
-            start(game,Task::Mine { name: name.to_ascii_lowercase(), left });
-            say(game, &format!("mining {name}"));
+            let mut name=name.to_ascii_lowercase();
+            if name=="*" {name="all".into();}
+            let all=name=="all";
+            if all && rest.is_empty(){say(game,"Use /bt mine all <1-324>. Clears nearby blocks within radius 5, feet to +3. Back up first!");return;}
+            let left=match rest {[]=>Some(32u32),[n]=>n.parse().ok(),_=>None};
+            let Some(left @ 1..=1000)=left else {say(game,"mine <block> [1..1000]");return;};
+            if all && left>324{say(game,"mine all needs 1..324 blocks");return;}
+            let mut first=None;
+            if name=="look" {
+                let Some(hit)=game.pick()else{say(game,"Aim at a block first");return;};
+                let [x,y,z]=hit.pos;
+                let facts=game.res.facts();let block=facts.get(game.world.block(x,y,z));
+                if facts.is_air(game.world.block(x,y,z))||!allowed(&block.name,block.hardness){say(game,"Not a breakable block");return;}
+                name=block.name.to_string();first=Some(hit.pos);
+            }
+            if !all&&!valid_names(&name){say(game,"Use a breakable block ID, logs, ores or look");return;}
+            let origin=feet(&me);
+            start(game,Task::Mine{name:name.clone(),left,origin});
+            if let Some(at)=first {
+                if at==[origin[0],origin[1]-1,origin[2]]||!safe_cut(&Terrain(game),at,&|b|material(game,b)){
+                    reset(game);say(game,"Unsafe target. Aim beside you, not under your feet.");return;
+                }
+                if let Some(p)=pilot().as_mut(){p.mining=Some(Mining{expected:name.clone(),ore:at,stand:origin,clearing:false,ticks:0,started:false});}
+            }
+            say(game,&format!("mining {name} x{left} | /bt stop"));
         }
+        ["mine"]=>say(game,"/bt mine <id | look | logs | ores | stone,dirt | all> <1-1000>"),
         _ => say(
             game,
             "/bt menu | goto/goal x [y] z | path | find block | blacklist | thisway n | mine block [n] | follow name | sethome | home | waypoint | death | pause | resume | repath | stop | status",
@@ -584,24 +713,21 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
     let here = feet(&me);
 
     // Choose or finish a mining target.
-    if let Task::Mine { name, left } = p.task.clone() {
+    if let Task::Mine { name, left, origin } = p.task.clone() {
         if left == 0 {
             p.idle();
             say(game, "done");
             return;
         }
         if p.mining.is_none() {
-            match pick_ore(game, p, &name, here) {
+            match pick_target(game, p, &name, here, origin) {
                 Some(m) => {
                     p.mining = Some(m);
                     p.reset_path();
                 }
                 None => {
                     p.idle();
-                    say(
-                        game,
-                        &format!("no safe route to visible {name}; try /bt find diamond_ore"),
-                    );
+                    say(game, &format!("no safe route to {name}; /bt find {name}"));
                     return;
                 }
             }
@@ -744,36 +870,78 @@ fn walk(game: &mut crate::game::Game<'_>, p: &mut Pilot, me: &Me) {
 }
 
 /// Keep only the closest 48 targets, even if the search is for stone.
-fn scan(game: &crate::game::Game<'_>, name: &str, here: P, skip: &[P]) -> Vec<(i32, P)> {
+fn scan(game: &crate::game::Game<'_>, name: &str, here: P, skip: &[P], origin: P) -> Vec<(i32, P)> {
     let facts = game.res.facts();
-    let search = if option(game, "short-scan", false) {
+    let all = name == "all";
+    let search = if all {
+        5
+    } else if option(game, "short-scan", false) {
         12
     } else {
         SEARCH
     };
+    let [cx, cy, cz] = if all { origin } else { here };
     let mut found = BinaryHeap::new();
-    for x in here[0] - search..=here[0] + search {
-        for z in here[2] - search..=here[2] + search {
-            for y in (here[1] - search).max(-64)..=here[1] + search {
+    let excluded: std::collections::HashSet<P> = skip.iter().copied().collect();
+    for x in cx - search..=cx + search {
+        for z in cz - search..=cz + search {
+            for y in cy - search..=cy + search {
+                let at = [x, y, z];
+                if all && !area(origin, at) {
+                    continue;
+                }
+                let distance = (x - here[0]).pow(2) + (y - here[1]).pow(2) + (z - here[2]).pow(2);
+                if found.len() == 48 && found.peek().is_some_and(|&(best, _)| distance > best) {
+                    continue;
+                }
                 let state = game.world.block(x, y, z);
                 if facts.is_air(state) {
                     continue;
                 }
-                if matches_block(&facts.get(state).name, name) && !skip.contains(&[x, y, z]) {
-                    let d = [x - here[0], y - here[1], z - here[2]];
-                    found.push((d[0] * d[0] + d[1] * d[1] + d[2] * d[2], [x, y, z]));
-                    if found.len() > 48 {
-                        found.pop();
-                    }
+                let b = facts.get(state);
+                if !allowed(&b.name, b.hardness) || !matches_block(&b.name, name) || excluded.contains(&at) {
+                    continue;
+                }
+                found.push((distance, at));
+                if found.len() > 48 {
+                    found.pop();
                 }
             }
         }
     }
     found.into_sorted_vec()
 }
-
-fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) -> Option<Mining> {
-    let found = scan(game, name, here, &p.skip);
+fn pick_target(
+    game: &mut crate::game::Game<'_>,
+    p: &mut Pilot,
+    name: &str,
+    here: P,
+    origin: P,
+) -> Option<Mining> {
+    let found = scan(game, name, here, &p.skip, origin);
+    // Prefer a visible block already within reach, including logs directly overhead.
+    let me = me_of(game)?;
+    let saved = (game.yaw, game.pitch);
+    for &(d, ore) in &found {
+        if d > 36 {
+            break;
+        }
+        if ore == [here[0], here[1] - 1, here[2]] || !safe_cut(&Terrain(game), ore, &|b| material(game, b)) {
+            continue;
+        }
+        let hit = aim_block(game, ore, &me);
+        (game.yaw, game.pitch) = saved;
+        if hit {
+            return Some(Mining {
+                expected: material(game, ore),
+                ore,
+                stand: here,
+                clearing: false,
+                ticks: 0,
+                started: false,
+            });
+        }
+    }
     let terrain = Terrain(game);
     let mut attempts = 0;
     'exposed: for &(_, ore) in &found {
@@ -812,6 +980,7 @@ fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) ->
             if let Some(plan) = find(&terrain, here, Goal::At(stand), 3000) {
                 if plan.complete {
                     return Some(Mining {
+                        expected: material(game, ore),
                         clearing: false,
                         ore,
                         stand,
@@ -822,7 +991,7 @@ fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) ->
             }
         }
     }
-    if option(game, "tunnel", true) && (name.ends_with("_ore") || name.ends_with("ancient_debris")) {
+    if name != "all" && option(game, "tunnel", true) {
         for (_, target) in found.into_iter().take(3) {
             if !safe_cut(&terrain, target, &|b| material(game, b)) {
                 continue;
@@ -831,7 +1000,8 @@ fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) ->
                 return Some(Mining {
                     ore,
                     stand,
-                    clearing: ore != target,
+                    expected: material(game, ore),
+                    clearing: ore != target && !matches_block(&material(game, ore), name),
                     ticks: 0,
                     started: false,
                 });
@@ -841,28 +1011,52 @@ fn pick_ore(game: &crate::game::Game<'_>, p: &mut Pilot, name: &str, here: P) ->
     None
 }
 
-/// Looks at the ore and digs. True once the block is gone.
-fn dig(game: &mut crate::game::Game<'_>, m: &mut Mining, me: &Me) -> bool {
-    let c = [
-        f64::from(m.ore[0]) + 0.5,
-        f64::from(m.ore[1]) + 0.5,
-        f64::from(m.ore[2]) + 0.5,
-    ];
-    let eye = [me.x, me.y + 1.62, me.z];
-    let d = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]];
-    let flat = (d[0] * d[0] + d[2] * d[2]).sqrt();
-    if (flat * flat + d[1] * d[1]).sqrt() > REACH {
-        m.ticks += 5;
-        return false;
+// Try centre, both slab heights and near-face points for thin blocks. Every
+// candidate must be confirmed by Horizon's normal picking ray.
+fn aim_block(game: &mut crate::game::Game<'_>, at: P, me: &Me) -> bool {
+    let saved = (game.yaw, game.pitch);
+    let eye = game.eye_position().unwrap_or([me.x, me.y + 1.62, me.z]);
+    for [u, v, w] in [
+        [0.5, 0.5, 0.5],
+        [0.5, 0.15, 0.5],
+        [0.5, 0.85, 0.5],
+        [0.5, 0.04, 0.5],
+        [0.05, 0.5, 0.5],
+        [0.95, 0.5, 0.5],
+        [0.5, 0.5, 0.05],
+        [0.5, 0.5, 0.95],
+    ] {
+        let dx = f64::from(at[0]) + u - eye[0];
+        let dy = f64::from(at[1]) + v - eye[1];
+        let dz = f64::from(at[2]) + w - eye[2];
+        let flat = dx.hypot(dz);
+        if flat.hypot(dy) > REACH {
+            continue;
+        }
+        game.yaw = yaw_to(dx, dz);
+        game.pitch = pitch_to(dy, flat);
+        if game.pick().is_some_and(|hit| hit.pos == at) {
+            return true;
+        }
     }
-    game.yaw = yaw_to(d[0], d[2]);
-    game.pitch = pitch_to(d[1], flat);
+    (game.yaw, game.pitch) = saved;
+    false
+}
+fn dig(game: &mut crate::game::Game<'_>, m: &mut Mining, me: &Me) -> bool {
     let state = game.world.block(m.ore[0], m.ore[1], m.ore[2]);
     if game.res.facts().is_air(state) {
         game.remote_continue_attack(false);
+        if !m.started {
+            m.ticks = 501;
+            return false;
+        }
         return true;
     }
-    if (m.clearing && !natural(&material(game, m.ore)))
+    let facts = game.res.facts();
+    let current = facts.get(state);
+    if &*current.name != m.expected.as_str()
+        || !allowed(&current.name, current.hardness)
+        || (m.clearing && !natural(&m.expected))
         || !safe_cut(&Terrain(game), m.ore, &|b| material(game, b))
     {
         game.remote_continue_attack(false);
@@ -871,7 +1065,7 @@ fn dig(game: &mut crate::game::Game<'_>, m: &mut Mining, me: &Me) -> bool {
     }
     m.ticks += 1;
     if (m.ore[0] == me.x.floor() as i32 && m.ore[2] == me.z.floor() as i32 && m.ore[1] < me.y.floor() as i32)
-        || game.pick().is_none_or(|hit| hit.pos != m.ore)
+        || !aim_block(game, m.ore, me)
     {
         if m.started {
             game.remote_continue_attack(false);
@@ -1044,7 +1238,7 @@ fn status() -> String {
     };
     let task = match &p.task {
         Task::Idle => return "idle".into(),
-        Task::Mine { name, left } => format!("{name} x{left}"),
+        Task::Mine { name, left, .. } => format!("{name} x{left}"),
         Task::Follow(name) => format!("follow {name}"),
         Task::Goto(Goal::At([x, y, z])) => format!("goto {x} {y} {z}"),
         Task::Goto(Goal::Column(x, z)) => format!("goto {x} {z}"),
@@ -1063,7 +1257,7 @@ const OPTIONS: [(&str, &str, bool); 5] = [
     ("sprint", "Sprint", true),
     ("auto-tool", "Auto tool", true),
     ("short-scan", "Short scan (12)", false),
-    ("tunnel", "Tunnel to buried ores", true),
+    ("tunnel", "Tunnel to selected blocks", true),
 ];
 const ACTIONS: &[(&str, &str)] = &[
     ("Status", "status"),
@@ -1084,6 +1278,14 @@ const ACTIONS: &[(&str, &str)] = &[
     ("Mine oak x16", "mine oak_log 16"),
     ("Skip current block", "blacklist"),
     ("Walk to saved goal", "path"),
+    ("Mine aimed type x1", "mine look 1"),
+    ("Mine aimed type x32", "mine look 32"),
+    ("Mine logs x32", "mine logs 32"),
+    ("Mine mixed ores x16", "mine ores 16"),
+    ("Mine stone x64", "mine stone 64"),
+    ("Mine dirt x32", "mine dirt 32"),
+    ("Mine sand x32", "mine sand 32"),
+    ("Mine obsidian x8", "mine obsidian 8"),
 ];
 pub fn menu(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
     for &(label, cmd) in ACTIONS {
@@ -1336,5 +1538,63 @@ mod tunnel_tests {
         assert!(tunnel(&Rock, [0; 3], [4, 0, 0], |_| "minecraft:chest".into(), &[]).is_none());
         assert!(!natural("minecraft:bedrock"));
         assert!(!safe_cut(&Rock, [1, 0, 0], &|_| "gravel".into()));
+    }
+}
+
+#[cfg(test)]
+mod all_block_tests {
+    use super::*;
+    #[test]
+    fn selectors() {
+        for (n, q) in [
+            ("minecraft:stone", "dirt,stone"),
+            ("oak_log", "logs"),
+            ("warped_stem", "logs"),
+            ("deepslate_diamond_ore", "ores"),
+            ("custom:ruby_block", "custom:ruby_block"),
+            ("ancient_debris", "ores"),
+            ("dark_oak_planks", "planks"),
+            ("azalea_leaves", "leaves"),
+        ] {
+            assert!(matches_block(n, q));
+        }
+        assert!(!matches_block("stone", "ores"));
+    }
+    #[test]
+    fn protection() {
+        for b in [
+            "minecraft:bedrock",
+            "lava",
+            "water",
+            "minecraft:air",
+            "cave_air",
+            "end_portal",
+            "light",
+        ] {
+            assert!(!allowed(b, 0.));
+        }
+        assert!(allowed("minecraft:torch", 0.));
+        assert!(!allowed("mod:locked", -1.));
+        for n in [
+            "minecraft:chest",
+            "ender_chest",
+            "tnt",
+            "red_shulker_box",
+            "hopper",
+            "mod:machine",
+        ] {
+            assert!(!matches_block(n, "all"));
+        }
+        assert!(matches_block("minecraft:glass", "all"));
+        assert!(!valid_names("all,stone"));
+        assert!(!valid_names("stone,,dirt"));
+    }
+    #[test]
+    fn bounds() {
+        let p = [10, -20, 10];
+        assert!(area(p, [13, -17, 14]));
+        for q in [[10, -21, 10], [10, -16, 10], [14, -20, 14], [16, -20, 10]] {
+            assert!(!area(p, q));
+        }
     }
 }

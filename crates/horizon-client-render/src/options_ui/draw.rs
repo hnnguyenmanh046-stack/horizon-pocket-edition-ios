@@ -4,6 +4,7 @@ use crate::screen_draw::Draw;
 
 pub(super) enum FrameDraw {
     Error,
+    Meteor(usize),
     Calibration(crate::hdr_calibration::Layout),
     Shell(Page),
     RadialName,
@@ -79,6 +80,12 @@ impl OptionsUi {
                 tr(Self::title(page)).plain(),
             )
         });
+        if let Some(i) = meteor_panel::index(page, s) {
+            self.size=(w,h);
+            batch.fill(atlas,0.,0.,w,h,rgba(7,6,14,148));
+            self.frame_draw=Some(FrameDraw::Meteor(i));
+            return;
+        }
         let waiting = self.waiting();
         let in_world = self.in_world;
         self.radial.screen.glyphs = self.pad_glyphs;
@@ -147,6 +154,10 @@ impl OptionsUi {
             .take()
             .expect("options background before contents");
         let next = match frame {
+            FrameDraw::Meteor(i) => {
+                self.meteor.paint(s,i,batch,atlas,cursor);
+                FrameDraw::Complete
+            }
             FrameDraw::Error => {
                 self.draw_resource_error(batch, atlas, cursor);
                 FrameDraw::Complete

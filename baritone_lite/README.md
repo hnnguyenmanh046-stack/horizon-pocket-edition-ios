@@ -1,4 +1,4 @@
-# Baritone Lite 0.3.0 • Horizon PE
+# Baritone Lite 0.4.0 • Horizon PE
 
 Mở trong thế giới bằng `/bt`, `/bt menu`, `/baritone` hoặc phím **]**. Trên iPhone thêm nút **+ Add Button → Keyboard Key → ]**. Có thể mở bằng Options → Mods → Baritone Lite → Settings. Đóng menu để bắt đầu chạy. Dòng trạng thái cập nhật khi mở lại hoặc bấm nút.
 
@@ -17,4 +17,11 @@ Mở trong thế giới bằng `/bt`, `/bt menu`, `/baritone` hoặc phím **]**
 
 **Menu:** bật/tắt đường dẫn (xanh: đường hoàn chỉnh, cam: đường từng phần), Sprint, Auto tool, Short scan (12 thay vì 24 block mỗi phía). Nút đào nhanh dùng số lượng ghi trên nút. Chỉ chọn dụng cụ trong hotbar, không tự chế tạo. Tránh đào khi không có dụng cụ phù hợp.
 
-A* chỉ đi ở địa hình được tải, nhảy 1 block, xuống tối đa 3, tránh một số chướng ngại và chất nguy hiểm. Giới hạn quét và số lần thử đường giúp giảm tải, nên có thể bỏ sót mục tiêu. Khi bật Tunnel to buried ores (mặc định), lệnh mine có thể đào đá/đất để tiếp cận quặng trong vùng đã tải. Có thể phá công trình làm từ các khối này, nên sao lưu thế giới. Không bắc cầu, không tự né mob. WASD bàn phím hoặc phím di chuyển tay cầm được ánh xạ sẽ hủy tác vụ. Dùng `/bt stop` khi cần. Dành cho thế giới riêng/LAN được phép.
+A* chỉ đi ở địa hình được tải, nhảy 1 block, xuống tối đa 3, tránh một số chướng ngại và chất nguy hiểm. Giới hạn quét và số lần thử đường giúp giảm tải, nên có thể bỏ sót mục tiêu. Khi bật Tunnel to selected blocks (mặc định), lệnh mine có thể đào đá/đất để tiếp cận khối trong vùng đã tải. Có thể phá công trình làm từ các khối này, nên sao lưu thế giới. Không bắc cầu, không tự né mob. WASD bàn phím hoặc phím di chuyển tay cầm được ánh xạ sẽ hủy tác vụ. Dùng `/bt stop` khi cần. Dành cho thế giới riêng/LAN được phép.
+
+## Đào theo loại khối (0.4.0)
+
+- `/bt mine look 1`: phá khối đang ngắm trước. Dùng `look 32` để tìm thêm khối cùng loại. Nếu nhắm ngay dưới chân, bot từ chối.
+- `/bt mine minecraft:obsidian 8`, `/bt mine stone,dirt,gravel 64`: dùng tên khối hoặc tối đa 12 ID ngăn bằng dấu phẩy, không cách. `logs`, `leaves`, `planks`, `ores` là bộ lọc nhóm. `ores` gồm cả ancient_debris. `/bt find logs` để kiểm tra trước.
+- `/bt mine all 16`: tối đa 16 khối, không phân biệt loại, trong bán kính ngang 5 khối tính từ lúc bắt đầu, từ tầng chân đến 3 tầng trên. Bắt buộc chỉ định 1–324. Không đào hầm phụ trong chế độ này. Bỏ qua một số khối nhạy cảm, không đảm bảo bảo vệ công trình. Không dùng gần nhà hoặc kho đồ. Dùng `/bt stop` để hủy.
+- Tên cụ thể và nhóm có thể đào đường qua đá/đất, khác với `all`. Số khối đào đường không thuộc nhóm không tính vào số mục tiêu. Phải có đường đến, trong tầm với và được phép phá. Không đảm bảo thu đủ vật phẩm. Dùng trong thế giới cho phép và sao lưu trước.

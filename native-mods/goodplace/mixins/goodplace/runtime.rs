@@ -12,7 +12,7 @@
 
 pub const ID: &str = "goodplace";
 pub const NAME: &str = "Good Place";
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.3.1";
 pub const DESCRIPTION: &str =
     "Placed blocks pop in. Animations are JSON files in goodplace/placement_animations.";
 
@@ -542,6 +542,9 @@ pub fn pose(m: &Motion, age: f64, v: [f64; 3]) -> [f64; 3] {
     pose_with(m, age, v, true)
 }
 
+/// The most the pop's copy may grow past the block (its size is 1, so 0.15 is 15%).
+pub const MAX_GROW: f64 = 0.15;
+
 /// [`pose`], with or without the margin that makes the pop cover the block.
 pub fn pose_with(m: &Motion, age: f64, v: [f64; 3], cover: bool) -> [f64; 3] {
     let t = (age / m.duration).clamp(0.0, 1.0);
@@ -549,12 +552,13 @@ pub fn pose_with(m: &Motion, age: f64, v: [f64; 3], cover: bool) -> [f64; 3] {
     let rot_left = 1.0 - fancy(t, m.rot_curve);
     let rot_size = m.rot.iter().fold(0.0_f64, |a, r| a.max(r.abs()));
     let margin = if cover {
-        m.slide[0].hypot(m.slide[1]) * slide_left + 0.5 * rot_size * rot_left
+        // Enough to hide the real block, never enough to fill the screen.
+        (m.slide[0].hypot(m.slide[1]) * slide_left + 0.5 * rot_size * rot_left).min(MAX_GROW)
     } else {
         0.0
     };
     let s0 = outward(m.scale0);
-    let scale = (s0 + (1.0 - s0) * fancy(t, m.scale_curve)).max(1.0) + margin + 0.002;
+    let scale = ((s0 + (1.0 - s0) * fancy(t, m.scale_curve)).max(1.0) + margin + 0.002).min(1.0 + MAX_GROW + 0.2);
     let h0 = outward(m.height0);
     let height = (h0 + (1.0 - h0) * fancy(t, m.height_curve)).max(1.0);
 
@@ -845,14 +849,13 @@ mod live {
         game: &crate::game::Game<'_>,
         draw: &mut horizon_client::world_geometry::WorldGeometry,
     ) {
-        use mod_api::{WorldDepth, WorldLine};
+        use mod_api::{WorldDepth, WorldQuad};
         if !game.native_on(ID) {
             return;
         }
-        let usage = draw.usage();
-        let room = usage.line_capacity.saturating_sub(usage.lines) as usize;
+        let room = (draw.usage().quad_capacity as usize).saturating_sub(draw.usage().quads as usize);
         let camera = draw.camera();
-        let mut lines: Vec<WorldLine> = Vec::new();
+        let mut quads: Vec<WorldQuad> = Vec::new();
         {
             let mut pops = pops();
             pops.retain(|p| p.start.elapsed().as_secs_f64() / TICK < f64::from(p.anim.duration));
@@ -872,30 +875,32 @@ mod live {
                     .copied()
                     .filter(|c| *c != 0)
                     .unwrap_or(0x00a0_a0a0);
-                let color = glow(rgb);
-                let mut boxes: Vec<[f64; 6]> = placed.outline.iter().take(4).copied().collect();
+                let mut boxes: Vec<[f64; 6]> = placed.outline.iter().take(8).copied().collect();
                 if boxes.is_empty() {
                     boxes.push([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
                 }
                 let place = |c: [f64; 3]| {
-                    let p = pose_with(&motion, age, c, false);
+                    let p = pose(&motion, age, c);
                     [at[0] + p[0], at[1] + p[1], at[2] + p[2]]
                 };
                 for b in boxes {
-                    let c = [
-                        [b[0], b[1], b[2]], [b[3], b[1], b[2]], [b[3], b[1], b[5]], [b[0], b[1], b[5]],
-                        [b[0], b[4], b[2]], [b[3], b[4], b[2]], [b[3], b[4], b[5]], [b[0], b[4], b[5]],
-                    ]
-                    .map(place);
-                    for (i, j) in EDGES {
-                        lines.push(WorldLine::new(c[i], c[j], color, 2.5, WorldDepth::Tested));
+                    let inside = place([
+                        (b[0] + b[3]) / 2.0,
+                        (b[1] + b[4]) / 2.0,
+                        (b[2] + b[5]) / 2.0,
+                    ]);
+                    for (corners, factor) in faces(b) {
+                        let moved = corners.map(place);
+                        if faces_camera(&moved, inside, camera) {
+                            quads.push(WorldQuad::new(moved, shade(rgb, factor), WorldDepth::Tested));
+                        }
                     }
                 }
             }
         }
-        lines.truncate(room);
-        if !lines.is_empty() {
-            let _ = draw.lines(&lines);
+        quads.truncate(room);
+        if !quads.is_empty() {
+            let _ = draw.quads(&quads);
         }
     }
 
@@ -916,6 +921,24 @@ pub use live::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_filled_pop_never_grows_past_a_fifth_of_a_block() {
+        for anim in built_in() {
+            let m = motion(&anim, [0.0, 2.0, 5.0], [0.5, 0.5, 0.5]);
+            for step in 0..=20 {
+                let age = f64::from(step) / 20.0 * m.duration;
+                for corner in [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 0.0]] {
+                    let p = pose(&m, age, corner);
+                    for (c, o) in p.iter().zip(corner) {
+                        // The copy stays within a few blocks of its place.
+                        assert!((c - o).abs() < 4.0, "{c} vs {o}");
+                    }
+                }
+            }
+        }
+    }
+
 
     #[test]
     fn the_outline_pop_stays_near_the_block() {

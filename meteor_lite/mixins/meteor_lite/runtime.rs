@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "meteor_lite";
 pub const NAME: &str = "Meteor Lite";
-pub const VERSION: &str = "0.5.0";
+pub const VERSION: &str = "0.6.0";
 pub const DESCRIPTION: &str =
     "Movement, 20+ ESP kinds, tracers, waypoints, auto keys and HUD readouts. /meteor opens settings, /meteor <module> switches one.";
 pub const INK: u32 = 0xFFFF_FFFF;
@@ -1106,6 +1106,12 @@ const NUMBERS: [(&str, f32, &[f32]); 3] = [
     ("esp-radius", 24., &[4., 8., 12., 16., 24., 32., 40.]),
 ];
 pub fn menu(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
+    menu_rows(game,buttons,visible(game));
+}
+pub fn panel(game:&crate::game::Game<'_>,buttons:&mut Vec<String>){
+    menu_rows(game,buttons,Module::ALL.to_vec());
+}
+fn menu_rows(game:&crate::game::Game<'_>,buttons:&mut Vec<String>,modules:Vec<Module>){
     buttons.push(format!("Category >: {}", TABS[tab(game)]));
     for (key, default, _) in NUMBERS {
         buttons.push(format!(
@@ -1121,7 +1127,7 @@ pub fn menu(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
             "OFF"
         }
     ));
-    buttons.extend(visible(game).into_iter().map(|m| {
+    buttons.extend(modules.into_iter().map(|m| {
         format!(
             "{}: {}",
             m.label(),
@@ -1143,6 +1149,11 @@ pub fn menu(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
     }
 }
 pub fn click(game: &mut crate::game::Game<'_>, button: usize) {
+    let modules=visible(game);
+    dispatch(game,button,&modules);
+}
+pub fn panel_click(game:&mut crate::game::Game<'_>,button:usize){dispatch(game,button,&Module::ALL);}
+fn dispatch(game:&mut crate::game::Game<'_>,button:usize,modules:&[Module]){
     match button {
         0 => game.native_set_setting(ID, "menu-tab", &((tab(game) + 1) % TABS.len()).to_string()),
         1..=3 => {
@@ -1156,7 +1167,6 @@ pub fn click(game: &mut crate::game::Game<'_>, button: usize) {
             game.hold_fullbright();
         }
         _ => {
-            let modules = visible(game);
             if let Some(&m) = modules.get(button - 5) {
                 game.native_set_setting(ID, m.key(), stored(!is_on(m, |k| game.native_setting(ID, k))));
                 return;

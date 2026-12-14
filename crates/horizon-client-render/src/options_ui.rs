@@ -4,6 +4,7 @@
 //! OptionsList screens and drawn with the shared widgets.
 mod draw;
 mod pack_drop;
+mod meteor_panel;
 
 use std::time::Instant;
 
@@ -2533,6 +2534,7 @@ pub struct MusicGroup {
     pub tracks: Vec<MusicTrack>,
 }
 pub struct OptionsUi {
+    meteor: meteor_panel::Panel,
     frame_draw: Option<draw::FrameDraw>,
     pub stack: Vec<Page>,
     scroll: f32,
@@ -2763,6 +2765,7 @@ impl Default for OptionsUi {
         custom_send.focused = false;
         Self {
             frame_draw: None,
+            meteor: Default::default(),
             stack: vec![Page::Main],
             scroll: 0.0,
             dragging: None,
@@ -4087,6 +4090,7 @@ impl OptionsUi {
         self.relayout();
         self.finish_wardrobe_drag();
         self.stack.push(page);
+        self.meteor.reopen();
         self.scroll = 0.0;
         self.scrollbar_drag_y = None;
         self.focus = None;
@@ -5399,6 +5403,19 @@ impl OptionsUi {
         if self.wardrobe_saving() {
             return Vec::new();
         }
+        if let Some(i) = meteor_panel::index(self.page(), s) {
+            if self.resource_error.is_none() {
+                let action = self.meteor.press(s, i, size, (x,y), drag, right);
+                return match action {
+                    meteor_panel::Reply::Exit => self.back(s),
+                    meteor_panel::Reply::Switch(j) => {
+                        self.relayout();
+                        vec![Event::ButtonClick, Event::NativeSetting(i, j)]
+                    }
+                    meteor_panel::Reply::None => Vec::new(),
+                };
+            }
+        }
         let events = self.click_unrevised(s, atlas, x, y, size, framebuffer, drag, right);
         // A click that changed nothing the layout reads (an empty spot, a
         // focus move) keeps the built layout.
@@ -6044,6 +6061,7 @@ impl OptionsUi {
         }
     }
     pub fn release(&mut self) -> Vec<Event> {
+        self.meteor.release();
         self.finish_wardrobe_drag();
         self.scrollbar_drag_y = None;
         if let Some(p) = &mut self.pack_screen {
@@ -6245,6 +6263,10 @@ impl OptionsUi {
     }
     /// The mouse wheel at the cursor.
     pub fn scroll_at(&mut self, s: &Settings, size: (f32, f32), cursor: (f32, f32), amount: f32) {
+        if let Some(i) = meteor_panel::index(self.page(), s) {
+            self.meteor.wheel(s, i, size, cursor, amount);
+            return;
+        }
         if self.resource_error.is_some() {
             return;
         }
@@ -6451,6 +6473,7 @@ impl OptionsUi {
         }
     }
     pub fn back(&mut self, s: &mut Settings) -> Vec<Event> {
+        if meteor_panel::index(self.page(),s).is_some() && self.meteor.dismiss() { return Vec::new(); }
         if self.page() == Page::Skin && self.wardrobe_saving() {
             return Vec::new();
         }
@@ -6613,6 +6636,10 @@ impl OptionsUi {
     }
     /// Typed text (the language search box).
     pub fn type_text(&mut self, atlas: &HudAtlas, text: &str) {
+        if matches!(self.page(),Page::NativeMod(_)) && self.meteor.searching() {
+            self.meteor.type_in(text);
+            return;
+        }
         if self.resource_error.is_some() {
             return;
         }
@@ -6809,6 +6836,11 @@ impl OptionsUi {
         shift: bool,
     ) -> Vec<Event> {
         use winit::keyboard::KeyCode as K;
+        if self.resource_error.is_none() && meteor_panel::index(self.page(),s).is_some() {
+            if key == K::Escape {return self.back(s);}
+            if self.meteor.searching() && key == K::Backspace {self.meteor.erase();}
+            return Vec::new();
+        }
         if self.page() == Page::HdrCalibration
             && let Some(c) = &mut self.calibration
         {

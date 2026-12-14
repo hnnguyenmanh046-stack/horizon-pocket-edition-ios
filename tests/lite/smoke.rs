@@ -71,7 +71,9 @@ mod game {
         Options,
     }
     #[derive(Default)]
-    struct Mock;
+    struct Mock {
+        wall: bool,
+    }
     #[derive(Default)]
     struct Player {
         x: f64,
@@ -114,7 +116,11 @@ mod game {
             false
         }
         fn block(&self, x: i32, y: i32, z: i32) -> i32 {
-            y
+            if self.wall && [x, y, z] == [1, 1, 0] {
+                -12
+            } else {
+                y
+            }
         }
         fn facts(&self) -> &Self {
             self
@@ -124,7 +130,7 @@ mod game {
                 full_collision: s < 0,
                 hardness: 1.,
                 requires_tool: false,
-                name: "stone".into(),
+                name: if s == -12 { "minecraft:oak_log" } else { "stone" }.into(),
             }
         }
         fn is_air(&self, s: i32) -> bool {
@@ -187,6 +193,7 @@ mod game {
         }
         fn remote_continue_attack(&mut self, b: bool) {}
         fn remote_start_attack(&mut self) -> bool {
+            self.world.wall = false;
             true
         }
         fn remote_player_names(&self) -> Vec<(u32, String)> {
@@ -198,7 +205,13 @@ mod game {
         fn entity_position(&self, id: u32) -> Option<[f64; 3]> {
             Some([7., 0., 0.])
         }
+        fn eye_position(&self) -> Option<[f64; 3]> {
+            Some([0., 1.62, 0.])
+        }
         fn pick(&self) -> Option<Hit> {
+            if self.world.wall {
+                return Some(Hit { pos: [1, 1, 0] });
+            }
             Some(Hit { pos: [0, -1, 0] })
         }
         fn items(&self) -> &Mock {
@@ -276,7 +289,7 @@ mod game {
         let mut g = Game::default();
         let mut rows = vec![];
         b::menu(&g, &mut rows);
-        assert_eq!(rows.len(), 23);
+        assert_eq!(rows.len(), 31);
         b::click(&mut g, 5);
         b::drive(&mut g);
         b::release(&mut g);
@@ -305,6 +318,43 @@ mod game {
         run(&mut g, "bt mine iron_ore NaN");
         assert!(g.chat.contains("1000"));
         b::reset(&mut g);
+    }
+    #[test]
+    fn general_mining() {
+        let mut g = Game::default();
+        run(&mut g, "bt mine all");
+        assert!(g.chat.contains("radius 5"));
+        run(&mut g, "bt mine bedrock 5");
+        assert!(g.chat.contains("breakable"));
+        run(&mut g, "bt mine stone,dirt 9");
+        run(&mut g, "bt status");
+        assert!(g.chat.contains("stone,dirt x9"));
+        run(&mut g, "bt mine look 1");
+        assert!(g.chat.contains("Unsafe target"));
+        run(&mut g, "bt mine all 20");
+        baritone_lite::drive(&mut g);
+        assert!(g.chat.contains("no safe route"));
+        run(&mut g, "bt stop");
+    }
+    #[test]
+    fn mine_wall() {
+        for cmd in [
+            "bt mine look 1",
+            "bt mine logs 1",
+            "bt mine oak_log 1",
+            "bt mine stone,oak_log 1",
+            "bt mine all 1",
+        ] {
+            let mut g = Game::default();
+            g.world.wall = true;
+            run(&mut g, cmd);
+            for _ in 0..3 {
+                baritone_lite::drive(&mut g);
+            }
+            assert!(!g.world.wall, "{cmd}");
+            assert!(g.chat.contains("done"), "{cmd} {}", g.chat);
+            baritone_lite::reset(&mut g);
+        }
     }
     #[test]
     fn bounded_scan_and_goal() {

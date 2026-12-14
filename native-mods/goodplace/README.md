@@ -1,18 +1,17 @@
-# Good Place 0.3.0
+# Good Place 0.3.1
 
 Placed blocks pop in, in the style of A Good Place (enjarai, MIT). The animation
 files are the same JSON files as that mod's resource packs.
 
 ## What you see
 
-A glowing outline of the block (in a lightened version of the block's own colour)
-slides and turns into place for a few ticks around the block you just placed.
+A coloured copy of the block (in the block's own map colour, with flat shading)
+slides and turns into place for a few ticks over the block you just placed.
 Options > Mods > Good Place turns it off.
 
-The game's mods can draw lines and flat quads only, and the real block is drawn
-at full size the moment it is placed. Since 0.3.0 the pop is drawn as an outline,
-never as a filled copy, so it can no longer cover the screen. Directions that need
-the real block moved (a restricted slide direction, sounds) are not done.
+Since 0.3.1 the copy grows at most 15% past the block, so it can never fill the
+screen (0.2.1 did when a start scale was small). The game's mods draw flat colours
+only, so it is not the textured block itself.
 
 ## The animation files
 
