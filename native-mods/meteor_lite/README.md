@@ -1,4 +1,4 @@
-# Meteor Lite 0.5.0 • Horizon PE
+# Meteor Lite 0.7.0 • Horizon PE
 
 Mở trong thế giới bằng `/meteor`, `/mt`, `/meteor menu`, `/meteor gui` hoặc **Shift phải**. Trên iPhone chọn **+ Add Button → Keyboard Key → RSHIFT** trong trình sửa điều khiển. Không cần bàn phím vật lý. Cũng có thể vào Options → Mods → Meteor Lite → Settings.
 
@@ -9,5 +9,6 @@ Mở trong thế giới bằng `/meteor`, `/mt`, `/meteor menu`, `/meteor gui` h
 - `/mt search glass`, `/mt waypoint set`, `/mt waypoint clear`. Điểm chết chỉ ghi khi bật Death point. Mốc mới tách theo thế giới và chiều không gian. Mốc cũ không có thông tin thế giới nên cần đặt lại.
 - `/mt preset cave`, `explore`, `travel`, `loot` bật thêm một nhóm; `/mt reset` tắt mọi công tắc. `/mt coords`, `/mt nether`, `/mt face north`, `/mt look level`.
 - 5 công tắc mới: **Auto tool** chọn trong 9 ô hotbar khi đang đào, **Health and food**, **FPS lows**, **Held item**, **Player tracers** (tối đa 32 người chơi đang được client tải). Khoảng trễ cập nhật hiển thị cài đặt tối đa khoảng 200 ms.
+- 7 công tắc mới (0.7.0): **KillAura** tự ngắm và đánh người chơi trong 3,5 khối, **Flying boat** giữ nhảy để thuyền bay lên / Shift để xuống, **Jesus** đi trên mặt nước (Shift để lặn), **High jump** nhảy cao, **Air jump** nhảy trên không, **Fast climb** leo thang nhanh, **Anti void** đưa về chỗ đứng cuối nếu rơi khỏi thế giới. Lệnh: `/mt kill-aura`, `/mt flying-boat`, `/mt jesus`, `/mt high-jump`, `/mt air-jump`, `/mt fast-climb`, `/mt anti-void`.
 
 Ưu tiên thế giới riêng/LAN được phép. Fly, Speed, Noclip có thể bị server chỉnh lại. Tránh bật Auto walk, Auto jump, Auto mine, Auto attack và Fly khi Baritone điều khiển. Xem `LITE-IOS.md` ở gốc repo để build và kiểm thử.
