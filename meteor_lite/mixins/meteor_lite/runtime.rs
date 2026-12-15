@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "meteor_lite";
 pub const NAME: &str = "Meteor Lite";
-pub const VERSION: &str = "0.6.0";
+pub const VERSION: &str = "0.7.0";
 pub const DESCRIPTION: &str =
     "Movement, 20+ ESP kinds, tracers, waypoints, auto keys and HUD readouts. /meteor opens settings, /meteor <module> switches one.";
 pub const INK: u32 = 0xFFFF_FFFF;
@@ -73,10 +73,17 @@ pub enum Module {
     HandHud,
     PlayerLines,
     AutoAttack,
+    KillAura,
+    FlyingBoat,
+    Jesus,
+    HighJump,
+    AirJump,
+    FastClimb,
+    AntiVoid,
 }
 
 impl Module {
-    pub const ALL: [Module; 56] = [
+    pub const ALL: [Module; 63] = [
         Module::ActiveModules,
         Module::Fps,
         Module::Cps,
@@ -133,6 +140,13 @@ impl Module {
         Module::HandHud,
         Module::PlayerLines,
         Module::AutoAttack,
+        Module::KillAura,
+        Module::FlyingBoat,
+        Module::Jesus,
+        Module::HighJump,
+        Module::AirJump,
+        Module::FastClimb,
+        Module::AntiVoid,
     ];
     pub const fn key(self) -> &'static str {
         match self {
@@ -192,6 +206,13 @@ impl Module {
             Module::HandHud => "held-item",
             Module::PlayerLines => "player-tracers",
             Module::AutoAttack => "auto-attack",
+            Module::KillAura => "kill-aura",
+            Module::FlyingBoat => "flying-boat",
+            Module::Jesus => "jesus",
+            Module::HighJump => "high-jump",
+            Module::AirJump => "air-jump",
+            Module::FastClimb => "fast-climb",
+            Module::AntiVoid => "anti-void",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -252,6 +273,13 @@ impl Module {
             Module::HandHud => "Held item",
             Module::PlayerLines => "Player tracers",
             Module::AutoAttack => "Auto attack",
+            Module::KillAura => "KillAura",
+            Module::FlyingBoat => "Flying boat",
+            Module::Jesus => "Jesus",
+            Module::HighJump => "High jump",
+            Module::AirJump => "Air jump",
+            Module::FastClimb => "Fast climb",
+            Module::AntiVoid => "Anti void",
         }
     }
     const fn default_on(self) -> bool {
@@ -335,6 +363,14 @@ pub fn sync(mod_on: bool, down: bool, up: bool, get: impl Fn(&str) -> Option<Str
         on(Module::Jetpack),
         on(Module::Hover),
         on(Module::LowGravity),
+    );
+    crate::motion::meteor_lite_body::set_extra(
+        on(Module::Jesus),
+        on(Module::FlyingBoat),
+        on(Module::HighJump),
+        on(Module::AirJump),
+        on(Module::FastClimb),
+        on(Module::AntiVoid),
     );
 }
 
@@ -465,6 +501,7 @@ pub fn distance(from: [f64; 3], to: [f64; 3]) -> f64 {
 
 static HELD: Mutex<Vec<winit::keyboard::KeyCode>> = Mutex::new(Vec::new());
 static CLICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static KILLAURA_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static DEAD_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Auto walk, Auto sprint and Auto mine hold their keys as the mod; switching one off lets go.
@@ -481,6 +518,7 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
     let jump = on && is_on(Module::AutoJump, &get);
     let sneak = on && is_on(Module::AutoSneak, &get);
     let attack = on && is_on(Module::AutoAttack, &get);
+    let killaura = on && is_on(Module::KillAura, &get);
     let want = [
         (K::KeyW, walk),
         (K::ControlLeft, sprint && walking),
@@ -515,6 +553,9 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
             game.remote_start_attack();
         }
     }
+    if killaura {
+        killaura_tick(game);
+    }
     if let Some(p) = game.native_player() {
         track_step([p.x, p.y, p.z]);
     }
@@ -527,6 +568,39 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
         }
     } else {
         DEAD_SAVED.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// KillAura: face the nearest player within reach and attack on a cooldown.
+fn killaura_tick(game: &mut crate::game::Game<'_>) {
+    const REACH: f64 = 3.5;
+    let Some(me) = game.native_player() else {
+        return;
+    };
+    let mut best: Option<([f64; 3], f64)> = None;
+    for (id, _) in game.remote_player_names() {
+        let Some([x, y, z]) = game.entity(id).and_then(|e| game.entity_position(e)) else {
+            continue;
+        };
+        let d = distance([me.x, me.y, me.z], [x, y, z]);
+        if d <= REACH && best.map_or(true, |(_, bd)| d < bd) {
+            best = Some(([x, y, z], d));
+        }
+    }
+    let Some((target, _)) = best else {
+        return;
+    };
+    // Aim: yaw 0 faces south (+Z), pitch positive looks down.
+    let dx = target[0] - me.x;
+    let dy = target[1] + 1.0 - (me.y + 1.62);
+    let dz = target[2] - me.z;
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    game.yaw = (-dx).atan2(dz).to_degrees() as f32;
+    game.pitch = (-dy).atan2(horizontal).to_degrees().clamp(-90.0, 90.0) as f32;
+    // Half a second between swings.
+    let n = KILLAURA_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if n % 10 == 0 {
+        game.remote_start_attack();
     }
 }
 
@@ -1082,8 +1156,8 @@ fn group(m: Module) -> usize {
     use Module::*;
     match m {
         Fly | Speed | NoFall | Noclip | AutoWalk | AutoSprint | Jetpack | Hover | LowGravity | Glide
-        | AutoJump | AutoSneak => 1,
-        AutoRespawn | AutoMine | AutoAttack | AutoTool => 4,
+        | AutoJump | AutoSneak | FlyingBoat | Jesus | HighJump | AirJump | FastClimb | AntiVoid => 1,
+        AutoRespawn | AutoMine | AutoAttack | AutoTool | KillAura => 4,
         Tracers | PlayerLines | Search | Waypoint | DeathPoint => 2,
         _ if m.key().ends_with("-esp") => 2,
         _ => 3,
