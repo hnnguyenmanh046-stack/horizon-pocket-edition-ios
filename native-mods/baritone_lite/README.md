@@ -1,4 +1,4 @@
-# Baritone Lite 0.4.0 • Horizon PE
+# Baritone Lite 0.4.1 • Horizon PE
 
 Mở trong thế giới bằng `/bt`, `/bt menu`, `/baritone` hoặc phím **]**. Trên iPhone thêm nút **+ Add Button → Keyboard Key → ]**. Có thể mở bằng Options → Mods → Baritone Lite → Settings. Đóng menu để bắt đầu chạy. Dòng trạng thái cập nhật khi mở lại hoặc bấm nút.
 
@@ -11,7 +11,7 @@ Mở trong thế giới bằng `/bt`, `/bt menu`, `/baritone` hoặc phím **]**
 | `/bt sethome` và `/bt home` | Một nhà cho mỗi thế giới và chiều không gian. |
 | `/bt waypoint` hoặc `/bt death` | Đọc mốc tương ứng do Meteor Lite 0.5.0 lưu trong cùng thế giới và chiều. |
 | `/bt find diamond_ore` | Báo tối đa ba tọa độ gần nhất, không đảm bảo có đường đến. |
-| `/bt mine iron_ore 8` | Tìm cả deepslate; số lượng 1–1000, mặc định 32. Đếm block biến mất, không đếm vật phẩm nhặt được. |
+| `/bt mine iron_ore 8` | Tìm cả deepslate; số lượng 1–1000, mặc định 32. Đếm block biến mất. Sau mỗi block mục tiêu, bot tự đi vào chỗ vừa đào, đứng nhặt đồ rơi ra rồi mới đào block kế tiếp. |
 | `/bt blacklist` | Bỏ qua block đang nhắm trong nhiệm vụ đào hiện tại. |
 | `/bt pause`, `/bt resume`, `/bt repath`, `/bt status`, `/bt stop` | Tạm dừng, tiếp tục, tính lại, xem trạng thái, hủy. |
 
@@ -24,4 +24,4 @@ A* chỉ đi ở địa hình được tải, nhảy 1 block, xuống tối đa 
 - `/bt mine look 1`: phá khối đang ngắm trước. Dùng `look 32` để tìm thêm khối cùng loại. Nếu nhắm ngay dưới chân, bot từ chối.
 - `/bt mine minecraft:obsidian 8`, `/bt mine stone,dirt,gravel 64`: dùng tên khối hoặc tối đa 12 ID ngăn bằng dấu phẩy, không cách. `logs`, `leaves`, `planks`, `ores` là bộ lọc nhóm. `ores` gồm cả ancient_debris. `/bt find logs` để kiểm tra trước.
 - `/bt mine all 16`: tối đa 16 khối, không phân biệt loại, trong bán kính ngang 5 khối tính từ lúc bắt đầu, từ tầng chân đến 3 tầng trên. Bắt buộc chỉ định 1–324. Không đào hầm phụ trong chế độ này. Bỏ qua một số khối nhạy cảm, không đảm bảo bảo vệ công trình. Không dùng gần nhà hoặc kho đồ. Dùng `/bt stop` để hủy.
-- Tên cụ thể và nhóm có thể đào đường qua đá/đất, khác với `all`. Số khối đào đường không thuộc nhóm không tính vào số mục tiêu. Phải có đường đến, trong tầm với và được phép phá. Không đảm bảo thu đủ vật phẩm. Dùng trong thế giới cho phép và sao lưu trước.
+- Tên cụ thể và nhóm có thể đào đường qua đá/đất, khác với `all`. Số khối đào đường không thuộc nhóm không tính vào số mục tiêu. Phải có đường đến, trong tầm với và được phép phá. Sau khi phá xong, bot tự đi chỗ vừa đào để nhặt đồ; đồ rơi nơi không tới được (hẻm sâu, dung nham) vẫn có thể mất. Dùng trong thế giới cho phép và sao lưu trước.

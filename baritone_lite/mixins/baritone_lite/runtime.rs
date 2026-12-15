@@ -9,7 +9,7 @@ use std::sync::Mutex;
 
 pub const ID: &str = "baritone_lite";
 pub const NAME: &str = "Baritone Lite";
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.4.1";
 pub const DESCRIPTION: &str =
     "/bt menu, follow, waypoints, auto-walk and auto-mine. /baritone goto <x y z>, /baritone mine <block>, /baritone stop.";
 
@@ -361,6 +361,9 @@ struct Pilot {
     still: u32,
     fails: u8,
     mining: Option<Mining>,
+    /// A block just broken during a mine task: walk onto it to pick its drop up
+    /// (position, ticks waited there).
+    collect: Option<(P, u8)>,
     skip: Vec<P>,
     pressed: Vec<winit::keyboard::KeyCode>,
 }
@@ -382,6 +385,7 @@ fn pilot() -> std::sync::MutexGuard<'static, Option<Pilot>> {
             still: 0,
             fails: 0,
             mining: None,
+            collect: None,
             skip: Vec::new(),
             pressed: Vec::new(),
         });
@@ -400,6 +404,7 @@ impl Pilot {
         self.paused = false;
         self.dimension.clear();
         self.mining = None;
+        self.collect = None;
         self.skip.clear();
         self.fails = 0;
         self.reset_path();
@@ -719,7 +724,7 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
             say(game, "done");
             return;
         }
-        if p.mining.is_none() {
+        if p.mining.is_none() && p.collect.is_none() {
             match pick_target(game, p, &name, here, origin) {
                 Some(m) => {
                     p.mining = Some(m);
@@ -740,6 +745,7 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
                     let clearing = m.clearing;
                     let ore = m.ore;
                     p.mining = None;
+                    p.fails = 0;
                     if clearing {
                         p.reset_path();
                         return;
@@ -748,6 +754,9 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
                     if let Task::Mine { left, .. } = &mut p.task {
                         *left -= 1;
                     }
+                    // Stand on the block just broken so its drop comes in reach.
+                    p.collect = Some((ore, 0));
+                    p.reset_path();
                 } else if p.mining.as_ref().is_some_and(|m| m.ticks > 500) {
                     let ore = p.mining.take().map(|m| m.ore);
                     game.remote_continue_attack(false);
@@ -759,10 +768,12 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
     }
 
     // Where to walk.
-    let goal = match (&p.task, &p.mining) {
-        (_, Some(m)) => Goal::At(m.stand),
-        (Task::Goto(goal), _) => *goal,
-        (Task::Follow(name), _) => {
+    let goal = match (&p.task, &p.mining, p.collect) {
+        // After a break: walk onto the empty block to pick its drop up.
+        (Task::Mine { .. }, None, Some((pos, _))) => Goal::At(pos),
+        (_, Some(m), _) => Goal::At(m.stand),
+        (Task::Goto(goal), _, _) => *goal,
+        (Task::Follow(name), _, _) => {
             let Some(pos) = locate(game, name) else {
                 p.idle();
                 say(game, "player left view");
@@ -784,6 +795,15 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
         _ => return,
     };
     if goal.reached(here) && p.at >= p.path.len() {
+        if let Some((pos, waited)) = p.collect {
+            // A moment on the block lets the drop land in pickup range.
+            if waited >= 12 {
+                p.collect = None;
+            } else {
+                p.collect = Some((pos, waited + 1));
+            }
+            return;
+        }
         if matches!(p.task, Task::Goto(_)) {
             p.idle();
             say(game, "arrived");
@@ -800,6 +820,14 @@ pub fn drive(game: &mut crate::game::Game<'_>) {
                 p.still = 0;
             }
             _ => {
+                if p.collect.is_some() {
+                    // The drop can wait: keep mining instead of giving up.
+                    p.collect = None;
+                    p.fails = 0;
+                    p.reset_path();
+                    say(game, "drop out of reach");
+                    return;
+                }
                 p.fails += 1;
                 if p.fails >= 3 {
                     p.idle();
@@ -843,6 +871,13 @@ fn walk(game: &mut crate::game::Game<'_>, p: &mut Pilot, me: &Me) {
     }
     if p.still > 40 {
         p.reset_path();
+        if p.collect.is_some() {
+            // Stuck walking to the drop: skip it and carry on mining.
+            p.collect = None;
+            p.fails = 0;
+            say(game, "drop out of reach");
+            return;
+        }
         p.fails += 1;
         if p.fails >= 6 {
             if p.mining.is_some() {

@@ -357,6 +357,25 @@ mod game {
         }
     }
     #[test]
+    fn walks_to_the_drop() {
+        let mut g = Game::default();
+        g.world.wall = true;
+        run(&mut g, "bt mine look 2");
+        baritone_lite::drive(&mut g); // aims and swings: the wall block breaks
+        baritone_lite::drive(&mut g); // block gone: aim at the drop spot next
+        baritone_lite::drive(&mut g); // walking onto the broken block
+        assert!(!g.chat.contains("no safe route"), "{}", g.chat);
+        for _ in 0..60 {
+            baritone_lite::drive(&mut g);
+            if g.chat.contains("no safe route") {
+                break;
+            }
+        }
+        // The pickup detour never wedges the task: it moves on to the next target.
+        assert!(g.chat.contains("no safe route"), "{}", g.chat);
+        baritone_lite::reset(&mut g);
+    }
+    #[test]
     fn bounded_scan_and_goal() {
         let mut g = Game::default();
         run(&mut g, "bt find stone");
