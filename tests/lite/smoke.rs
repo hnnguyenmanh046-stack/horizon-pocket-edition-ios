@@ -266,7 +266,7 @@ mod game {
         assert_eq!(g.page, Some(1));
         let mut rows = vec![];
         m::menu(&g, &mut rows);
-        assert_eq!(rows.len(), 66);
+        assert_eq!(rows.len(), 73);
         m::click(&mut g, 0);
         rows.clear();
         m::menu(&g, &mut rows);
