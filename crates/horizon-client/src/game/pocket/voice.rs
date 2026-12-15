@@ -108,10 +108,7 @@ impl Probe {
                         window.extend_from_slice(&block);
                         if window.len() >= 9_600 {
                             // The pitch of a tone: its rising zero crossings a second.
-                            let crossings = window
-                                .windows(2)
-                                .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
-                                .count();
+                            let crossings = window.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
                             heard.hz = crossings as f32 * 48_000.0 / window.len() as f32;
                             heard.level = horizon_voice::dsp::rms(&window);
                             window.clear();
@@ -120,11 +117,7 @@ impl Probe {
                 })
                 .ok()
         };
-        Self {
-            heard,
-            stop,
-            thread,
-        }
+        Self { heard, stop, thread }
     }
 }
 
@@ -227,6 +220,11 @@ struct Opened {
 /// What the microphone's thread is asked to do.
 enum Job {
     Open(Plan),
+    #[cfg(target_os = "ios")]
+    Server(
+        phone::Samples,
+        std::sync::mpsc::Sender<std::result::Result<(), String>>,
+    ),
     /// Let go of the microphone, and of this pipe with it (its last hold is dropped there,
     /// where waiting for its thread to end holds nothing up).
     Close(Option<Arc<CapturePipe>>),
@@ -254,6 +252,26 @@ impl Worker {
                 let mut device: Option<Device> = None;
                 for job in asked {
                     match job {
+                        #[cfg(target_os = "ios")]
+                        Job::Server(feed, reply) => {
+                            // Same device thread as Horizon Voice, in FIFO order.
+                            drop(device.take());
+                            let result = phone::begin_recording(phone::Choice::Automatic)
+                                .and_then(|()| phone::start_capture(false, feed));
+                            match result {
+                                Ok(held) => {
+                                    device = Some(held);
+                                    if reply.send(Ok(())).is_err() {
+                                        drop(device.take());
+                                        phone::end_recording();
+                                    }
+                                }
+                                Err(e) => {
+                                    phone::end_recording();
+                                    let _ = reply.send(Err(e));
+                                }
+                            }
+                        }
                         Job::Open(plan) => {
                             // One microphone at a time: the one before goes first.
                             device = None;
@@ -412,6 +430,7 @@ pub(super) struct Voice {
     note: Option<(String, Instant)>,
     /// The microphone's own thread, once a microphone was ever asked for, and whether it
     /// is opening one now.
+    server_audio: ServerAudio,
     worker: Option<Worker>,
     opening: bool,
     /// Who is talking, for the HUD: looked up a few times a second, not every frame.
@@ -474,6 +493,7 @@ impl Voice {
             held: None,
             first: 0,
             note: None,
+            server_audio: ServerAudio::default(),
             worker: None,
             opening: false,
             talkers: Vec::new(),
@@ -561,10 +581,7 @@ impl Voice {
                 continue;
             }
             let uuid = format!("{:032x}", e.uuid);
-            let (volume, muted) = (
-                self.settings.volume_of(&uuid),
-                self.settings.is_muted(&uuid),
-            );
+            let (volume, muted) = (self.settings.volume_of(&uuid), self.settings.is_muted(&uuid));
             self.playout.set_speaker(e.id, volume, muted);
             ids.push(e.id);
             if muted || volume == 0.0 {
@@ -756,15 +773,16 @@ impl Game<'_> {
 
     /// Voice chat can be turned on here: a shared world whose host carries voices.
     pub(super) fn voice_offered(&self) -> bool {
-        self.remote
-            .as_ref()
-            .is_some_and(|r| r.session.voice.offered())
+        self.remote.as_ref().is_some_and(|r| r.session.voice.offered())
     }
 
     /// Turns voice chat on (the others are heard; the microphone stays off) or off.
     pub(super) fn voice_set_enabled(&mut self, on: bool) {
         if self.voice.enabled == on || (on && !self.voice_offered()) {
             return;
+        }
+        if on {
+            self.stop_server_audio(true);
         }
         self.voice.enabled = on;
         self.voice.listen(on);
@@ -795,6 +813,12 @@ impl Game<'_> {
     }
 
     pub(super) fn voice_toggle_mic(&mut self) {
+        if !self.voice.enabled
+            && let Some(switch) = self.voice.server_audio.switch
+        {
+            switch(!self.voice.server_audio.requested);
+            return;
+        }
         let live = !self.voice.mic_wanted;
         self.voice_set_mic(live);
     }
@@ -878,20 +902,13 @@ impl Game<'_> {
 
     fn voice_mic_failed(&mut self, why: &str) {
         self.voice.mic_wanted = false;
-        self.voice_line(
-            tr("mic_failed", "The microphone couldn't be started: %s").replacen("%s", why, 1),
-        );
+        self.voice_line(tr("mic_failed", "The microphone couldn't be started: %s").replacen("%s", why, 1));
     }
 
     /// What the microphone's thread has to say: the microphone is open (and is this game's,
     /// if it is still wanted), or couldn't be opened.
     fn voice_mic_opened(&mut self) {
-        let Some(answer) = self
-            .voice
-            .worker
-            .as_ref()
-            .and_then(|w| w.opened.try_recv().ok())
-        else {
+        let Some(answer) = self.voice.worker.as_ref().and_then(|w| w.opened.try_recv().ok()) else {
             return;
         };
         self.voice.opening = false;
@@ -911,8 +928,7 @@ impl Game<'_> {
                     output: opened.output,
                 });
                 // An iPhone with its microphone live plays through the ring switch.
-                if cfg!(target_os = "ios") && !std::mem::replace(&mut self.voice.told_switch, true)
-                {
+                if cfg!(target_os = "ios") && !std::mem::replace(&mut self.voice.told_switch, true) {
                     self.voice_line(tr(
                         "ring_switch",
                         "While your microphone is on, the ring/silent switch doesn't silence the game: iOS treats a live microphone like a call.",
@@ -925,6 +941,7 @@ impl Game<'_> {
 
     /// The app left the screen: the microphone goes off, and stays off when it comes back.
     pub(super) fn voice_backgrounded(&mut self) {
+        self.stop_server_audio(true);
         if self.voice.mic_wanted || self.voice.mic.is_some() {
             self.voice.mic_wanted = false;
             self.voice.close_mic();
@@ -951,10 +968,20 @@ impl Game<'_> {
     #[cfg(target_os = "ios")]
     fn voice_platform(&mut self) {
         // Nothing to hear about until voice chat was ever used.
-        if !(self.voice.enabled || self.voice.recording || self.voice.watched.is_some()) {
+        if !(self.voice.server_audio.switch.is_some()
+            || self.voice.enabled
+            || self.voice.recording
+            || self.voice.watched.is_some())
+        {
             return;
         }
         for event in phone::events() {
+            if matches!(
+                &event,
+                phone::Event::Interrupted | phone::Event::OutputLost | phone::Event::Reset
+            ) {
+                self.stop_server_audio(true);
+            }
             match event {
                 phone::Event::Interrupted => {
                     if self.voice.mic_wanted || self.voice.mic.is_some() {
@@ -1036,6 +1063,17 @@ impl Game<'_> {
         #[cfg(target_os = "ios")]
         self.voice_platform();
         self.voice_talkers();
+        if self.remote.is_none() || self.voice_offered() || self.shared_active() {
+            self.stop_server_audio(true);
+        }
+        if self.voice.enabled
+            && !self.shared_active()
+            && self.remote.as_ref().is_some_and(|r| r.joined)
+            && !self.voice_offered()
+            && !self.voice.connected()
+        {
+            self.voice_set_enabled(false);
+        }
         // Only in a world this game has joined; the menu stops it as before.
         if self.remote.is_none() {
             if self.voice.enabled || self.voice.link.is_some() {
@@ -1067,12 +1105,7 @@ impl Game<'_> {
         }
         let Some(link) = self.voice.link.clone() else {
             // Between two hosts: a microphone that was live waits a while for the next.
-            if self
-                .voice
-                .mic_lost
-                .is_some_and(|at| at.elapsed() > MIC_KEPT_FOR)
-                && self.voice.mic_wanted
-            {
+            if self.voice.mic_lost.is_some_and(|at| at.elapsed() > MIC_KEPT_FOR) && self.voice.mic_wanted {
                 self.voice.mic_wanted = false;
                 self.voice.mic_lost = None;
                 self.voice_line(tr(
@@ -1083,11 +1116,10 @@ impl Game<'_> {
             return;
         };
         // A world without the Friends screen (a LAN world, e4mc's included) has
-        // no Voice Chat button to press: the host's offer is the ask. Listen and
-        // talk as soon as it arrives; iOS asks for the microphone once.
-        if !self.shared_active() && !self.voice.enabled && link.offered() {
+        // no Friends button: start listening only once; speaking is opt-in.
+        if !self.shared_active() && !self.voice.enabled && !self.voice.joined && link.offered() {
             self.voice_set_enabled(true);
-            self.voice_set_mic(true);
+            self.voice_set_mic(false);
         }
         // The host carries voices: this game says it does too, once.
         if link.offered()
@@ -1116,11 +1148,7 @@ impl Game<'_> {
         }
         // The microphone, as it is meant to be.
         self.voice_mic_opened();
-        if self.voice.enabled
-            && self.voice.mic_wanted
-            && self.voice.mic.is_none()
-            && !self.voice.opening
-        {
+        if self.voice.enabled && self.voice.mic_wanted && self.voice.mic.is_none() && !self.voice.opening {
             match self.voice_mic_allowed() {
                 Some(true) => {
                     self.voice.mic_lost = None;
@@ -1234,10 +1262,7 @@ impl Game<'_> {
             }
             // A Bluetooth headset's own microphone makes everything heard a call's quality.
             if output == Some(phone::Output::Bluetooth) || self.voice.mic_choice() == "bluetooth" {
-                mics.push((
-                    "bluetooth".to_owned(),
-                    tr("mic_bluetooth", "Bluetooth (worse)"),
-                ));
+                mics.push(("bluetooth".to_owned(), tr("mic_bluetooth", "Bluetooth (worse)")));
             }
             mics
         }
@@ -1349,8 +1374,7 @@ impl Game<'_> {
     /// A press on voice chat's page.
     pub(super) fn voice_page_click(&mut self) {
         let view = self.voice_view();
-        let Some((action, held)) =
-            voice_screen::press(&self.gui.atlas, self.gui_size(), self.cursor, &view)
+        let Some((action, held)) = voice_screen::press(&self.gui.atlas, self.gui_size(), self.cursor, &view)
         else {
             return;
         };
@@ -1552,5 +1576,153 @@ impl Game<'_> {
             },
             "lines": self.voice.lines,
         })))
+    }
+}
+
+// Optional Simple Voice Chat bridge. No dependency on a mod in a vanilla build.
+type OutputFn = Box<dyn Fn(&mut [f32], usize, u32) -> bool + Send + Sync>;
+type InputFn = Box<dyn FnMut(&[f32], usize, u32) + Send>;
+struct ServerTap(OutputFn);
+impl horizon_client::audio::StreamSource for ServerTap {
+    fn render(&self, out: &mut [f32], channels: usize, rate: u32) -> bool {
+        (self.0)(out, channels, rate)
+    }
+}
+#[derive(Default)]
+struct ServerAudio {
+    switch: Option<fn(bool)>,
+    requested: bool,
+    live: bool,
+    pending: Option<std::sync::mpsc::Receiver<std::result::Result<(), String>>>,
+}
+impl Voice {
+    pub(super) fn server_button(&self) -> (bool, bool) {
+        (self.server_audio.switch.is_some(), self.server_audio.live)
+    }
+    fn release_server_mic(&mut self) {
+        let a = &mut self.server_audio;
+        if a.pending.take().is_some() || a.live {
+            if let Some(worker) = &self.worker {
+                let _ = worker.jobs.send(Job::Close(None));
+                #[cfg(target_os = "ios")]
+                let _ = worker.jobs.send(Job::Rest);
+            }
+        }
+        a.live = false;
+        a.requested = false;
+    }
+}
+impl Game<'_> {
+    fn stop_server_audio(&mut self, mute: bool) {
+        if let Some(switch) = self.voice.server_audio.switch.take() {
+            if mute && self.voice.server_audio.requested {
+                switch(false);
+            }
+            self.voice.release_server_mic();
+            if !self.voice.enabled {
+                horizon_client::audio::set_stream_source(None);
+            }
+        }
+    }
+    #[cfg(target_os = "ios")]
+    pub(super) fn server_voice_step(
+        &mut self,
+        state: Option<bool>,
+        switch: fn(bool),
+        report: fn(&str, bool),
+        input: fn() -> InputFn,
+        output: fn() -> OutputFn,
+    ) {
+        let Some(wanted) = state.filter(|_| {
+            !self.voice.enabled
+                && !self.voice_offered()
+                && !self.shared_active()
+                && self.focused
+                && !self.saved_for_background
+        }) else {
+            self.stop_server_audio(true);
+            return;
+        };
+        // Drain any delayed result from a previous Horizon capture first.
+        if self.voice.opening {
+            self.voice_mic_opened();
+            return;
+        }
+        if self.voice.recording || self.voice.mic.is_some() {
+            self.voice.close_mic();
+            return;
+        }
+        if self.voice.server_audio.switch.is_none() {
+            self.voice.server_audio.switch = Some(switch);
+            horizon_client::audio::set_stream_source(Some(Arc::new(ServerTap(output()))));
+            report("listening", true);
+            self.voice_line("Simple Voice Chat connected. /vc talk to speak, /vc listen to mute.".into());
+        }
+        if !wanted {
+            if self.voice.server_audio.requested {
+                self.voice.release_server_mic();
+                report("muted / PTT idle", true);
+                self.voice_watch_output();
+            }
+            return;
+        }
+        self.voice.server_audio.requested = true;
+        if self.voice.server_audio.live {
+            return;
+        }
+        let failure = if let Some(rx) = &self.voice.server_audio.pending {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.voice.server_audio.pending = None;
+                    self.voice.server_audio.live = true;
+                    report("iOS mic live", true);
+                    self.voice_watch_output();
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => String::from("audio worker disconnected"),
+                Ok(Err(e)) => e,
+            }
+        } else {
+            match self.voice_mic_allowed() {
+                None => {
+                    report("waiting for permission", true);
+                    return;
+                }
+                Some(false) => String::from("Allow microphone access in iOS Settings"),
+                Some(true) => {
+                    if self.voice.worker.is_none() {
+                        self.voice.worker = Worker::start();
+                    }
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    if self
+                        .voice
+                        .worker
+                        .as_ref()
+                        .is_some_and(|w| w.jobs.send(Job::Server(input(), tx)).is_ok())
+                    {
+                        self.voice.server_audio.pending = Some(rx);
+                        report("opening", true);
+                        return;
+                    }
+                    self.voice.worker = None;
+                    String::from("could not start microphone worker")
+                }
+            }
+        };
+        self.voice.release_server_mic();
+        switch(false);
+        report(&failure, true);
+        self.voice_line(format!("Voice mic: {failure}. Listening only."));
+    }
+    #[cfg(not(target_os = "ios"))]
+    pub(super) fn server_voice_step(
+        &mut self,
+        _: Option<bool>,
+        _: fn(bool),
+        _: fn(&str, bool),
+        _: fn() -> InputFn,
+        _: fn() -> OutputFn,
+    ) {
     }
 }

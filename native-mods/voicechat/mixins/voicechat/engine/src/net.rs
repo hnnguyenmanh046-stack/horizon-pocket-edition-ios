@@ -357,6 +357,13 @@ fn mic_loop(socket: &UdpSocket, link: &Link, shared: &Shared, mic: &MicQueue, st
                 q = mic.ready.wait_timeout(q, Duration::from_millis(100)).unwrap().0;
             }
             if q.len() < FRAME {
+                drop(q);
+                if sending {
+                    send(&Out::Mic { data: Vec::new(), sequence, whispering:false });
+                    sequence += 1;
+                    encoder.reset(); sending=false; hold=0;
+                    shared.transmitting.store(false,Ordering::Relaxed);
+                }
                 continue;
             }
             q.drain(..FRAME).collect()

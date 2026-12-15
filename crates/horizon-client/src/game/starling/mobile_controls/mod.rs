@@ -565,7 +565,9 @@ impl Game<'_> {
         let breaking = self.touch_mining_progress();
         // Voice chat's microphone button: there while voice chat is on, red while muted.
         // (Red or not the moment it is tapped: what is asked for, not the device's state.)
-        let (voice_on, mic_live) = (self.voice.enabled(), self.voice.mic_on());
+        let (voice_on, mic_live) = if self.voice.enabled() {
+            (true,self.voice.mic_on())
+        } else { self.voice.server_button() };
         // The mods' buttons (game/pocket/mod_keys.rs): in the editor while a mod they are for is
         // in the app, and there while one is on.
         use super::mod_keys::{ADD_WAYPOINT, ZOOM};

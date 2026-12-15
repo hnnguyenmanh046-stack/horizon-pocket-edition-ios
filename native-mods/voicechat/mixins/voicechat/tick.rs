@@ -6,7 +6,12 @@ fn voicechat_tick(game: &mut crate::game::Game<'_>) {
     let Some(r) = game.remote.as_ref() else {
         return;
     };
-    if !game.native_on(vc::ID) || !r.joined || r.reconfiguring.is_some() {
+    if game.shared_active()
+        || game.voice_offered()
+        || !game.native_on(vc::ID)
+        || !r.joined
+        || r.reconfiguring.is_some()
+    {
         vc::tick(None, &|_| None);
         return;
     }

@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "voicechat";
 pub const NAME: &str = "Horizon Voice Chat";
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "1.0.4";
 pub const DESCRIPTION: &str = "Talk with players who use the Simple Voice Chat mod, on servers that have it (unofficial). \
-V opens the menu: controls, hotkeys and groups. Push to talk (Caps Lock) or voice activation.";
+Server: /vc status, /vc talk, /vc listen. Shared world: Horizon Voice.";
 
 pub const KEY_PTT: &str = "push_to_talk";
 pub const KEY_WHISPER: &str = "whisper";
@@ -327,6 +327,93 @@ pub fn mixer() -> Arc<Mutex<Mixer>> {
     voice().mixer.clone()
 }
 
+// The bridge calls these on the game thread. Audio callbacks capture only
+// the queue/mixer, never the global voice lock.
+pub fn pocket_state() -> Option<bool> {
+    let v = voice();
+    if v.settings.disabled
+        || v.session.as_ref()?.secret.is_none()
+        || !matches!(*v.shared.status.lock().unwrap(), Status::Connected)
+    {
+        return None;
+    }
+    let c = v.shared.controls.lock().unwrap();
+    Some(!c.muted && (c.mode == Mode::Voice || c.ptt || c.whisper))
+}
+pub fn pocket_switch(on: bool) {
+    let mut v = voice();
+    if v.session.is_none() {
+        return;
+    }
+    if on {
+        v.settings.mode = Mode::Voice;
+    }
+    v.settings.muted = !on;
+    v.save();
+    v.send_state();
+}
+pub fn pocket_report(input: &str, output: bool) {
+    let v = voice();
+    let mut d = v.devices.lock().unwrap();
+    d.input = Ok(input.into());
+    d.output = Ok(if output { "iOS game mixer" } else { "idle" }.into());
+}
+pub fn pocket_output() -> Box<dyn Fn(&mut [f32], usize, u32) -> bool + Send + Sync> {
+    let mixer = mixer();
+    Box::new(move |out, n, rate| {
+        if n == 0 || rate == 0 {
+            return false;
+        }
+        let Ok(mut m) = mixer.try_lock() else {
+            return false;
+        };
+        if m.voices() == 0 {
+            return false;
+        }
+        for frame in out.chunks_exact_mut(n) {
+            let [l, r] = m.sample(rate);
+            if n == 1 {
+                frame[0] += (l + r) * 0.5;
+            } else {
+                frame[0] += l;
+                frame[1] += r;
+            }
+        }
+        true
+    })
+}
+pub fn pocket_input() -> Box<dyn FnMut(&[f32], usize, u32) + Send> {
+    let q = mic_queue();
+    {
+        let mut a = q.samples.lock().unwrap();
+        a.clear();
+        a.reserve(48000);
+    }
+    let mut rate = 48000;
+    let mut resample = mix::Resampler::new(rate);
+    let mut scratch = Vec::with_capacity(8192);
+    Box::new(move |data, n, hz| {
+        if n == 0 || !(8000..=192000).contains(&hz) {
+            return;
+        }
+        if rate != hz {
+            rate = hz;
+            resample = mix::Resampler::new(rate);
+        }
+        scratch.clear();
+        for f in data.chunks_exact(n).take(8192) {
+            resample.push(f.iter().sum::<f32>() / n as f32, &mut scratch);
+        }
+        if let Ok(mut a) = q.samples.try_lock() {
+            let extra = (a.len() + scratch.len()).saturating_sub(48000).min(a.len());
+            a.drain(..extra);
+            a.extend(scratch.iter().copied().take(48000));
+            drop(a);
+            q.ready.notify_one();
+        }
+    })
+}
+
 /// The settings key a server's remembered version is kept under.
 fn compat_key(address: &str) -> String {
     let clean: String = address
@@ -371,6 +458,13 @@ impl Voice {
     fn leave(&mut self) {
         // The connection's threads stop as it drops.
         self.session = None;
+        self.mic.samples.lock().unwrap().clear();
+        if cfg!(target_os="ios"){self.mic=Arc::default();}
+        self.outbox.clear();
+        let mut c = self.shared.controls.lock().unwrap();
+        c.ptt = false;
+        c.whisper = false;
+        drop(c);
         self.shared.transmitting.store(false, Ordering::Relaxed);
         self.shared.talking.lock().unwrap().clear();
         *self.shared.status.lock().unwrap() = Status::Idle;
@@ -391,6 +485,11 @@ impl Voice {
         }
         // A new secret replaces the connection.
         session.conn = None;
+        if cfg!(target_os="ios") {
+            self.settings.muted=true;
+            self.shared.controls.lock().unwrap().muted=true;
+            self.mic=Arc::default();
+        }
         let server = match proto::split_host_port(&session.address) {
             Some((host, port)) => (host, port.unwrap_or(25565)),
             None => (session.address.clone(), 25565),
@@ -398,6 +497,7 @@ impl Voice {
         if let Err(e) = opus::check() {
             *self.shared.mic_error.lock().unwrap() = Some(e.clone());
             self.chat.push(format!("Voice chat can't start: {e}"));
+            return;
         }
         session.secret = Some(secret.clone());
         session.conn = Some(Conn::start(
@@ -408,7 +508,7 @@ impl Voice {
             self.mixer.clone(),
             self.mic.clone(),
         ));
-        if session.audio.is_none() && SOUND_CARD.load(Ordering::Relaxed) {
+        if session.audio.is_none() && !cfg!(target_os = "ios") && SOUND_CARD.load(Ordering::Relaxed) {
             session.audio = Some(AudioIo::start(self.mixer.clone(), self.mic.clone(), self.devices.clone()));
         }
         self.send_state();
@@ -484,6 +584,11 @@ impl Voice {
         }
         if self.session.is_none() {
             let remembered = get(&compat_key(world.address)).and_then(|v| v.parse().ok());
+            if cfg!(target_os="ios") {
+                self.settings.muted = true;
+                self.apply_controls();
+                self.mic.samples.lock().unwrap().clear();
+            }
             self.session = Some(Session::new(world.address, remembered));
             self.send(("minecraft:register", proto::register_payload()));
         }
@@ -969,14 +1074,27 @@ pub fn command(line: &str) -> Option<Vec<String>> {
     Some(match args.as_slice() {
         [] | ["help"] => HELP.iter().map(|s| s.to_string()).collect(),
         ["status"] => v.status(),
+        ["talk"] | ["listen"] => {
+            if !v.session.as_ref().is_some_and(|s|s.secret.is_some()) || !matches!(*v.shared.status.lock().unwrap(),Status::Connected) {
+                return Some(out("Simple Voice Chat not connected. Try /vc status"));
+            }
+            let talk = args[0]=="talk";
+            v.settings.disabled=false;
+            v.settings.muted=!talk;
+            if talk { v.settings.mode=Mode::Voice; }
+            v.save(); v.send_state();
+            out(if talk {"Voice activation requested; /vc listen to mute"} else {"Listen only"})
+        }
         ["mute"] | ["unmute"] => {
             v.settings.muted = args[0] == "mute";
             v.save();
             v.send_state();
             out(if v.settings.muted { "Microphone muted" } else { "Microphone on" })
         }
+        ["retry"] => { v.leave(); out("Reconnecting Simple Voice Chat...") }
         ["off"] | ["on"] => {
             v.settings.disabled = args[0] == "off";
+            if cfg!(target_os="ios") && v.settings.disabled {v.settings.muted=true;}
             v.save();
             v.send_state();
             out(if v.settings.disabled { "Voice chat off" } else { "Voice chat on" })
@@ -1109,6 +1227,9 @@ impl Voice {
                     secret.distance
                 ));
             }
+        }
+        if s.secret.is_some() && !matches!(*self.shared.status.lock().unwrap(),Status::Connected) {
+            out.push(self.connecting_line());
         }
         let d = self.devices.lock().unwrap();
         let dev = |r: &Result<String, String>| r.clone().unwrap_or_else(|e| format!("none ({e})"));

@@ -8,6 +8,42 @@ fn voicechat_command(game: &mut crate::game::Game<'_>, command: &str, ran: &mut 
         let game = &*game;
         vc::load(&|k| game.native_setting(vc::ID, k));
     }
+    if command.split_whitespace().next() == Some("vc") && (game.shared_active() || game.voice_offered()) {
+        *ran = true;
+        match command.trim() {
+            "vc on" | "vc listen" => {
+                game.voice_set_enabled(true);
+                game.voice_set_mic(false);
+            }
+            "vc talk" | "vc unmute" => {
+                game.voice_set_enabled(true);
+                game.voice_set_mic(true);
+            }
+            "vc mute" => game.voice_set_mic(false),
+            "vc off" => game.voice_set_enabled(false),
+            _ => {}
+        }
+        let line = if !game.voice_offered() {
+            "Horizon Voice: waiting for the host to offer voice chat"
+        } else if !game.voice.enabled() {
+            "Horizon Voice: off. /vc listen or /vc talk"
+        } else if game.voice.mic_on() {
+            "Horizon Voice: microphone requested. /vc mute"
+        } else {
+            "Horizon Voice: listening. /vc talk to speak"
+        };
+        game.native_chat(line);
+        return;
+    }
+    if command.trim() == "vc menu" {
+        *ran = true;
+        vc::menu_open(None);
+        if !game.native_mod_screen_open(vc::ID) {
+            vc::menu_sync(false);
+            game.native_chat("Use /vc status, /vc talk or /vc listen");
+        }
+        return;
+    }
     let Some(lines) = vc::command(command) else {
         return;
     };

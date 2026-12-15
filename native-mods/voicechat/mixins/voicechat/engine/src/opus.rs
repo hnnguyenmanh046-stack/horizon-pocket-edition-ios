@@ -1,5 +1,6 @@
 //! Opus from the system's libopus, loaded when voice chat first starts: 48 kHz
 //! mono, 20 ms frames, as Simple Voice Chat codes them.
+#[cfg(not(target_os = "ios"))]
 use libloading::Library;
 use std::ffi::{c_int, c_void};
 use std::sync::OnceLock;
@@ -20,6 +21,7 @@ type Destroy = unsafe extern "C" fn(*mut c_void);
 type Ctl = unsafe extern "C" fn(*mut c_void, c_int, ...) -> c_int;
 
 struct Api {
+#[cfg(not(target_os = "ios"))]
     _lib: Library,
     encoder_create: EncoderCreate,
     encode: Encode,
@@ -31,6 +33,7 @@ struct Api {
     decoder_ctl: Ctl,
 }
 
+#[cfg(not(target_os = "ios"))]
 const NAMES: &[&str] = &[
     "libopus.so.0",
     "libopus.so",
@@ -47,6 +50,7 @@ fn api() -> Result<&'static Api, String> {
     API.get_or_init(load).as_ref().map_err(Clone::clone)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn load() -> Result<Api, String> {
     let mut errors = Vec::new();
     for name in NAMES {
@@ -59,6 +63,7 @@ fn load() -> Result<Api, String> {
     Err(format!("libopus not found (install the opus package): {}", errors.join("; ")))
 }
 
+#[cfg(not(target_os = "ios"))]
 unsafe fn symbols(lib: Library) -> Result<Api, libloading::Error> {
     unsafe {
         Ok(Api {
@@ -73,6 +78,43 @@ unsafe fn symbols(lib: Library) -> Result<Api, libloading::Error> {
             _lib: lib,
         })
     }
+}
+
+// iOS already links Opus through horizon-voice. Use that copy, not dlopen.
+#[cfg(target_os = "ios")]
+fn load() -> Result<Api, String> {
+    unsafe extern "C" {
+        fn opus_encoder_create(
+            rate: i32,
+            channels: c_int,
+            application: c_int,
+            error: *mut c_int,
+        ) -> *mut c_void;
+        fn opus_encode(state: *mut c_void, pcm: *const i16, frame: c_int, data: *mut u8, limit: i32) -> i32;
+        fn opus_encoder_destroy(state: *mut c_void);
+        fn opus_encoder_ctl(state: *mut c_void, request: c_int, ...) -> c_int;
+        fn opus_decoder_create(rate: i32, channels: c_int, error: *mut c_int) -> *mut c_void;
+        fn opus_decode(
+            state: *mut c_void,
+            data: *const u8,
+            len: i32,
+            pcm: *mut i16,
+            frame: c_int,
+            fec: c_int,
+        ) -> c_int;
+        fn opus_decoder_destroy(state: *mut c_void);
+        fn opus_decoder_ctl(state: *mut c_void, request: c_int, ...) -> c_int;
+    }
+    Ok(Api {
+        encoder_create: opus_encoder_create,
+        encode: opus_encode,
+        encoder_destroy: opus_encoder_destroy,
+        encoder_ctl: opus_encoder_ctl,
+        decoder_create: opus_decoder_create,
+        decode: opus_decode,
+        decoder_destroy: opus_decoder_destroy,
+        decoder_ctl: opus_decoder_ctl,
+    })
 }
 
 /// Whether libopus loads, and why not.
