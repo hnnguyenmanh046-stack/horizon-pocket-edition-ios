@@ -12,7 +12,7 @@ fn meteor_lite_hud(
     }
     let on: Vec<(m::Module, bool)> = m::Module::ALL
         .into_iter()
-        .map(|module| (module, m::is_on(module, |key| m::draw_setting(game, key))))
+        .map(|module| (module, m::is_on(module, |key| m::read(game, key))))
         .collect();
     let is = |wanted: m::Module| on.iter().any(|(module, on)| *module == wanted && *on);
     let mut left = Vec::new();

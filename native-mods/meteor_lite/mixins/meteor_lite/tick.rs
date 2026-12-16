@@ -6,12 +6,12 @@ fn meteor_lite_tick(game: &mut crate::game::Game<'_>) {
     let on = game.native_on(m::ID);
     let down = game.keys.contains(&winit::keyboard::KeyCode::ShiftLeft);
     let up = game.keys.contains(&winit::keyboard::KeyCode::Space);
-    m::sync(on, down, up, |key| game.native_setting(m::ID, key));
+    m::sync(on, down, up, |key| m::read(game, key));
     m::per_tick(game);
     if !on || game.screen != crate::game::Screen::Dead {
         return;
     }
-    if !m::is_on(m::Module::AutoRespawn, |key| game.native_setting(m::ID, key)) {
+    if !m::is_on(m::Module::AutoRespawn, |key| m::read(game, key)) {
         return;
     }
     if game.ui.death_confirm.is_some() {

@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "meteor_lite";
 pub const NAME: &str = "Meteor Lite";
-pub const VERSION: &str = "0.7.0";
+pub const VERSION: &str = "0.8.0";
 pub const DESCRIPTION: &str =
-    "Movement, 20+ ESP kinds, tracers, waypoints, auto keys and HUD readouts. /meteor opens settings, /meteor <module> switches one.";
+    "Meteor-style ClickGUI on Right Shift: categories, module settings, search. KillAura, flying boat, movement, ESP, HUD.";
 pub const INK: u32 = 0xFFFF_FFFF;
 pub const BACKGROUND: u32 = 0x9000_0000;
 
@@ -80,10 +80,17 @@ pub enum Module {
     AirJump,
     FastClimb,
     AntiVoid,
+    Timer,
+    Spider,
+    Strafe,
+    Criticals,
+    AutoEat,
+    AntiAfk,
+    MobEsp,
 }
 
 impl Module {
-    pub const ALL: [Module; 63] = [
+    pub const ALL: [Module; 70] = [
         Module::ActiveModules,
         Module::Fps,
         Module::Cps,
@@ -147,6 +154,13 @@ impl Module {
         Module::AirJump,
         Module::FastClimb,
         Module::AntiVoid,
+        Module::Timer,
+        Module::Spider,
+        Module::Strafe,
+        Module::Criticals,
+        Module::AutoEat,
+        Module::AntiAfk,
+        Module::MobEsp,
     ];
     pub const fn key(self) -> &'static str {
         match self {
@@ -213,6 +227,13 @@ impl Module {
             Module::AirJump => "air-jump",
             Module::FastClimb => "fast-climb",
             Module::AntiVoid => "anti-void",
+            Module::Timer => "timer",
+            Module::Spider => "spider",
+            Module::Strafe => "strafe",
+            Module::Criticals => "criticals",
+            Module::AutoEat => "auto-eat",
+            Module::AntiAfk => "anti-afk",
+            Module::MobEsp => "mob-esp",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -280,6 +301,106 @@ impl Module {
             Module::AirJump => "Air jump",
             Module::FastClimb => "Fast climb",
             Module::AntiVoid => "Anti void",
+            Module::Timer => "Timer",
+            Module::Spider => "Spider",
+            Module::Strafe => "Strafe",
+            Module::Criticals => "Criticals",
+            Module::AutoEat => "Auto eat",
+            Module::AntiAfk => "Anti AFK",
+            Module::MobEsp => "Mob ESP",
+        }
+    }
+    /// The ClickGUI category: 0 Combat, 1 Player, 2 Movement, 3 Render, 4 World, 5 Misc, 6 HUD.
+    pub const fn category(self) -> usize {
+        use Module::*;
+        match self {
+            KillAura | AutoAttack | Criticals => 0,
+            AutoRespawn | AutoTool | AutoMine | AutoEat | AutoWalk | AutoSprint | AutoJump
+            | AutoSneak => 1,
+            Fly | Speed | NoFall | Noclip | Glide | Jetpack | Hover | LowGravity | FlyingBoat
+            | Jesus | HighJump | AirJump | FastClimb | AntiVoid | Spider | Strafe => 2,
+            Tracers | PlayerLines | Search | Waypoint | DeathPoint | MobEsp => 3,
+            Timer => 4,
+            AntiAfk => 5,
+            ActiveModules | Fps | Cps | Coords | Direction | LookingAt | PitchHud
+            | NetherCoords | ChunkHud | BlockUnder | SpeedHud | Odometer | Session | LowY
+            | Vitals | Frames | HandHud => 6,
+            _ => 3,
+        }
+    }
+    /// What the module does, for its settings panel.
+    pub const fn info(self) -> &'static str {
+        match self {
+            Module::ActiveModules => "Lists the modules that are on.",
+            Module::Fps => "Frames per second.",
+            Module::Cps => "Attack and use clicks per second.",
+            Module::Coords => "Where you stand.",
+            Module::AutoRespawn => "Presses the button on the death screen.",
+            Module::Fly => "Flies. Hold jump to rise, sneak to sink.",
+            Module::Speed => "Runs faster on the ground.",
+            Module::NoFall => "Never takes fall damage.",
+            Module::Noclip => "Walks through blocks.",
+            Module::OreEsp => "Outlines ores through walls.",
+            Module::ChestEsp => "Outlines chests, barrels and shulker boxes.",
+            Module::SpawnerEsp => "Outlines spawners, vaults and portal frames.",
+            Module::Tracers => "Draws a line from you to each outlined block.",
+            Module::Search => "Outlines the block named in its settings.",
+            Module::AutoWalk => "Holds forward.",
+            Module::AutoSprint => "Sprints while moving.",
+            Module::AutoMine => "Holds the attack key.",
+            Module::Glide => "Falls slowly, like a feather.",
+            Module::LavaEsp => "Outlines lava.",
+            Module::Waypoint => "Marks the point you saved with /mt waypoint set.",
+            Module::DeathPoint => "Marks where you last died.",
+            Module::Direction => "Which way you face.",
+            Module::LookingAt => "The block under the crosshair.",
+            Module::PortalEsp => "Outlines portals and gateways.",
+            Module::TechEsp => "Outlines redstone parts.",
+            Module::TrapEsp => "Outlines TNT, tripwire and pressure plates.",
+            Module::SculkEsp => "Outlines sculk.",
+            Module::SpecialEsp => "Outlines beacons, conduits and other special blocks.",
+            Module::GeodeEsp => "Outlines amethyst geodes.",
+            Module::BedEsp => "Outlines beds.",
+            Module::DebrisEsp => "Outlines ancient debris.",
+            Module::WebEsp => "Outlines cobwebs.",
+            Module::RailEsp => "Outlines rails.",
+            Module::ObsidianEsp => "Outlines obsidian.",
+            Module::DungeonEsp => "Outlines mossy cobblestone.",
+            Module::FortressEsp => "Outlines nether bricks.",
+            Module::TreasureEsp => "Outlines gold blocks.",
+            Module::Jetpack => "Hold jump to rise in the air.",
+            Module::Hover => "Holds your height in the air.",
+            Module::LowGravity => "Falls slowly.",
+            Module::PitchHud => "Where you look up or down.",
+            Module::NetherCoords => "Your position in the other dimension.",
+            Module::ChunkHud => "The chunk you are in.",
+            Module::BlockUnder => "The block under your feet.",
+            Module::SpeedHud => "How fast you move.",
+            Module::Odometer => "How far you walked.",
+            Module::Session => "Time in this session.",
+            Module::LowY => "Warns near the void.",
+            Module::AutoJump => "Jumps while walking.",
+            Module::AutoSneak => "Holds sneak.",
+            Module::AutoTool => "Picks the best hotbar tool while digging.",
+            Module::Vitals => "Health, food and saturation.",
+            Module::Frames => "Lowest FPS and 1% low.",
+            Module::HandHud => "The item in your hand.",
+            Module::PlayerLines => "Draws a line to each player.",
+            Module::AutoAttack => "Swings every quarter of a second.",
+            Module::KillAura => "Aims at and attacks what is in reach.",
+            Module::FlyingBoat => "Your boat flies. Jump rises, sneak sinks.",
+            Module::Jesus => "Walks on water. Sneak to sink.",
+            Module::HighJump => "Jumps higher.",
+            Module::AirJump => "Jumps again in mid-air.",
+            Module::FastClimb => "Climbs ladders and vines faster.",
+            Module::AntiVoid => "Returns you to the last ground if you fall out.",
+            Module::Timer => "Changes the speed of your game.",
+            Module::Spider => "Climbs walls.",
+            Module::Strafe => "Keeps your speed in the air.",
+            Module::Criticals => "Makes KillAura's hits critical.",
+            Module::AutoEat => "Eats from the hotbar when hungry.",
+            Module::AntiAfk => "Jumps or swings now and then so you are not idle.",
+            Module::MobEsp => "Outlines players and mobs through walls.",
         }
     }
     const fn default_on(self) -> bool {
@@ -317,15 +438,250 @@ pub fn labels(get: impl Fn(&str) -> Option<String>) -> Vec<String> {
         .collect()
 }
 
+// ---- settings ----------------------------------------------------------------------
+
+/// What a setting is, as the ClickGUI draws it and `/meteor <key> <value>` sets it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Toggle(bool),
+    Number { min: f32, max: f32, step: f32, default: f32 },
+    Choice { options: &'static [&'static str], default: usize },
+    Text,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Setting {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: Kind,
+}
+
+impl Setting {
+    pub const fn toggle(key: &'static str, label: &'static str, default: bool) -> Setting {
+        Setting { key, label, kind: Kind::Toggle(default) }
+    }
+    pub const fn number(
+        key: &'static str,
+        label: &'static str,
+        min: f32,
+        max: f32,
+        step: f32,
+        default: f32,
+    ) -> Setting {
+        Setting { key, label, kind: Kind::Number { min, max, step, default } }
+    }
+    pub const fn choice(
+        key: &'static str,
+        label: &'static str,
+        options: &'static [&'static str],
+        default: usize,
+    ) -> Setting {
+        Setting { key, label, kind: Kind::Choice { options, default } }
+    }
+    pub const fn text(key: &'static str, label: &'static str) -> Setting {
+        Setting { key, label, kind: Kind::Text }
+    }
+}
+
+pub const FLY_SPEED: Setting = Setting::number("fly-speed", "Fly speed", 1.0, 20.0, 0.5, 3.0);
+pub const SPEED: Setting = Setting::number("speed", "Speed", 1.0, 20.0, 0.1, 1.6);
+pub const ESP_RADIUS: Setting = Setting::number("esp-radius", "ESP radius", 4.0, 40.0, 1.0, 24.0);
+pub const KA_RANGE: Setting = Setting::number("ka-range", "Range", 2.0, 6.0, 0.1, 4.5);
+pub const KA_PLAYERS: Setting = Setting::toggle("ka-players", "Target players", true);
+pub const KA_HOSTILES: Setting = Setting::toggle("ka-hostiles", "Target hostile mobs", true);
+pub const KA_PASSIVES: Setting = Setting::toggle("ka-passives", "Target passive mobs", false);
+pub const KA_ROTATE: Setting =
+    Setting::choice("ka-rotate", "Rotate", &["Always", "On hit", "None"], 0);
+pub const KA_WALLS: Setting = Setting::toggle("ka-walls", "Through walls", false);
+pub const KA_DELAY: Setting =
+    Setting::number("ka-delay", "Hit delay (0 = vanilla)", 0.0, 20.0, 1.0, 0.0);
+pub const CRIT_MODE: Setting = Setting::choice("crit-mode", "Mode", &["Mini jump", "Jump"], 0);
+pub const EAT_THRESHOLD: Setting = Setting::number("eat-threshold", "Eat below", 1.0, 20.0, 1.0, 14.0);
+pub const TIMER_MULTIPLIER: Setting =
+    Setting::number("timer-multiplier", "Multiplier", 0.1, 10.0, 0.1, 1.0);
+pub const STRAFE_SPEED: Setting = Setting::number("strafe-speed", "Air speed", 0.1, 1.0, 0.01, 0.28);
+pub const SPIDER_SPEED: Setting = Setting::number("spider-speed", "Climb speed", 0.05, 1.0, 0.05, 0.2);
+pub const BOAT_SPEED: Setting = Setting::number("boat-speed", "Speed", 0.05, 2.0, 0.05, 0.3);
+pub const AFK_MODE: Setting = Setting::choice("afk-mode", "Mode", &["Jump", "Swing", "Both"], 2);
+/// What the Search module looks for: a block name or a part of one.
+pub const SEARCH_KEY: &str = "search-block";
+pub const SEARCH_BLOCK: Setting = Setting::text(SEARCH_KEY, "Block");
+
+/// Every setting there is, in the order `/meteor list` could name them.
+pub const SETTINGS: [Setting; 18] = [
+    FLY_SPEED,
+    SPEED,
+    ESP_RADIUS,
+    KA_RANGE,
+    KA_PLAYERS,
+    KA_HOSTILES,
+    KA_PASSIVES,
+    KA_ROTATE,
+    KA_WALLS,
+    KA_DELAY,
+    CRIT_MODE,
+    EAT_THRESHOLD,
+    TIMER_MULTIPLIER,
+    STRAFE_SPEED,
+    SPIDER_SPEED,
+    BOAT_SPEED,
+    AFK_MODE,
+    SEARCH_BLOCK,
+];
+
+pub fn setting_by_key(key: &str) -> Option<&'static Setting> {
+    SETTINGS.iter().find(|s| s.key == key)
+}
+
+/// The settings shown on a module's panel, the module's own switch first.
+pub fn settings_of(module: Module) -> &'static [Setting] {
+    match module {
+        Module::Fly => &[FLY_SPEED],
+        Module::Speed => &[SPEED],
+        Module::KillAura => &[
+            KA_RANGE,
+            KA_PLAYERS,
+            KA_HOSTILES,
+            KA_PASSIVES,
+            KA_ROTATE,
+            KA_WALLS,
+            KA_DELAY,
+        ],
+        Module::Criticals => &[CRIT_MODE],
+        Module::AutoEat => &[EAT_THRESHOLD],
+        Module::Timer => &[TIMER_MULTIPLIER],
+        Module::Strafe => &[STRAFE_SPEED],
+        Module::Spider => &[SPIDER_SPEED],
+        Module::FlyingBoat => &[BOAT_SPEED],
+        Module::AntiAfk => &[AFK_MODE],
+        Module::Search => &[SEARCH_BLOCK],
+        _ if module.key().ends_with("-esp") => &[ESP_RADIUS],
+        _ => &[],
+    }
+}
+
+/// A setting's value as it is stored.
+pub fn show(get: &impl Fn(&str) -> Option<String>, setting: &Setting) -> String {
+    match setting.kind {
+        Kind::Toggle(default) => stored(flag(get, setting.key, default)).to_owned(),
+        Kind::Number { .. } => format_number(number(get, setting.key, 0.0)),
+        Kind::Choice { options, .. } => options[choice(get, setting.key)].to_owned(),
+        Kind::Text => get(setting.key).unwrap_or_default(),
+    }
+}
+
+/// The stored text of a setting's default.
+pub fn default_of(setting: &Setting) -> String {
+    match setting.kind {
+        Kind::Toggle(on) => stored(on).to_owned(),
+        Kind::Number { default, .. } => format_number(default),
+        Kind::Choice { default, .. } => default.to_string(),
+        Kind::Text => String::new(),
+    }
+}
+
+/// `/meteor toggle <word>`, `on <word>` or `disable <word>` for a module or a switch setting:
+/// whether `word` is one. A choice setting moves to its next option.
+pub fn switch(game: &mut crate::game::Game<'_>, word: &str, want: Option<bool>) -> bool {
+    let get = |key: &str| read(game, key);
+    if let Some(module) = Module::parse(word) {
+        let on = want.unwrap_or_else(|| !is_on(module, &get));
+        write(game, module.key(), stored(on));
+        game.native_chat(&format!("{}: {}", module.label(), if on { "ON" } else { "OFF" }));
+        return true;
+    }
+    let Some(setting) = setting_by_key(word) else {
+        return false;
+    };
+    match setting.kind {
+        Kind::Toggle(default) => {
+            let on = want.unwrap_or_else(|| !flag(&get, setting.key, default));
+            write(game, setting.key, stored(on));
+            game.native_chat(&format!("{}: {}", setting.label, if on { "ON" } else { "OFF" }));
+            true
+        }
+        Kind::Choice { options, .. } => {
+            let next = (choice(&get, setting.key) + 1) % options.len().max(1);
+            write(game, setting.key, &next.to_string());
+            game.native_chat(&format!("{}: {}", setting.label, options[next]));
+            true
+        }
+        Kind::Text | Kind::Number { .. } => false,
+    }
+}
+
+/// A number as it is kept: two decimals at most, without a trailing `.0`.
+pub fn format_number(n: f32) -> String {
+    let n = (n * 100.0).round() / 100.0;
+    format!("{n}")
+}
+
+pub fn flag(get: &impl Fn(&str) -> Option<String>, key: &str, default: bool) -> bool {
+    match get(key).as_deref().map(str::trim) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => default,
+    }
+}
+
+/// The selected option of a choice setting, by its setting key.
+pub fn choice(get: &impl Fn(&str) -> Option<String>, key: &str) -> usize {
+    let (len, default) = match setting_by_key(key).map(|s| s.kind) {
+        Some(Kind::Choice { options, default }) => (options.len(), default),
+        _ => (1, 0),
+    };
+    get(key)
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(default, |v| v % len.max(1))
+}
+
+// The settings of a mod of the older format live in individual files. Reading one opens a file,
+// so the HUD, the ClickGUI and the tick share what was read for 200 ms; a write updates it at once.
+static CACHE: Mutex<Option<(Instant, std::collections::HashMap<String, Option<String>>)>> =
+    Mutex::new(None);
+
+/// The mod's setting `key`.
+pub fn read(game: &crate::game::Game<'_>, key: &str) -> Option<String> {
+    let mut slot = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = slot
+        .as_ref()
+        .is_none_or(|c| c.0.elapsed() >= Duration::from_millis(200));
+    if stale {
+        *slot = Some((Instant::now(), std::collections::HashMap::new()));
+    }
+    let cache = &mut slot.as_mut().expect("the cache was just filled").1;
+    cache
+        .entry(key.to_owned())
+        .or_insert_with(|| game.native_setting(ID, key))
+        .clone()
+}
+
+/// Drops what was read, so the next read asks the game (a new game, and the tests).
+pub fn forget() {
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Keeps the mod's setting `key`.
+pub fn write(game: &crate::game::Game<'_>, key: &str, value: &str) {
+    game.native_set_setting(ID, key, value);
+    if let Some(cache) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        cache.1.insert(key.to_owned(), Some(value.to_owned()));
+    }
+}
+
 /// The numeric settings: `/meteor fly-speed 5`, `/meteor speed 2`, `/meteor esp-radius 30`,
 /// as (setting, lowest, highest).
 pub fn number_key(word: &str) -> Option<(&'static str, f32, f32)> {
-    match word.trim().to_ascii_lowercase().as_str() {
-        "fly-speed" | "flyspeed" => Some(("fly-speed", 1.0, 20.0)),
-        "speed" => Some(("speed", 1.0, 20.0)),
-        "esp-radius" | "radius" => Some(("esp-radius", 4.0, 40.0)),
+    let word = word.trim().to_ascii_lowercase();
+    let word = match word.as_str() {
+        "flyspeed" => "fly-speed",
+        "radius" => "esp-radius",
+        other => other,
+    };
+    SETTINGS.iter().find_map(|s| match s.kind {
+        Kind::Number { min, max, .. } if s.key == word => Some((s.key, min, max)),
         _ => None,
-    }
+    })
 }
 
 pub fn parse_number(word: &str, lo: f32, hi: f32) -> Option<f32> {
@@ -333,13 +689,14 @@ pub fn parse_number(word: &str, lo: f32, hi: f32) -> Option<f32> {
     n.is_finite().then(|| n.clamp(lo, hi))
 }
 
-fn number(get: &impl Fn(&str) -> Option<String>, key: &str, default: f32) -> f32 {
-    let (lo, hi) = number_key(key).map_or((1.0, 20.0), |(_, lo, hi)| (lo, hi));
+/// The number setting `key`, by its own default when nothing is stored.
+pub fn number(get: &impl Fn(&str) -> Option<String>, key: &str, default: f32) -> f32 {
+    let (lo, hi, default) = match setting_by_key(key).map(|s| s.kind) {
+        Some(Kind::Number { min, max, default, .. }) => (min, max, default),
+        _ => (1.0, 20.0, default),
+    };
     get(key).and_then(|v| parse_number(&v, lo, hi)).unwrap_or(default)
 }
-
-/// What the Search module looks for: a block name or a part of one.
-pub const SEARCH_KEY: &str = "search-block";
 
 // ---- the body modules -------------------------------------------------------
 // Their state lives in `crate::motion::meteor_lite_body` (body.rs), which the
@@ -366,12 +723,62 @@ pub fn sync(mod_on: bool, down: bool, up: bool, get: impl Fn(&str) -> Option<Str
     );
     crate::motion::meteor_lite_body::set_extra(
         on(Module::Jesus),
-        on(Module::FlyingBoat),
         on(Module::HighJump),
         on(Module::AirJump),
         on(Module::FastClimb),
         on(Module::AntiVoid),
     );
+    crate::motion::meteor_lite_body::set_advanced(
+        on(Module::Spider),
+        number(&get, "spider-speed", 0.2),
+        on(Module::Strafe),
+        number(&get, "strafe-speed", 0.28),
+    );
+}
+
+/// Timer: the milliseconds a client tick lasts, shortened by the multiplier.
+pub fn timer(game: &crate::game::Game<'_>, millis: &mut f32) {
+    if !game.native_on(ID) || !is_on(Module::Timer, |key| read(game, key)) {
+        return;
+    }
+    let multiplier = number(&|key| read(game, key), "timer-multiplier", 1.0);
+    if multiplier.is_finite() && multiplier > 0.0 {
+        *millis = (*millis / multiplier).max(1.0);
+    }
+}
+
+/// Flying boat: the boat the player steers rises with jump, sinks with sneak and hovers
+/// otherwise. The boat's own tick takes its gravity (0.04 a tick) off the vertical velocity
+/// after this and leaves the vertical one alone otherwise (air friction scales the horizontal
+/// speed only), so what is set here is the wanted movement plus that gravity.
+pub fn boat_fly(game: &mut crate::game::Game<'_>) {
+    use winit::keyboard::KeyCode as K;
+    if !game.native_on(ID) || !is_on(Module::FlyingBoat, |key| read(game, key)) {
+        return;
+    }
+    let Some(id) = game.riding else {
+        return;
+    };
+    if !game.controls_boat(id) {
+        return;
+    }
+    let up = game.keys.contains(&K::Space);
+    let down = game.keys.contains(&K::ShiftLeft);
+    let speed = f64::from(number(&|key| read(game, key), "boat-speed", 0.3));
+    let Some(i) = game.boats.iter().position(|b| b.id == id) else {
+        return;
+    };
+    game.boats.update(i, |b| {
+        let want = if up {
+            speed
+        } else if down {
+            -speed
+        } else {
+            0.0
+        };
+        b.velocity.y = want + 0.04;
+        b.fall_distance = 0.0;
+    });
 }
 
 // ---- readouts ------------------------------------------------------------------------
@@ -501,15 +908,69 @@ pub fn distance(from: [f64; 3], to: [f64; 3]) -> f64 {
 
 static HELD: Mutex<Vec<winit::keyboard::KeyCode>> = Mutex::new(Vec::new());
 static CLICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static KILLAURA_TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static AFK_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static DEAD_SAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Auto walk, Auto sprint and Auto mine hold their keys as the mod; switching one off lets go.
-/// Death point remembers where the last death happened.
+/// The foods Auto eat falls back on when the game's item tags have no `minecraft:foods`.
+const FOODS: [&str; 40] = [
+    "minecraft:apple",
+    "minecraft:golden_apple",
+    "minecraft:bread",
+    "minecraft:carrot",
+    "minecraft:potato",
+    "minecraft:baked_potato",
+    "minecraft:melon_slice",
+    "minecraft:sweet_berries",
+    "minecraft:glow_berries",
+    "minecraft:cookie",
+    "minecraft:pumpkin_pie",
+    "minecraft:cooked_beef",
+    "minecraft:cooked_porkchop",
+    "minecraft:cooked_chicken",
+    "minecraft:cooked_mutton",
+    "minecraft:cooked_rabbit",
+    "minecraft:cooked_cod",
+    "minecraft:cooked_salmon",
+    "minecraft:beef",
+    "minecraft:porkchop",
+    "minecraft:chicken",
+    "minecraft:mutton",
+    "minecraft:rabbit",
+    "minecraft:cod",
+    "minecraft:salmon",
+    "minecraft:rotten_flesh",
+    "minecraft:spider_eye",
+    "minecraft:dried_kelp",
+    "minecraft:beetroot",
+    "minecraft:beetroot_soup",
+    "minecraft:mushroom_stew",
+    "minecraft:rabbit_stew",
+    "minecraft:suspicious_stew",
+    "minecraft:golden_carrot",
+    "minecraft:enchanted_golden_apple",
+    "minecraft:chorus_fruit",
+    "minecraft:popped_chorus_fruit",
+    "minecraft:poisonous_potato",
+    "minecraft:tropical_fish",
+    "minecraft:pufferfish",
+];
+
+fn is_food(game: &crate::game::Game<'_>, item: &str) -> bool {
+    game.items()
+        .item_tags
+        .get("minecraft:foods")
+        .is_some_and(|tag| tag.contains(item))
+        || FOODS.contains(&item)
+}
+
+/// Auto walk, Auto sprint, Auto mine, Auto jump and Auto sneak hold their keys as the mod;
+/// switching one off lets go. Auto attack swings, Auto eat eats, Anti AFK keeps you moving,
+/// KillAura attacks what is in reach. Death point remembers where the last death happened.
 pub fn per_tick(game: &mut crate::game::Game<'_>) {
     use horizon_client::held::Source;
+    use std::sync::atomic::Ordering::Relaxed;
     use winit::keyboard::KeyCode as K;
-    let get = |k: &str| game.native_setting(ID, k);
+    let get = |k: &str| read(game, k);
     let on = game.native_on(ID) && game.screen == crate::game::Screen::Playing;
     let walk = on && is_on(Module::AutoWalk, &get);
     let sprint = on && is_on(Module::AutoSprint, &get);
@@ -519,10 +980,19 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
     let sneak = on && is_on(Module::AutoSneak, &get);
     let attack = on && is_on(Module::AutoAttack, &get);
     let killaura = on && is_on(Module::KillAura, &get);
+    let tool = on && is_on(Module::AutoTool, &get) && (mine || game.mining.is_some());
+    let eat = on && is_on(Module::AutoEat, &get);
+    let threshold = number(&get, "eat-threshold", 14.0);
+    let hungry = eat && game.player.as_ref().is_some_and(|p| (p.health.food.food as f32) < threshold);
+    let afk = on && is_on(Module::AntiAfk, &get);
+    let afk_mode = choice(&get, "afk-mode");
+    let afk_tick = AFK_TICKS.fetch_add(1, Relaxed);
+    let afk_swing = afk && afk_mode != 0 && afk_tick % 60 == 30;
+    let afk_jump = afk && afk_mode != 1 && afk_tick % 60 == 0;
     let want = [
         (K::KeyW, walk),
         (K::ControlLeft, sprint && walking),
-        (K::Space, jump && walking),
+        (K::Space, (jump && walking) || afk_jump),
         (K::ShiftLeft, sneak),
     ];
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
@@ -539,7 +1009,7 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
         }
     }
     drop(held);
-    if on && is_on(Module::AutoTool, |k| game.native_setting(ID, k)) && (mine || game.mining.is_some()) {
+    if tool {
         if let Some(hit) = game.pick() {
             best_tool(game, hit.pos);
         }
@@ -548,9 +1018,21 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
         game.remote_continue_attack(true);
     }
     if attack {
-        let n = CLICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = CLICKS.fetch_add(1, Relaxed);
         if n % 5 == 0 {
             game.remote_start_attack();
+        }
+    }
+    if afk_swing {
+        game.remote_swing_packet();
+    }
+    if hungry && game.using.is_none() {
+        let food = (0..9).find(|&i| game.stack_in(i).is_some_and(|s| is_food(game, &s.item)));
+        if let Some(slot) = food {
+            if slot != game.selected {
+                let _ = game.select_hotbar_slot(slot as u8);
+            }
+            game.remote_use(::mod_api::InteractionAttempt::Held);
         }
     }
     if killaura {
@@ -561,46 +1043,139 @@ pub fn per_tick(game: &mut crate::game::Game<'_>) {
     }
     // Death point.
     if game.native_on(ID) && game.screen == crate::game::Screen::Dead {
-        if !DEAD_SAVED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if !DEAD_SAVED.swap(true, Relaxed) {
             if let Some(p) = game.native_player() {
                 save_point(game, DEATH_KEY, [p.x, p.y, p.z]);
             }
         }
     } else {
-        DEAD_SAVED.store(false, std::sync::atomic::Ordering::Relaxed);
+        DEAD_SAVED.store(false, Relaxed);
     }
+    // The ClickGUI asks for these from its clicks, which only read the game.
+    crate::game::meteor_lite_gui::tick(game);
 }
 
-/// KillAura: face the nearest player within reach and attack on a cooldown.
+// ---- KillAura ----------------------------------------------------------------------
+
+static AURA_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static AURA_HIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static AURA_HOP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The nearest living thing the settings want, as (its id, where to aim, how far its box is
+/// from the eyes). Players, hostile mobs and passive mobs are told apart by what the client
+/// knows of the entity.
+fn aura_target(
+    game: &crate::game::Game<'_>,
+    eye: [f64; 3],
+    range: f64,
+    players: bool,
+    hostiles: bool,
+    passives: bool,
+) -> Option<(u32, [f64; 3], f64)> {
+    let me = game.player_model.as_ref().map(|m| m.id);
+    let mut best: Option<(u32, [f64; 3], f64)> = None;
+    for mob in game.mobs.iter() {
+        if mob.removed || mob.health <= 0.0 || mob.death_time > 0 {
+            continue;
+        }
+        if Some(mob.id) == me || Some(mob.id) == game.riding {
+            continue;
+        }
+        let kind = mob.kind.id.strip_prefix("minecraft:").unwrap_or(&mob.kind.id);
+        let is_player = kind == "player" || game.remote_player_uuid(mob.id).is_some();
+        let wanted = if is_player {
+            players
+        } else if mob.kind.category == "monster" {
+            hostiles
+        } else {
+            passives
+        };
+        if !wanted {
+            continue;
+        }
+        let bounds = mob.bounds();
+        let (lo, hi) = (bounds.min_position(), bounds.max_position());
+        let nearest = [
+            eye[0].clamp(lo.x, hi.x),
+            eye[1].clamp(lo.y, hi.y),
+            eye[2].clamp(lo.z, hi.z),
+        ];
+        let d = distance(eye, nearest);
+        if d > range || best.is_some_and(|b| d >= b.2) {
+            continue;
+        }
+        best = Some((mob.id, [(lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, (lo.z + hi.z) / 2.0], d));
+    }
+    best
+}
+
+/// KillAura: face the nearest target in reach and attack it when the weapon is ready. The hit
+/// goes to the target itself, so a block in the way never turns it into digging; Criticals hops
+/// first and strikes on the way down.
 fn killaura_tick(game: &mut crate::game::Game<'_>) {
-    const REACH: f64 = 3.5;
-    let Some(me) = game.native_player() else {
+    use std::sync::atomic::Ordering::Relaxed;
+    let get = |k: &str| read(game, k);
+    let range = f64::from(number(&get, "ka-range", 4.5));
+    let players = flag(&get, "ka-players", true);
+    let hostiles = flag(&get, "ka-hostiles", true);
+    let passives = flag(&get, "ka-passives", false);
+    let rotate = choice(&get, "ka-rotate");
+    let walls = flag(&get, "ka-walls", false);
+    let delay = number(&get, "ka-delay", 0.0) as u32;
+    let criticals = is_on(Module::Criticals, &get);
+    let crit_mode = choice(&get, "crit-mode");
+    let Some(eye) = game.eye_position() else {
         return;
     };
-    let mut best: Option<([f64; 3], f64)> = None;
-    for (id, _) in game.remote_player_names() {
-        let Some([x, y, z]) = game.entity(id).and_then(|e| game.entity_position(e)) else {
-            continue;
-        };
-        let d = distance([me.x, me.y, me.z], [x, y, z]);
-        if d <= REACH && best.map_or(true, |(_, bd)| d < bd) {
-            best = Some(([x, y, z], d));
+    let Some((id, aim, d)) = aura_target(game, eye, range, players, hostiles, passives) else {
+        AURA_HOP.store(0, Relaxed);
+        return;
+    };
+    let tick = AURA_TICKS.fetch_add(1, Relaxed);
+    let ready = if delay == 0 {
+        game.attack_strength_scale() >= 1.0
+    } else {
+        tick.wrapping_sub(AURA_HIT.load(Relaxed)) >= delay
+    };
+    if rotate == 0 || (rotate == 1 && ready) {
+        // Aim: yaw 0 faces south (+Z), pitch positive looks down.
+        let (dx, dy, dz) = (aim[0] - eye[0], aim[1] - eye[1], aim[2] - eye[2]);
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        game.yaw = (-dx).atan2(dz).to_degrees() as f32;
+        game.pitch = (-dy).atan2(horizontal).to_degrees().clamp(-90.0, 90.0) as f32;
+    }
+    if !walls && !game.before_block(d) {
+        return;
+    }
+    if !ready {
+        return;
+    }
+    if criticals {
+        let waited = AURA_HOP.load(Relaxed);
+        let falling = game
+            .player
+            .as_ref()
+            .is_some_and(|p| !p.ground.on_ground && p.velocity.y < 0.0 && (p.fall_distance > 0.0 || waited > 0));
+        if !falling {
+            if waited >= 10 {
+                AURA_HOP.store(0, Relaxed);
+            } else {
+                if waited == 0 {
+                    if let Some(p) = game.player.as_mut() {
+                        if p.ground.on_ground {
+                            p.velocity.y = if crit_mode == 0 { 0.1 } else { 0.42 };
+                        }
+                    }
+                }
+                AURA_HOP.store(waited + 1, Relaxed);
+                return;
+            }
         }
     }
-    let Some((target, _)) = best else {
-        return;
-    };
-    // Aim: yaw 0 faces south (+Z), pitch positive looks down.
-    let dx = target[0] - me.x;
-    let dy = target[1] + 1.0 - (me.y + 1.62);
-    let dz = target[2] - me.z;
-    let horizontal = (dx * dx + dz * dz).sqrt();
-    game.yaw = (-dx).atan2(dz).to_degrees() as f32;
-    game.pitch = (-dy).atan2(horizontal).to_degrees().clamp(-90.0, 90.0) as f32;
-    // Half a second between swings.
-    let n = KILLAURA_TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if n % 10 == 0 {
-        game.remote_start_attack();
+    AURA_HOP.store(0, Relaxed);
+    if game.remote_attack_entity(id as i32, d) {
+        AURA_HIT.store(tick, Relaxed);
+        game.remote_swing_packet();
     }
 }
 
@@ -834,12 +1409,31 @@ pub fn ore_color(name: &str) -> Option<u32> {
     Some(c)
 }
 
+/// The twelve edges of the box from `lo` to `hi`.
+pub fn box_edges(lo: [f64; 3], hi: [f64; 3]) -> [([f64; 3], [f64; 3]); 12] {
+    let p = |x: usize, y: usize, z: usize| [[lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]];
+    [
+        (p(0, 0, 0), p(1, 0, 0)),
+        (p(0, 1, 0), p(1, 1, 0)),
+        (p(0, 0, 1), p(1, 0, 1)),
+        (p(1, 0, 1), p(0, 1, 1)),
+        (p(0, 1, 1), p(0, 0, 1)),
+        (p(0, 0, 0), p(0, 1, 0)),
+        (p(1, 0, 0), p(1, 1, 0)),
+        (p(1, 0, 1), p(1, 1, 1)),
+        (p(0, 1, 1), p(0, 1, 0)),
+        (p(0, 0, 0), p(0, 0, 1)),
+        (p(1, 0, 0), p(1, 0, 1)),
+        (p(1, 1, 0), p(1, 1, 1)),
+    ]
+}
+
 pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geometry::WorldGeometry) {
     use mod_api::{WorldDepth, WorldLine};
     if !game.native_on(ID) {
         return;
     }
-    let get = |k: &str| draw_setting(game, k);
+    let get = |k: &str| read(game, k);
     let want = wanted(&get);
     let points = marks(&|key| match key {
         WAYPOINT_KEY | DEATH_KEY => point(game, key),
@@ -864,6 +1458,43 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
             })
             .take(limit)
             .collect();
+        let _ = draw.lines(&lines);
+    }
+    if is_on(Module::MobEsp, &get) {
+        let cam = draw.camera();
+        let used = draw.usage();
+        let room = used.line_capacity.saturating_sub(used.lines) as usize;
+        let radius = f64::from(number(&get, "esp-radius", 24.0));
+        let mut lines: Vec<WorldLine> = Vec::new();
+        for mob in game.mobs.iter() {
+            if lines.len() + 12 > room {
+                break;
+            }
+            if mob.removed || mob.invisible || mob.death_time > 0 {
+                continue;
+            }
+            let bounds = mob.bounds();
+            let (lo, hi) = (bounds.min_position(), bounds.max_position());
+            let near = [
+                cam[0].clamp(lo.x, hi.x),
+                cam[1].clamp(lo.y, hi.y),
+                cam[2].clamp(lo.z, hi.z),
+            ];
+            if distance(cam, near) > radius {
+                continue;
+            }
+            let kind = mob.kind.id.strip_prefix("minecraft:").unwrap_or(&mob.kind.id);
+            let color = if kind == "player" || game.remote_player_uuid(mob.id).is_some() {
+                0xFF67_E8F9
+            } else if mob.kind.category == "monster" {
+                0xFFFF_3030
+            } else {
+                0xFF55_FF55
+            };
+            for (from, to) in box_edges([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]) {
+                lines.push(WorldLine::new(from, to, color, 1.5, WorldDepth::ThroughWalls));
+            }
+        }
         let _ = draw.lines(&lines);
     }
     if !want.any() && points.is_empty() {
@@ -1114,7 +1745,16 @@ mod tests {
 
 pub const MENU_KEY: &str = "key.keyboard.right.shift";
 
+/// The mod's own ClickGUI over the world; the Options > Mods page when no screen of a mod's own
+/// can open here.
 pub fn open_menu(game: &mut crate::game::Game<'_>) {
+    if !crate::game::meteor_lite_gui::open(game) {
+        open_options_page(game);
+    }
+}
+
+/// The old way in: the mod's page in Options.
+pub fn open_options_page(game: &mut crate::game::Game<'_>) {
     if let Some(i) = game.settings.mods.installed.iter().position(|row| row.id == ID) {
         game.native_settings_refresh(i);
         game.open_options_at(false, horizon_client::options_ui::Page::NativeMod(i));
@@ -1145,22 +1785,21 @@ fn best_tool(game: &mut crate::game::Game<'_>, [x, y, z]: [i32; 3]) {
     }
 }
 
+// ---- the Options > Mods page (the same switches, as the game's own rows) --------------------
+
 const TABS: [&str; 6] = ["All", "Movement", "ESP", "HUD", "Player", "Enabled"];
 fn tab(game: &crate::game::Game<'_>) -> usize {
-    game.native_setting(ID, "menu-tab")
+    read(game, "menu-tab")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0)
         % TABS.len()
 }
 fn group(m: Module) -> usize {
-    use Module::*;
-    match m {
-        Fly | Speed | NoFall | Noclip | AutoWalk | AutoSprint | Jetpack | Hover | LowGravity | Glide
-        | AutoJump | AutoSneak | FlyingBoat | Jesus | HighJump | AirJump | FastClimb | AntiVoid => 1,
-        AutoRespawn | AutoMine | AutoAttack | AutoTool | KillAura => 4,
-        Tracers | PlayerLines | Search | Waypoint | DeathPoint => 2,
-        _ if m.key().ends_with("-esp") => 2,
-        _ => 3,
+    match m.category() {
+        2 => 1,
+        3 => 2,
+        6 => 3,
+        _ => 4,
     }
 }
 fn visible(game: &crate::game::Game<'_>) -> Vec<Module> {
@@ -1169,7 +1808,7 @@ fn visible(game: &crate::game::Game<'_>) -> Vec<Module> {
         .into_iter()
         .filter(|&m| match index {
             0 => true,
-            5 => is_on(m, |k| game.native_setting(ID, k)),
+            5 => is_on(m, |k| read(game, k)),
             _ => group(m) == index,
         })
         .collect()
@@ -1180,17 +1819,18 @@ const NUMBERS: [(&str, f32, &[f32]); 3] = [
     ("esp-radius", 24., &[4., 8., 12., 16., 24., 32., 40.]),
 ];
 pub fn menu(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
-    menu_rows(game,buttons,visible(game));
+    menu_rows(game, buttons, visible(game));
 }
-pub fn panel(game:&crate::game::Game<'_>,buttons:&mut Vec<String>){
-    menu_rows(game,buttons,Module::ALL.to_vec());
+pub fn panel(game: &crate::game::Game<'_>, buttons: &mut Vec<String>) {
+    menu_rows(game, buttons, Module::ALL.to_vec());
 }
-fn menu_rows(game:&crate::game::Game<'_>,buttons:&mut Vec<String>,modules:Vec<Module>){
+fn menu_rows(game: &crate::game::Game<'_>, buttons: &mut Vec<String>, modules: Vec<Module>) {
+    buttons.push("Open ClickGUI".into());
     buttons.push(format!("Category >: {}", TABS[tab(game)]));
     for (key, default, _) in NUMBERS {
         buttons.push(format!(
             "{key} >: {}",
-            number(&|k| game.native_setting(ID, k), key, default)
+            number(&|k| read(game, k), key, default)
         ));
     }
     buttons.push(format!(
@@ -1205,7 +1845,7 @@ fn menu_rows(game:&crate::game::Game<'_>,buttons:&mut Vec<String>,modules:Vec<Mo
         format!(
             "{}: {}",
             m.label(),
-            if is_on(m, |k| game.native_setting(ID, k)) {
+            if is_on(m, |k| read(game, k)) {
                 "ON"
             } else {
                 "OFF"
@@ -1222,53 +1862,58 @@ fn menu_rows(game:&crate::game::Game<'_>,buttons:&mut Vec<String>,modules:Vec<Mo
         buttons.push(action.into());
     }
 }
+/// The rows before the modules: the menu button, the category, the three numbers, fullbright.
+const FIXED: usize = 6;
 pub fn click(game: &mut crate::game::Game<'_>, button: usize) {
-    let modules=visible(game);
-    dispatch(game,button,&modules);
+    let modules = visible(game);
+    dispatch(game, button, &modules);
 }
-pub fn panel_click(game:&mut crate::game::Game<'_>,button:usize){dispatch(game,button,&Module::ALL);}
-fn dispatch(game:&mut crate::game::Game<'_>,button:usize,modules:&[Module]){
+pub fn panel_click(game: &mut crate::game::Game<'_>, button: usize) {
+    dispatch(game, button, &Module::ALL);
+}
+fn dispatch(game: &mut crate::game::Game<'_>, button: usize, modules: &[Module]) {
     match button {
-        0 => game.native_set_setting(ID, "menu-tab", &((tab(game) + 1) % TABS.len()).to_string()),
-        1..=3 => {
-            let (key, default, values) = NUMBERS[button - 1];
-            let current = number(&|k| game.native_setting(ID, k), key, default);
+        0 => open_menu(game),
+        1 => write(game, "menu-tab", &((tab(game) + 1) % TABS.len()).to_string()),
+        2..=4 => {
+            let (key, default, values) = NUMBERS[button - 2];
+            let current = number(&|k| read(game, k), key, default);
             let next = values.iter().copied().find(|v| *v > current).unwrap_or(values[0]);
-            game.native_set_setting(ID, key, &next.to_string());
+            write(game, key, &format_number(next));
         }
-        4 => {
+        5 => {
             game.settings.extras.fullbright = !game.settings.extras.fullbright;
             game.hold_fullbright();
         }
         _ => {
-            if let Some(&m) = modules.get(button - 5) {
-                game.native_set_setting(ID, m.key(), stored(!is_on(m, |k| game.native_setting(ID, k))));
+            if let Some(&m) = modules.get(button - FIXED) {
+                write(game, m.key(), stored(!is_on(m, |k| read(game, k))));
                 return;
             }
-            match button - 5 - modules.len() {
+            match button - FIXED - modules.len() {
                 0 => {
                     if let Some(p) = game.native_player() {
                         save_point(game, WAYPOINT_KEY, [p.x, p.y, p.z]);
-                        game.native_set_setting(ID, "waypoint", "true");
+                        write(game, "waypoint", "true");
                     }
                 }
                 1 => clear_waypoint(game),
                 2 => {
                     let keys: Vec<_> = Module::ALL
                         .into_iter()
-                        .filter(|&m| is_on(m, |k| game.native_setting(ID, k)))
+                        .filter(|&m| is_on(m, |k| read(game, k)))
                         .map(Module::key)
                         .collect();
-                    game.native_set_setting(ID, "profile", &format!("v1 {}", keys.join(" ")));
+                    write(game, "profile", &format!("v1 {}", keys.join(" ")));
                 }
                 action @ (3 | 4) => {
-                    let profile = game.native_setting(ID, "profile").unwrap_or_default();
+                    let profile = read(game, "profile").unwrap_or_default();
                     if action == 3 && !profile.starts_with("v1") {
                         return;
                     }
                     for m in Module::ALL {
                         let enabled = action == 3 && profile.split_whitespace().any(|k| k == m.key());
-                        game.native_set_setting(ID, m.key(), stored(enabled));
+                        write(game, m.key(), stored(enabled));
                     }
                 }
                 _ => {}
@@ -1291,34 +1936,15 @@ fn scope(game: &crate::game::Game<'_>) -> Option<String> {
 
 pub fn save_point(game: &crate::game::Game<'_>, key: &str, at: [f64; 3]) {
     if let Some(id) = scope(game) {
-        game.native_set_setting(ID, &format!("{key}-{id}"), &fmt_point(at));
+        write(game, &format!("{key}-{id}"), &fmt_point(at));
     }
 }
 pub fn point(game: &crate::game::Game<'_>, key: &str) -> Option<String> {
     let id = scope(game)?;
-    game.native_setting(ID, &format!("{key}-{id}"))
+    read(game, &format!("{key}-{id}"))
 }
 pub fn clear_waypoint(game: &crate::game::Game<'_>) {
     if let Some(id) = scope(game) {
-        game.native_set_setting(ID, &format!("{WAYPOINT_KEY}-{id}"), "");
+        write(game, &format!("{WAYPOINT_KEY}-{id}"), "");
     }
-}
-
-// Legacy settings live in individual files. Avoid opening every file on each draw.
-thread_local! {
-    static DRAW_SETTINGS: std::cell::RefCell<(Instant,std::collections::HashMap<String,Option<String>>)> =
-        std::cell::RefCell::new((Instant::now(),std::collections::HashMap::new()));
-}
-pub fn draw_setting(game: &crate::game::Game<'_>, key: &str) -> Option<String> {
-    DRAW_SETTINGS.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.0.elapsed() >= Duration::from_millis(200) {
-            slot.1.clear();
-            slot.0 = Instant::now();
-        }
-        slot.1
-            .entry(key.to_owned())
-            .or_insert_with(|| game.native_setting(ID, key))
-            .clone()
-    })
 }

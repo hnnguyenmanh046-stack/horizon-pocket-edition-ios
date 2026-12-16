@@ -1,14 +1,26 @@
-# Meteor Lite 0.7.0 • Horizon PE
+# Meteor Lite 0.8.0 • Horizon PE
 
-Mở trong thế giới bằng `/meteor`, `/mt`, `/meteor menu`, `/meteor gui` hoặc **Shift phải**. Trên iPhone chọn **+ Add Button → Keyboard Key → RSHIFT** trong trình sửa điều khiển. Không cần bàn phím vật lý. Cũng có thể vào Options → Mods → Meteor Lite → Settings.
+Mở trong thế giới bằng **Shift phải** (RSHIFT), `/meteor`, `/mt`, `/meteor menu` hoặc `/meteor gui`. Đây là ClickGUI kiểu Meteor: thanh danh mục phía trên (Combat, Player, Movement, Render, World, Misc, HUD), mỗi danh mục là một cửa sổ nút module. Bấm để bật/tắt module, bấm `...` hoặc chuột phải để mở bảng cài đặt của module (công tắc, lựa chọn, thanh trượt, ô chữ), ô **Search** lọc module theo tên. Shift phải hoặc Escape đóng menu. Trên iPhone chọn **+ Add Button → Keyboard Key → RSHIFT** trong trình sửa điều khiển; không cần bàn phím vật lý. Trang cũ vẫn còn ở Options → Mods → Meteor Lite → Settings (và đổi được phím menu ở đó).
 
-Đây là trang cài đặt gốc của Horizon, không phải ClickGUI Java. Bấm **Category** để chuyển All → Movement → ESP → HUD → Player → Enabled. Ba nút số xoay vòng giá trị. Fullbright điều khiển tùy chọn game; giữ nguyên giới hạn của Horizon khi vào server khác. Save/Load switches giữ một bộ công tắc, không gồm giá trị số hay Fullbright. All off tắt cả HUD của mod, không thay đổi Fullbright.
+Mới trong 0.8.0:
+
+- **ClickGUI** (Shift phải) như trên; 7 danh mục, 70 module, cài đặt riêng cho từng module, tìm kiếm.
+- **KillAura** (đã sửa): chọn mục tiêu gần nhất trong tầm (mặc định 4,5 khối), tự xoay người về phía nó và đánh thẳng vào thực thể nên khối chắn đường không còn biến thành đào block. Chỉ đánh khi vũ khí đã hồi (hoặc theo Hit delay), có thể chọn đánh qua tường. Cài đặt: Range, Target players / hostile mobs / passive mobs, Rotate (Always / On hit / None), Through walls, Hit delay.
+- **Flying boat** (đã sửa): đẩy chính con thuyền (trước đây là cơ thể người chơi nên thuyền không bay). Giữ nhảy để bay lên, Shift để xuống, không giữ thì lơ lửng. Cài đặt: Speed.
+- **Criticals**: KillAura nhảy nhẹ (Mini jump) hoặc nhảy thường (Jump) rồi đánh lúc đang rơi.
+- **Timer**: tăng tốc game theo Multiplier (0,1–10).
+- **Spider**: leo tường. **Strafe**: giữ tốc độ trên không.
+- **Auto eat**: tự ăn đồ ăn trong hotbar khi đói (Eat below). **Anti AFK**: nhảy/vung tay định kỳ (Mode).
+- **Mob ESP**: viền người chơi và mob nhìn xuyên tường.
+
+Lệnh:
 
 - `/meteor list` liệt kê; `/mt toggle coords`, `/mt on auto-tool`, `/mt disable fly`. Dùng `toggle` khi tên trùng lệnh như `coords` hoặc `waypoint`.
-- `/mt speed` bật/tắt Speed; `/mt speed 1.6`, `/mt fly-speed 3` (1–20), `/mt esp-radius 16` (4–40). Bán kính lớn có thể giảm FPS.
+- `/mt kill-aura`, `/mt flying-boat`, `/mt timer`, `/mt spider`, `/mt strafe`, `/mt criticals`, `/mt auto-eat`, `/mt anti-afk`, `/mt mob-esp` bật/tắt. `/mt jesus`, `/mt high-jump`, `/mt air-jump`, `/mt fast-climb`, `/mt anti-void` từ 0.7.0 vẫn còn.
+- `/mt speed` bật/tắt Speed; `/mt speed 1.6`, `/mt fly-speed 3` (1–20), `/mt esp-radius 16` (4–40), `/mt ka-range 5`, `/mt timer-multiplier 2`, `/mt boat-speed 0.5`. Bán kính lớn có thể giảm FPS.
+- `/mt ka-walls` bật/tắt đánh qua tường; `/mt ka-rotate` xoay vòng Always / On hit / None; `/mt search-block glass` đặt block cần tìm.
 - `/mt search glass`, `/mt waypoint set`, `/mt waypoint clear`. Điểm chết chỉ ghi khi bật Death point. Mốc mới tách theo thế giới và chiều không gian. Mốc cũ không có thông tin thế giới nên cần đặt lại.
-- `/mt preset cave`, `explore`, `travel`, `loot` bật thêm một nhóm; `/mt reset` tắt mọi công tắc. `/mt coords`, `/mt nether`, `/mt face north`, `/mt look level`.
-- 5 công tắc mới: **Auto tool** chọn trong 9 ô hotbar khi đang đào, **Health and food**, **FPS lows**, **Held item**, **Player tracers** (tối đa 32 người chơi đang được client tải). Khoảng trễ cập nhật hiển thị cài đặt tối đa khoảng 200 ms.
-- 7 công tắc mới (0.7.0): **KillAura** tự ngắm và đánh người chơi trong 3,5 khối, **Flying boat** giữ nhảy để thuyền bay lên / Shift để xuống, **Jesus** đi trên mặt nước (Shift để lặn), **High jump** nhảy cao, **Air jump** nhảy trên không, **Fast climb** leo thang nhanh, **Anti void** đưa về chỗ đứng cuối nếu rơi khỏi thế giới. Lệnh: `/mt kill-aura`, `/mt flying-boat`, `/mt jesus`, `/mt high-jump`, `/mt air-jump`, `/mt fast-climb`, `/mt anti-void`.
+- `/mt preset cave`, `explore`, `travel`, `loot` bật thêm một nhóm; `/mt reset` tắt mọi công tắc. `/mt coords`, `/mt nether`, `/mt face north`, `/mt look level`, `/mt fullbright`.
+- Các công tắc cũ vẫn như trước: **Auto tool**, **Health and food**, **FPS lows**, **Held item**, **Player tracers** (0.7.0) và các module ESP, HUD, di chuyển của 0.6.0. Khoảng trễ cập nhật hiển thị cài đặt tối đa khoảng 200 ms.
 
-Ưu tiên thế giới riêng/LAN được phép. Fly, Speed, Noclip có thể bị server chỉnh lại. Tránh bật Auto walk, Auto jump, Auto mine, Auto attack và Fly khi Baritone điều khiển. Xem `LITE-IOS.md` ở gốc repo để build và kiểm thử.
+Ưu tiên thế giới riêng/LAN được phép. Fly, Speed, Noclip, Timer, KillAura có thể bị server chỉnh lại hoặc phạt. Tránh bật Auto walk, Auto jump, Auto mine, Auto attack và Fly khi Baritone điều khiển. Xem `LITE-IOS.md` ở gốc repo để build và kiểm thử.

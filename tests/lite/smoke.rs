@@ -15,6 +15,16 @@ mod keyboard {
         Space,
     }
 }
+mod hud {
+    pub struct HudBatch {
+        pub width: f32,
+        pub height: f32,
+    }
+}
+pub enum InteractionAttempt {
+    Press,
+    Held,
+}
 mod held {
     pub enum Source {
         Keyboard,
@@ -69,10 +79,98 @@ mod game {
         Playing,
         Dead,
         Options,
+        Mod,
+    }
+    pub mod native_hooks {
+        pub struct NativeScreenView<'a> {
+            pub id: &'static str,
+            pub rect: [f32; 4],
+            pub mouse: [f32; 2],
+            pub marker: std::marker::PhantomData<&'a ()>,
+        }
     }
     #[derive(Default)]
     struct Mock {
         wall: bool,
+        held: Vec<KeyCode>,
+        item_tags: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    }
+    #[derive(Default)]
+    struct V3 {
+        x: f64,
+        y: f64,
+        z: f64,
+    }
+    struct Aabb {
+        lo: [f64; 3],
+        hi: [f64; 3],
+    }
+    impl Aabb {
+        fn min_position(&self) -> V3 {
+            V3 { x: self.lo[0], y: self.lo[1], z: self.lo[2] }
+        }
+        fn max_position(&self) -> V3 {
+            V3 { x: self.hi[0], y: self.hi[1], z: self.hi[2] }
+        }
+    }
+    #[derive(Default)]
+    struct Kind {
+        id: String,
+        category: String,
+    }
+    #[derive(Default)]
+    struct Mob {
+        id: u32,
+        removed: bool,
+        invisible: bool,
+        health: f32,
+        death_time: i32,
+        kind: Kind,
+        at: [f64; 3],
+    }
+    impl Mob {
+        fn bounds(&self) -> Aabb {
+            Aabb { lo: self.at, hi: [self.at[0] + 0.6, self.at[1] + 1.8, self.at[2] + 0.6] }
+        }
+    }
+    #[derive(Default)]
+    struct Boat {
+        id: u32,
+        velocity: V3,
+        fall_distance: f64,
+    }
+    #[derive(Default)]
+    struct Boats(Vec<Boat>);
+    impl Boats {
+        fn iter(&self) -> std::slice::Iter<'_, Boat> {
+            self.0.iter()
+        }
+        fn update<R>(&mut self, index: usize, edit: impl FnOnce(&mut Boat) -> R) -> R {
+            edit(&mut self.0[index])
+        }
+    }
+    #[derive(Default)]
+    struct Food {
+        food: i32,
+    }
+    #[derive(Default)]
+    struct Health {
+        food: Food,
+    }
+    #[derive(Default)]
+    struct Ground {
+        on_ground: bool,
+    }
+    #[derive(Default)]
+    struct Body {
+        health: Health,
+        ground: Ground,
+        velocity: V3,
+        fall_distance: f64,
+    }
+    struct Stack {
+        item: String,
+        slot: usize,
     }
     #[derive(Default)]
     struct Player {
@@ -115,6 +213,9 @@ mod game {
         fn held_by(&self, k: &KeyCode, s: Source) -> bool {
             false
         }
+        fn contains(&self, k: &KeyCode) -> bool {
+            self.held.contains(k)
+        }
         fn block(&self, x: i32, y: i32, z: i32) -> i32 {
             if self.wall && [x, y, z] == [1, 1, 0] {
                 -12
@@ -136,11 +237,11 @@ mod game {
         fn is_air(&self, s: i32) -> bool {
             s >= 0
         }
-        fn correct_for_drops(&self, s: Option<usize>, n: &str) -> bool {
+        fn correct_for_drops(&self, s: Option<&Stack>, n: &str) -> bool {
             true
         }
-        fn mining_speed(&self, s: Option<usize>, n: &str) -> f32 {
-            if s == Some(3) {
+        fn mining_speed(&self, s: Option<&Stack>, n: &str) -> f32 {
+            if s.map(|s| s.slot) == Some(3) {
                 5.
             } else {
                 1.
@@ -162,6 +263,19 @@ mod game {
         store: RefCell<HashMap<(String, String), String>>,
         chat: String,
         page: Option<usize>,
+        mod_screen: Option<String>,
+        player: Option<Body>,
+        player_model: Option<Mob>,
+        mobs: Vec<Mob>,
+        boats: Boats,
+        riding: Option<u32>,
+        using: Option<(usize, u32)>,
+        stacks: Vec<Stack>,
+        attacks: Vec<i32>,
+        swings: u32,
+        uses: u32,
+        strength: f32,
+        walls: bool,
     }
     impl Game<'_> {
         fn native_playing(&self) -> bool {
@@ -199,6 +313,46 @@ mod game {
         fn remote_player_names(&self) -> Vec<(u32, String)> {
             vec![(1, "Alex".into())]
         }
+        fn remote_player_uuid(&self, id: u32) -> Option<u128> {
+            (id == 1).then_some(7)
+        }
+        fn attack_strength_scale(&self) -> f32 {
+            self.strength
+        }
+        fn before_block(&self, d: f64) -> bool {
+            !self.walls
+        }
+        fn remote_attack_entity(&mut self, id: i32, d: f64) -> bool {
+            self.attacks.push(id);
+            true
+        }
+        fn remote_swing_packet(&mut self) {
+            self.swings += 1;
+        }
+        fn remote_use(&mut self, attempt: crate::InteractionAttempt) {
+            self.uses += 1;
+        }
+        fn controls_boat(&self, id: u32) -> bool {
+            self.riding == Some(id)
+        }
+        fn native_mod_screen_open(&mut self, id: &str) -> bool {
+            if self.screen != Screen::Playing {
+                return false;
+            }
+            self.mod_screen = Some(id.into());
+            self.screen = Screen::Mod;
+            true
+        }
+        fn native_mod_screen(&self) -> Option<&str> {
+            self.mod_screen.as_deref().filter(|_| self.screen == Screen::Mod)
+        }
+        fn native_mod_screen_close(&mut self, id: &str) {
+            if self.native_mod_screen() == Some(id) {
+                self.mod_screen = None;
+                self.screen = Screen::Playing;
+            }
+        }
+        fn native_mod_screen_typing(&mut self, id: &str, typing: bool) {}
         fn entity(&self, id: u32) -> Option<u32> {
             Some(id)
         }
@@ -217,8 +371,13 @@ mod game {
         fn items(&self) -> &Mock {
             &self.res
         }
-        fn stack_in(&self, i: usize) -> Option<usize> {
-            Some(i)
+        fn stack_in(&self, i: usize) -> Option<&Stack> {
+            self.stacks.get(i)
+        }
+        fn native_fill(&self, batch: &mut crate::hud::HudBatch, rect: [f32; 4], argb: u32) {}
+        fn native_text(&self, batch: &mut crate::hud::HudBatch, text: &str, at: [f32; 2], argb: u32, shadow: bool) {}
+        fn native_text_width(&self, batch: &crate::hud::HudBatch, text: &str) -> f32 {
+            text.chars().count() as f32 * 6.0
         }
         fn select_hotbar_slot(&mut self, i: u8) {
             self.selected = i as usize;
@@ -233,12 +392,24 @@ mod game {
     pub mod meteor_lite {
         include!("../../meteor_lite/mixins/meteor_lite/runtime.rs");
     }
+    pub mod meteor_lite_gui {
+        include!("../../meteor_lite/mixins/meteor_lite/gui.rs");
+    }
     pub mod baritone_lite {
         include!("../../baritone_lite/mixins/baritone_lite/runtime.rs");
     }
     include!("../../meteor_lite/mixins/meteor_lite/command.rs");
     include!("../../baritone_lite/mixins/baritone_lite/command.rs");
     include!("../../meteor_lite/mixins/meteor_lite/key.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/screen.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/mouse.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/release.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/drag.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/scroll.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/keys.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/chars.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/ride.rs");
+    include!("../../meteor_lite/mixins/meteor_lite/timer.rs");
     include!("../../baritone_lite/mixins/baritone_lite/key.rs");
     include!("../../meteor_lite/mixins/meteor_lite/commands.rs");
     include!("../../baritone_lite/mixins/baritone_lite/commands.rs");
@@ -252,25 +423,33 @@ mod game {
     fn menus_and_profiles() {
         use baritone_lite as b;
         use meteor_lite as m;
+        m::forget();
         let mut g = Game::default();
         g.settings.mods.installed = vec![Row { id: m::ID.into() }, Row { id: b::ID.into() }];
+        // `/meteor` and the menu key open the ClickGUI over the world; the key closes it again.
+        run(&mut g, "meteor");
+        assert_eq!(g.native_mod_screen(), Some(m::ID));
+        meteor_lite_key(&mut g, m::MENU_KEY, true);
+        assert_eq!(g.native_mod_screen(), None);
+        meteor_lite_key(&mut g, m::MENU_KEY, true);
+        assert_eq!(g.native_mod_screen(), Some(m::ID));
+        meteor_lite_key(&mut g, "key.keyboard.x", true);
+        assert_eq!(g.native_mod_screen(), Some(m::ID));
+        // With a screen that is not the world's, the Options page is the way in.
+        g.screen = Screen::Options;
         run(&mut g, "meteor");
         assert_eq!(g.page, Some(0));
+        g.screen = Screen::Playing;
+        g.mod_screen = None;
         run(&mut g, "bt menu");
-        assert_eq!(g.page, Some(1));
-        g.screen = Screen::Playing;
-        meteor_lite_key(&mut g, m::MENU_KEY, true);
-        assert_eq!(g.page, Some(0));
-        g.screen = Screen::Playing;
-        baritone_lite_key(&mut g, b::MENU_KEY, true);
         assert_eq!(g.page, Some(1));
         let mut rows = vec![];
         m::menu(&g, &mut rows);
-        assert_eq!(rows.len(), 73);
-        m::click(&mut g, 0);
+        assert_eq!(rows.len(), 81);
+        m::click(&mut g, 1);
         rows.clear();
         m::menu(&g, &mut rows);
-        assert!(rows[0].ends_with("Movement"));
+        assert!(rows[1].ends_with("Movement"));
         let index = |s: &str| rows.iter().position(|r| r.starts_with(s)).unwrap();
         m::click(&mut g, index("Fly:"));
         m::click(&mut g, index("Save switches"));
@@ -282,6 +461,120 @@ mod game {
         run(&mut g, "meteor speed");
         assert_eq!(g.native_setting(m::ID, "speed").as_deref(), Some("3"));
         assert_eq!(g.native_setting(m::ID, "speed-boost").as_deref(), Some("true"));
+        run(&mut g, "mt ka-range 5");
+        assert_eq!(g.native_setting(m::ID, "ka-range").as_deref(), Some("5"));
+        run(&mut g, "mt timer-multiplier 2");
+        assert_eq!(g.native_setting(m::ID, "timer-multiplier").as_deref(), Some("2"));
+    }
+    #[test]
+    fn the_clickgui_draws_and_takes_clicks() {
+        use meteor_lite as m;
+        use meteor_lite_gui as gui;
+        gui::reset();
+        m::forget();
+        let mut g = Game::default();
+        g.screen = Screen::Mod;
+        g.mod_screen = Some(m::ID.into());
+        let view = native_hooks::NativeScreenView {
+            id: "mod",
+            rect: [0.0, 0.0, 844.0, 390.0],
+            mouse: [0.0, 0.0],
+            marker: Default::default(),
+        };
+        let mut batch = crate::hud::HudBatch { width: 844.0, height: 390.0 };
+        meteor_lite_screen(&g, &mut batch, &view);
+        // A click on the Fly module of the Movement window toggles it.
+        let fly = m::Module::ALL.iter().position(|module| *module == m::Module::Fly).unwrap();
+        let rect = gui::widgets([844.0, 390.0]).into_iter().find(|w| w.kind == gui::Kind::Module(fly)).unwrap().rect;
+        let mut canceled = false;
+        let _ = meteor_lite_mouse(&g, &view, 0, &mut canceled);
+        assert!(canceled);
+        let at = [rect[0] + 4.0, rect[1] + 4.0];
+        let view = native_hooks::NativeScreenView { mouse: at, ..view };
+        let _ = meteor_lite_mouse(&g, &view, 0, &mut canceled);
+        assert_eq!(g.native_setting(m::ID, "fly").as_deref(), Some("true"));
+        // The Close button asks the next tick to close the menu.
+        gui::gui().open = Some(fly);
+        let close = gui::widgets([844.0, 390.0]).into_iter().find(|w| w.kind == gui::Kind::Close).unwrap().rect;
+        let view = native_hooks::NativeScreenView { mouse: [close[0] + 2.0, close[1] + 2.0], ..view };
+        let _ = meteor_lite_mouse(&g, &view, 0, &mut canceled);
+        m::per_tick(&mut g);
+        assert_eq!(g.native_mod_screen(), None);
+    }
+    #[test]
+    fn killaura_hits_what_is_in_reach() {
+        use meteor_lite as m;
+        m::forget();
+        let mut g = Game::default();
+        g.strength = 1.0;
+        g.player = Some(Body::default());
+        let zombie = Mob { id: 5, health: 20.0, kind: Kind { id: "minecraft:zombie".into(), category: "monster".into() }, at: [1.0, 0.0, 1.0], ..Default::default() };
+        let cow = Mob { id: 6, health: 10.0, kind: Kind { id: "minecraft:cow".into(), category: "creature".into() }, at: [1.0, 0.0, 1.0], ..Default::default() };
+        let far = Mob { id: 7, health: 20.0, kind: Kind { id: "minecraft:zombie".into(), category: "monster".into() }, at: [40.0, 0.0, 1.0], ..Default::default() };
+        g.mobs = vec![zombie, cow, far];
+        run(&mut g, "mt on kill-aura");
+        m::per_tick(&mut g);
+        assert_eq!(g.attacks, vec![5]);
+        assert_eq!(g.swings, 1);
+        // It aims at the target: one block south-east of the eyes.
+        assert!((g.yaw + 45.0).abs() < 0.01, "{}", g.yaw);
+        // A wall in the way stops it, unless it is told to go through walls.
+        g.walls = true;
+        m::per_tick(&mut g);
+        assert_eq!(g.attacks.len(), 1);
+        run(&mut g, "mt on ka-walls");
+        m::per_tick(&mut g);
+        assert_eq!(g.attacks.len(), 2);
+        // Passive mobs are left alone until they are asked for.
+        run(&mut g, "mt on ka-passives");
+        g.mobs[0].removed = true;
+        m::per_tick(&mut g);
+        assert_eq!(g.attacks.last(), Some(&6));
+        // The weapon's own cooldown is respected.
+        g.strength = 0.2;
+        let before = g.attacks.len();
+        m::per_tick(&mut g);
+        assert_eq!(g.attacks.len(), before);
+    }
+    #[test]
+    fn the_flying_boat_moves_the_boat() {
+        use meteor_lite as m;
+        m::forget();
+        let mut g = Game::default();
+        g.riding = Some(3);
+        g.boats = Boats(vec![Boat { id: 3, velocity: V3 { x: 0.0, y: -1.0, z: 0.0 }, fall_distance: 4.0 }]);
+        run(&mut g, "mt on flying-boat");
+        meteor_lite_ride(&mut g);
+        // Hovering: what was set is the wanted movement plus the gravity the boat's tick takes off.
+        assert!((g.boats.0[0].velocity.y - 0.04).abs() < 1e-12);
+        assert_eq!(g.boats.0[0].fall_distance, 0.0);
+        run(&mut g, "mt boat-speed 0.9");
+        g.keys.held = vec![KeyCode::Space];
+        meteor_lite_ride(&mut g);
+        assert!((g.boats.0[0].velocity.y - 0.94).abs() < 1e-6);
+        // Sneaking sinks at the same speed.
+        g.keys.held = vec![KeyCode::ShiftLeft];
+        meteor_lite_ride(&mut g);
+        assert!((g.boats.0[0].velocity.y + 0.86).abs() < 1e-6);
+        // Not in a boat: nothing.
+        g.riding = None;
+        g.keys.held.clear();
+        let before = g.boats.0[0].velocity.y;
+        meteor_lite_ride(&mut g);
+        assert_eq!(g.boats.0[0].velocity.y, before);
+    }
+    #[test]
+    fn timer_shortens_the_tick() {
+        use meteor_lite as m;
+        m::forget();
+        let g = Game::default();
+        let mut millis = 50.0;
+        meteor_lite_timer(&g, &mut millis);
+        assert_eq!(millis, 50.0);
+        m::write(&g, "timer", "true");
+        m::write(&g, "timer-multiplier", "2");
+        meteor_lite_timer(&g, &mut millis);
+        assert_eq!(millis, 25.0);
     }
     #[test]
     fn pilot_lifecycle() {
@@ -392,6 +685,7 @@ mod game {
     #[test]
     fn choose_hotbar_tool() {
         let mut g = Game::default();
+        g.stacks = (0..9).map(|i| Stack { item: "minecraft:bread".into(), slot: i }).collect();
         run(&mut g, "mt on auto-tool");
         g.mining = Some(());
         meteor_lite::per_tick(&mut g);

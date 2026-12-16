@@ -13,7 +13,7 @@ fn meteor_lite_motion(world: &mut crate::motion::MotionWorld<'_, '_, '_>) {
         on_ground: p.ground.on_ground,
         moving,
         in_water: p.fluids.was_touching_water,
-        on_boat: p.fluids.boat.is_some(),
+        horizontal_collision: p.ground.horizontal_collision,
         climbing: p.on_climbable,
         px: &mut p.position.x,
         py: &mut p.position.y,

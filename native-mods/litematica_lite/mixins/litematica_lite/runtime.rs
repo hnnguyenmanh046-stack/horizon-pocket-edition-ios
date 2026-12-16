@@ -1,5 +1,5 @@
 // Litematica Lite: reads a .litematic schematic and previews its textured block models in the world.
-// It only draws and chats; it never places or breaks a block.
+// It draws, places the schematic's own blocks with easy place, and saves an area as a .litematic.
 // This file is both the mod's library (its tests) and the module the bundle adds.
 
 use std::collections::HashMap;
@@ -8,14 +8,19 @@ use std::sync::Mutex;
 /// The mod's id: its row in Options > Mods.
 pub const ID: &str = "litematica_lite";
 pub const NAME: &str = "Litematica Lite";
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.4.0";
 pub const DESCRIPTION: &str =
-    "Textured ghost blocks and build layers. Red = wrong block, orange = wrong orientation. /schem menu";
+    "Schematic preview, easy place, pick block, saving and a main menu (M). Red = wrong block, orange = wrong orientation.";
 
 /// ARGB of a box for a block the schematic wants and the world lacks.
 pub const MISSING: u32 = 0xCC3C_8CFF;
 /// ARGB of a box where the world has a different block.
 pub const WRONG: u32 = 0xCCFF_3C3C;
+
+/// The key that opens the main menu while playing and closes it while it is open.
+pub const MENU_KEY: &str = "key.keyboard.m";
+/// The key that picks the ghost block under the crosshair into the hotbar.
+pub const PICK_KEY: &str = "key.keyboard.p";
 
 /// Most blocks a schematic may hold.
 pub const MAX_BLOCKS: usize = 4_000_000;
@@ -465,6 +470,21 @@ pub struct State {
     pub hint: String,
     /// What the last materials check found, for the settings page.
     pub summary: String,
+    /// Easy place: holding the use key places the block the schematic wants where it wants it.
+    pub easy_place: bool,
+    /// How far easy place reaches, in blocks.
+    pub reach: f32,
+    /// Ticks until easy place may place again.
+    pub place_wait: u32,
+    /// The ghost block under the crosshair: where it is, and its palette index.
+    pub target: Option<([i32; 3], u16)>,
+    /// The block easy place wanted and did not find in the hotbar, for the HUD.
+    pub note: String,
+    /// The two corners a schematic is saved from.
+    pub corner1: Option<[i32; 3]>,
+    pub corner2: Option<[i32; 3]>,
+    /// The name the next save writes.
+    pub save_name: String,
 }
 
 pub static STATE: Mutex<State> = Mutex::new(State {
@@ -481,6 +501,14 @@ pub static STATE: Mutex<State> = Mutex::new(State {
     hints: true,
     hint: String::new(),
     summary: String::new(),
+    easy_place: false,
+    reach: 4.5,
+    place_wait: 0,
+    target: None,
+    note: String::new(),
+    corner1: None,
+    corner2: None,
+    save_name: String::new(),
 });
 
 pub const MIN_RADIUS: i32 = 4;
@@ -524,6 +552,11 @@ pub enum Command {
     On,
     Off,
     Clear,
+    Menu,
+    Save(String),
+    Corner(usize),
+    Easy(Option<bool>),
+    Pick,
 }
 
 fn ints(words: &[&str]) -> Result<[i32; 3], String> {
@@ -558,6 +591,18 @@ pub fn parse_command(words: &[&str]) -> Result<Command, String> {
             _ => Err(format!("radius needs one number, {MIN_RADIUS} to {MAX_RADIUS}")),
         },
         Some("materials" | "mats") => Ok(Command::Materials),
+        Some("menu" | "gui") => Ok(Command::Menu),
+        Some("save") if !rest.is_empty() => Ok(Command::Save(rest.join(" "))),
+        Some("save") => Err("save needs a name: /schem save <name>".into()),
+        Some("pos1") => Ok(Command::Corner(1)),
+        Some("pos2") => Ok(Command::Corner(2)),
+        Some("easy" | "easy-place") => Ok(Command::Easy(match rest {
+            ["on"] => Some(true),
+            ["off"] => Some(false),
+            [] => None,
+            _ => return Err("easy takes on or off: /schem easy on".into()),
+        })),
+        Some("pick") => Ok(Command::Pick),
         Some("on") => Ok(Command::On),
         Some("off") => Ok(Command::Off),
         Some("clear" | "unload") => Ok(Command::Clear),
@@ -565,17 +610,20 @@ pub fn parse_command(words: &[&str]) -> Result<Command, String> {
     }
 }
 
-pub const HELP: [&str; 10] = [
+pub const HELP: [&str; 13] = [
+    "/schem menu: the main menu (M), with every setting",
+    "/schem list | load <name> | clear",
+    "/schem pos1 | pos2 | save <name>: save the area between the corners",
+    "/schem easy on/off: hold the use key to place the schematic's blocks",
+    "/schem pick: select the block under the crosshair in the hotbar (P)",
     "/schem through on/off | info",
     "/schem full: all layers, entire build | /schem near: local only",
-    "/schem demo | menu | mode ghost/edges/boxes",
+    "/schem demo | mode ghost/edges/boxes",
     "/schem opacity <10-90> | layer <world Y/all/up/down>",
     "/schem hud on/off: name and orientation under your crosshair",
-    "/schem list | load <name> | clear",
     "/schem here | pos <x y z> | move <x y z>: where the schematic sits",
     "/schem radius <4-48>: preview distance",
-    "/schem materials: blocks needed and still missing",
-    "/schem on | off: show or hide the schematic",
+    "/schem materials: blocks needed and still missing | on | off",
 ];
 
 /// A file name that stays inside the schematics folder, without its extension.
@@ -1179,5 +1227,592 @@ impl Placed {
                 }
             },
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The look ray
+// ---------------------------------------------------------------------------
+
+/// Where the player looks from and at: the eyes and the unit direction of the view.
+pub fn aim(game: &crate::game::Game<'_>) -> Option<([f64; 3], [f64; 3])> {
+    let p = game.native_player()?;
+    let (sy, cy) = f64::from(p.yaw).to_radians().sin_cos();
+    let (sp, cp) = f64::from(p.pitch).to_radians().sin_cos();
+    let height = game
+        .player
+        .as_ref()
+        .map_or(1.62, |pl| f64::from(pl.dimensions.eye_height));
+    Some(([p.x, p.y + height, p.z], [-sy * cp, -sp, cy * cp]))
+}
+
+// ---------------------------------------------------------------------------
+// Easy place and pick block
+// ---------------------------------------------------------------------------
+
+/// A block the schematic wants, and the face of a neighbour to click to place it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement {
+    /// Where the block goes.
+    pub at: [i32; 3],
+    /// Its palette index.
+    pub name: u16,
+    /// The block to click on.
+    pub support: [i32; 3],
+    /// The face of `support` that looks at `at`.
+    pub face: [i32; 3],
+}
+
+/// The nearest block along the look ray that the schematic wants, whose cell is free
+/// (`free`) and which has a neighbour a block can be placed against (`solid`). The face the
+/// ray comes in through is tried first, then the block below, then the other sides.
+pub fn place_target(
+    placed: &Placed,
+    origin: [i32; 3],
+    layer: Option<i32>,
+    eye: [f64; 3],
+    dir: [f64; 3],
+    reach: f64,
+    mut free: impl FnMut([i32; 3]) -> bool,
+    mut solid: impl FnMut([i32; 3]) -> bool,
+) -> Option<Placement> {
+    let mut best: Option<(f64, Placement)> = None;
+    placed.near(origin, eye, reach.ceil() as i32 + 1, |block, at| {
+        if layer.is_some_and(|y| at[1] != y) || !free(at) {
+            return;
+        }
+        let Some(t) = ray_cell(eye, dir, at) else {
+            return;
+        };
+        if t > reach || best.as_ref().is_some_and(|b| t >= b.0) {
+            return;
+        }
+        // The ray meets one face of the cell: the axis where its entry point is at an edge.
+        let entry = [0, 1, 2].map(|i| eye[i] + dir[i] * t - f64::from(at[i]));
+        let side = (0..3)
+            .max_by(|a, b| (entry[*a] - 0.5).abs().total_cmp(&(entry[*b] - 0.5).abs()))
+            .unwrap_or(0);
+        let mut first = [0; 3];
+        first[side] = if entry[side] < 0.5 { -1 } else { 1 };
+        let order = [
+            first,
+            [0, -1, 0],
+            [1, 0, 0],
+            [-1, 0, 0],
+            [0, 0, 1],
+            [0, 0, -1],
+            [0, 1, 0],
+        ];
+        let support = order.into_iter().find_map(|n| {
+            let neighbour = [at[0] + n[0], at[1] + n[1], at[2] + n[2]];
+            solid(neighbour).then_some((neighbour, [-n[0], -n[1], -n[2]]))
+        });
+        if let Some((support, face)) = support {
+            best = Some((t, Placement { at, name: block.name, support, face }));
+        }
+    });
+    best.map(|(_, found)| found)
+}
+
+/// The item a palette block is placed with, when the game knows the block.
+fn block_item(game: &crate::game::Game<'_>, name: &str) -> Option<std::sync::Arc<str>> {
+    let id = game.pack.assets.registry.default_state(name)?;
+    Some(game.res.facts().get(id).item.clone())
+}
+
+fn hotbar_slot(game: &crate::game::Game<'_>, item: &str) -> Option<usize> {
+    (0..9).find(|&i| game.stack_in(i).is_some_and(|s| *s.item == *item))
+}
+
+/// Once a tick: easy place. With the use key held, the nearest block the schematic wants along
+/// the look ray is placed with the item from the hotbar, without turning the player: the
+/// block face to click on is given to the game for the one use.
+pub fn tick(game: &mut crate::game::Game<'_>) {
+    if !game.native_on(ID) {
+        return;
+    }
+    let (easy, reach, wait) = {
+        let mut st = state();
+        st.place_wait = st.place_wait.saturating_sub(1);
+        (st.easy_place, st.reach, st.place_wait)
+    };
+    if !easy || wait > 0 || game.screen != crate::game::Screen::Playing {
+        return;
+    }
+    if !game.native_mapping("key.use").is_some_and(|(down, _)| down) {
+        return;
+    }
+    let Some((eye, dir)) = aim(game) else {
+        return;
+    };
+    let found = {
+        let st = state();
+        let Some(placed) = st.placed.as_ref().filter(|_| st.shown) else {
+            return;
+        };
+        let facts = game.res.facts();
+        let world = &game.world;
+        place_target(
+            placed,
+            st.origin,
+            st.layer,
+            eye,
+            dir,
+            f64::from(reach),
+            |at| {
+                let s = world.block(at[0], at[1], at[2]);
+                facts.is_air(s) || facts.get(s).replaceable
+            },
+            |at| {
+                let s = world.block(at[0], at[1], at[2]);
+                !facts.is_air(s) && !facts.get(s).replaceable
+            },
+        )
+    };
+    let Some(found) = found else {
+        return;
+    };
+    if game.entity_targeted() {
+        return;
+    }
+    let name = state()
+        .placed
+        .as_ref()
+        .map(|p| p.schematic.palette[usize::from(found.name)].clone());
+    let Some(item) = name.and_then(|name| block_item(game, &name)) else {
+        return;
+    };
+    let Some(slot) = hotbar_slot(game, &item) else {
+        let mut st = state();
+        st.note = short(&item).to_owned();
+        return;
+    };
+    state().note.clear();
+    if slot != game.selected {
+        let _ = game.select_hotbar_slot(slot as u8);
+    }
+    let point = [0, 1, 2].map(|i| f64::from(found.support[i]) + 0.5 + 0.5 * f64::from(found.face[i]));
+    let hit = crate::game::Hit { pos: found.support, face: found.face, point, inside: false };
+    let previous = game.forced_hit.replace(hit);
+    game.remote_use(::mod_api::InteractionAttempt::Press);
+    game.forced_hit = previous;
+    state().place_wait = 5;
+}
+
+/// Pick block: the hotbar slot with the block under the crosshair is selected; in creative
+/// the block is given when the hotbar has none. The line to tell the player.
+pub fn pick(game: &mut crate::game::Game<'_>) -> Option<String> {
+    let (at, index) = state().target?;
+    let name = state().placed.as_ref()?.palette_name(usize::from(index))?;
+    let item = block_item(game, &name)?;
+    let mut slot = hotbar_slot(game, &item);
+    if slot.is_none() && game.creative {
+        let _ = game.native_give(&item, 1);
+        slot = hotbar_slot(game, &item);
+    }
+    match slot {
+        Some(slot) => {
+            let _ = game.select_hotbar_slot(slot as u8);
+            state().note.clear();
+            Some(format!("Picked {} for {} {} {}", short(&item), at[0], at[1], at[2]))
+        }
+        None => {
+            let note = short(&item).to_owned();
+            state().note = note.clone();
+            Some(format!("No {note} in the hotbar"))
+        }
+    }
+}
+
+impl Placed {
+    /// The name of the palette's `index`th block.
+    pub fn palette_name(&self, index: usize) -> Option<String> {
+        self.schematic.palette.get(index).cloned()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Saving: an area of the world as a .litematic
+// ---------------------------------------------------------------------------
+
+/// The largest area a save takes, in blocks.
+pub const MAX_SAVE: i64 = 4_000_000;
+
+/// The lowest and highest corner of an area, and its size.
+pub fn area(a: [i32; 3], b: [i32; 3]) -> ([i32; 3], [i32; 3], [i32; 3]) {
+    let lo = [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])];
+    let hi = [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])];
+    let size = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1];
+    (lo, hi, size)
+}
+
+/// One NBT value, as a .litematic holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Int(i32),
+    Long(i64),
+    Str(String),
+    List(u8, Vec<Value>),
+    Compound(Vec<(String, Value)>),
+    LongArray(Vec<i64>),
+}
+
+impl Value {
+    const fn tag(&self) -> u8 {
+        match self {
+            Value::Int(_) => 3,
+            Value::Long(_) => 4,
+            Value::Str(_) => 8,
+            Value::List(_, _) => 9,
+            Value::Compound(_) => 10,
+            Value::LongArray(_) => 12,
+        }
+    }
+}
+
+/// A position or a size, as Litematica writes it: a compound of `x`, `y` and `z`.
+fn vec3(v: [i32; 3]) -> Value {
+    Value::Compound(vec![
+        ("x".to_owned(), Value::Int(v[0])),
+        ("y".to_owned(), Value::Int(v[1])),
+        ("z".to_owned(), Value::Int(v[2])),
+    ])
+}
+
+fn put_str(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&(text.len() as u16).to_be_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn put_payload(out: &mut Vec<u8>, value: &Value) {
+    match value {
+        Value::Int(v) => out.extend_from_slice(&v.to_be_bytes()),
+        Value::Long(v) => out.extend_from_slice(&v.to_be_bytes()),
+        Value::Str(v) => put_str(out, v),
+        Value::List(tag, items) => {
+            out.push(*tag);
+            out.extend_from_slice(&(items.len() as i32).to_be_bytes());
+            for item in items {
+                put_payload(out, item);
+            }
+        }
+        Value::Compound(items) => {
+            for (name, item) in items {
+                out.push(item.tag());
+                put_str(out, name);
+                put_payload(out, item);
+            }
+            out.push(0);
+        }
+        Value::LongArray(items) => {
+            out.extend_from_slice(&(items.len() as i32).to_be_bytes());
+            for v in items {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+    }
+}
+
+/// The bytes of an uncompressed NBT file whose root compound is `root`.
+pub fn write_nbt(root: &Value) -> Vec<u8> {
+    let mut out = vec![10];
+    put_str(&mut out, "");
+    put_payload(&mut out, root);
+    out
+}
+
+/// The palette indices of a region, packed the way Litematica packs them: `bits` wide each,
+/// running across the longs.
+pub fn pack_states(states: &[u16], palette: usize) -> Vec<i64> {
+    let bits = std::cmp::max(2, (usize::BITS - palette.saturating_sub(1).leading_zeros()) as usize);
+    let mut longs = vec![0i64; (states.len() * bits).div_ceil(64)];
+    for (index, &state) in states.iter().enumerate() {
+        let start = index * bits;
+        let (word, offset) = (start / 64, start % 64);
+        longs[word] |= i64::from(state) << offset;
+        if offset + bits > 64 {
+            longs[word + 1] |= i64::from(state) >> (64 - offset);
+        }
+    }
+    longs
+}
+
+/// A .litematic (uncompressed) of one region, in Litematica's version 6 layout: `palette` is
+/// (block name, properties) with air first, `states` the palette index of every cell,
+/// `(y * size[2] + z) * size[0] + x`. The Java mod reads it with its older schematics.
+pub fn encode(
+    name: &str,
+    author: &str,
+    size: [i32; 3],
+    palette: &[(String, Vec<(String, String)>)],
+    states: &[u16],
+) -> Vec<u8> {
+    let entries: Vec<Value> = palette
+        .iter()
+        .map(|(block, properties)| {
+            let mut entry = vec![("Name".to_owned(), Value::Str(block.clone()))];
+            if !properties.is_empty() {
+                entry.push((
+                    "Properties".to_owned(),
+                    Value::Compound(
+                        properties
+                            .iter()
+                            .map(|(k, v)| (k.clone(), Value::Str(v.clone())))
+                            .collect(),
+                    ),
+                ));
+            }
+            Value::Compound(entry)
+        })
+        .collect();
+    let region = Value::Compound(vec![
+        ("Position".to_owned(), vec3([0, 0, 0])),
+        ("Size".to_owned(), vec3(size)),
+        ("BlockStatePalette".to_owned(), Value::List(10, entries)),
+        ("BlockStates".to_owned(), Value::LongArray(pack_states(states, palette.len()))),
+        ("TileEntities".to_owned(), Value::List(10, Vec::new())),
+        ("Entities".to_owned(), Value::List(10, Vec::new())),
+        ("PendingBlockTicks".to_owned(), Value::List(10, Vec::new())),
+        ("PendingFluidTicks".to_owned(), Value::List(10, Vec::new())),
+    ]);
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let volume = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
+    let blocks = i32::try_from(states.iter().filter(|state| **state != 0).count()).unwrap_or(i32::MAX);
+    let metadata = Value::Compound(vec![
+        ("Name".to_owned(), Value::Str(name.to_owned())),
+        ("Author".to_owned(), Value::Str(author.to_owned())),
+        ("Description".to_owned(), Value::Str(String::new())),
+        ("RegionCount".to_owned(), Value::Int(1)),
+        ("TotalVolume".to_owned(), Value::Int(volume)),
+        ("TotalBlocks".to_owned(), Value::Int(blocks)),
+        ("TimeCreated".to_owned(), Value::Long(millis)),
+        ("TimeModified".to_owned(), Value::Long(millis)),
+        ("EnclosingSize".to_owned(), vec3(size)),
+    ]);
+    write_nbt(&Value::Compound(vec![
+        ("MinecraftDataVersion".to_owned(), Value::Int(3953)),
+        ("Version".to_owned(), Value::Int(6)),
+        ("SubVersion".to_owned(), Value::Int(1)),
+        ("Metadata".to_owned(), metadata),
+        ("Regions".to_owned(), Value::Compound(vec![(name.to_owned(), region)])),
+    ]))
+}
+
+/// The area between two corners as a .litematic (uncompressed): its size, or why not.
+pub fn capture(
+    game: &crate::game::Game<'_>,
+    name: &str,
+    a: [i32; 3],
+    b: [i32; 3],
+) -> Result<([i32; 3], Vec<u8>), String> {
+    let (lo, _, size) = area(a, b);
+    let total = i64::from(size[0]) * i64::from(size[1]) * i64::from(size[2]);
+    if total > MAX_SAVE {
+        return Err(format!("{total} blocks is more than the {MAX_SAVE} a save takes"));
+    }
+    let facts = game.res.facts();
+    let registry = game.pack.assets.registry;
+    let mut palette: Vec<(String, Vec<(String, String)>)> = vec![("minecraft:air".to_owned(), Vec::new())];
+    let mut index_of: HashMap<(String, Vec<(String, String)>), u16> = HashMap::new();
+    let mut states: Vec<u16> = Vec::with_capacity(total as usize);
+    for y in 0..size[1] {
+        for z in 0..size[2] {
+            for x in 0..size[0] {
+                let at = [lo[0] + x, lo[1] + y, lo[2] + z];
+                let state = game.world.block(at[0], at[1], at[2]);
+                if !game.world.loaded(at[0], at[2]) || facts.is_air(state) {
+                    states.push(0);
+                    continue;
+                }
+                let Some(known) = registry.state(state) else {
+                    states.push(0);
+                    continue;
+                };
+                let key = (
+                    known.name.clone(),
+                    known.properties.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                );
+                let next = palette.len();
+                let index = *index_of.entry(key.clone()).or_insert_with(|| {
+                    palette.push(key);
+                    next as u16
+                });
+                states.push(index);
+            }
+        }
+    }
+    Ok((size, encode(name, "Litematica Lite", size, &palette, &states)))
+}
+
+/// Writes `bytes` as a gzipped .litematic at `path`.
+pub fn save_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let file = std::fs::File::create(path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    gz.write_all(bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    gz.finish().map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// Saves the area between the two corners as `name`.litematic in the schematics folder: the
+/// line to tell the player.
+pub fn save(game: &crate::game::Game<'_>, name: &str) -> Result<String, String> {
+    let name = safe_name(name).ok_or("that name is not allowed")?;
+    // One lock at a time: two guards in one expression would deadlock on the second.
+    let first = state().corner1;
+    let second = state().corner2;
+    let (Some(a), Some(b)) = (first, second) else {
+        return Err("set both corners first: /schem pos1 and /schem pos2".into());
+    };
+    let (size, bytes) = capture(game, &name, a, b)?;
+    let folder = folder();
+    std::fs::create_dir_all(&folder).map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
+    let path = folder.join(format!("{name}.litematic"));
+    save_file(&path, &bytes)?;
+    Ok(format!(
+        "Saved {name}: {}x{}x{} to {}",
+        size[0],
+        size[1],
+        size[2],
+        path.display()
+    ))
+}
+
+/// The twelve edges of the area between two corners, for the selection box.
+pub fn area_edges(a: [i32; 3], b: [i32; 3]) -> [([f64; 3], [f64; 3]); 12] {
+    let (lo, hi, _) = area(a, b);
+    let (lo, hi) = (
+        [f64::from(lo[0]) - 0.01, f64::from(lo[1]) - 0.01, f64::from(lo[2]) - 0.01],
+        [f64::from(hi[0]) + 1.01, f64::from(hi[1]) + 1.01, f64::from(hi[2]) + 1.01],
+    );
+    let p = |x: usize, y: usize, z: usize| [[lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]];
+    [
+        (p(0, 0, 0), p(1, 0, 0)),
+        (p(0, 1, 0), p(1, 1, 0)),
+        (p(0, 0, 1), p(1, 0, 1)),
+        (p(1, 0, 1), p(0, 1, 1)),
+        (p(0, 1, 1), p(0, 0, 1)),
+        (p(0, 0, 0), p(0, 1, 0)),
+        (p(1, 0, 0), p(1, 1, 0)),
+        (p(1, 0, 1), p(1, 1, 1)),
+        (p(0, 1, 1), p(0, 1, 0)),
+        (p(0, 0, 0), p(0, 0, 1)),
+        (p(1, 0, 0), p(1, 0, 1)),
+        (p(1, 1, 0), p(1, 1, 1)),
+    ]
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::*;
+
+    fn schematic() -> Schematic {
+        Schematic {
+            name: "t".into(),
+            palette: vec!["minecraft:stone".into(), "minecraft:oak_stairs".into()],
+            properties: vec![Vec::new(), vec![("facing".into(), "north".into())]],
+            blocks: vec![
+                Block { pos: [0, 0, 0], name: 0 },
+                Block { pos: [1, 0, 0], name: 1 },
+                Block { pos: [1, 1, 0], name: 0 },
+            ],
+            min: [0, 0, 0],
+            size: [2, 2, 1],
+        }
+    }
+
+    #[test]
+    fn a_written_schematic_reads_back() {
+        let size = [3, 2, 2];
+        let palette = vec![
+            ("minecraft:air".to_owned(), Vec::new()),
+            ("minecraft:stone".to_owned(), Vec::new()),
+            (
+                "minecraft:oak_stairs".to_owned(),
+                vec![("facing".to_owned(), "north".to_owned()), ("half".to_owned(), "bottom".to_owned())],
+            ),
+        ];
+        // Every cell, with the stairs in the far corner (index 11).
+        let states: Vec<u16> = (0..12).map(|i| if i == 11 { 2 } else { i % 2 }).collect();
+        let bytes = encode("Round trip", "tests", size, &palette, &states);
+        let read = parse("Round trip", &bytes).unwrap();
+        assert_eq!(read.size, size);
+        // The palette it reads has no air in it.
+        assert_eq!(read.palette, vec!["minecraft:stone", "minecraft:oak_stairs"]);
+        assert_eq!(read.properties[1], palette[2].1);
+        assert_eq!(read.blocks.len(), states.iter().filter(|s| **s != 0).count());
+        let stairs = read.blocks.iter().find(|b| read.palette[usize::from(b.name)] == "minecraft:oak_stairs").unwrap();
+        assert_eq!(stairs.pos, [2, 1, 1]);
+        // Cell 0 is air; the stone next to it is the second cell of the bottom row.
+        assert!(read.blocks.iter().all(|b| b.pos != [0, 0, 0]));
+        let stone = read.blocks.iter().find(|b| b.pos == [1, 0, 0]).unwrap();
+        assert_eq!(read.palette[usize::from(stone.name)], "minecraft:stone");
+    }
+
+    #[test]
+    fn states_pack_across_the_longs() {
+        // Five bits an entry: the third starts in the second long.
+        let states: Vec<u16> = (0..40).map(|i| (i % 29) as u16).collect();
+        let longs = pack_states(&states, 29);
+        assert_eq!(longs.len(), 4);
+        for (index, state) in states.iter().enumerate() {
+            assert_eq!(entry(&longs, 5, index), u64::from(*state));
+        }
+        // Two entries still take two bits each.
+        assert_eq!(pack_states(&[1, 2, 3], 3).len(), 1);
+    }
+
+    #[test]
+    fn easy_place_takes_the_first_block_along_the_ray() {
+        let placed = Placed::new(schematic());
+        let origin = [10, 64, 10];
+        let eye = [11.5, 65.5, 12.5];
+        let dir = [0.0, 0.0, -1.0];
+        let solid = |at: [i32; 3]| at == [10, 64, 10] || at == [11, 64, 10];
+        // Looking at the upper stone from the south: nothing is in its way, and the block
+        // below supports it.
+        let found = place_target(&placed, origin, None, eye, dir, 4.5, |_| true, solid).unwrap();
+        assert_eq!(found.at, [11, 65, 10]);
+        assert_eq!(found.name, 0);
+        assert_eq!(found.support, [11, 64, 10]);
+        assert_eq!(found.face, [0, 1, 0]);
+        // The ray along the lower row, with only the stairs still to place: it is clicked on
+        // the face of the block the ray comes in through.
+        let low = [11.5, 64.5, 12.5];
+        let found = place_target(&placed, origin, None, low, dir, 4.5, |at| at == [11, 64, 10], |_| true).unwrap();
+        assert_eq!(found.at, [11, 64, 10]);
+        assert_eq!(found.name, 1);
+        assert_eq!(found.support, [11, 64, 11]);
+        assert_eq!(found.face, [0, 0, -1]);
+        // With nothing but the stone beside the stairs to place against, it is clicked there.
+        let found = place_target(&placed, origin, None, low, dir, 4.5, |at| at == [11, 64, 10], solid).unwrap();
+        assert_eq!(found.support, [10, 64, 10]);
+        assert_eq!(found.face, [1, 0, 0]);
+        // A layer shows only its own blocks; out of reach is out of reach.
+        assert!(place_target(&placed, origin, Some(64), eye, dir, 4.5, |_| true, solid).is_none());
+        assert!(place_target(&placed, origin, None, eye, dir, 1.0, |_| true, solid).is_none());
+        // With nothing to place against, nothing is placed.
+        assert!(place_target(&placed, origin, None, eye, dir, 4.5, |_| true, |_| false).is_none());
+    }
+
+    #[test]
+    fn corners_make_an_area() {
+        let (lo, hi, size) = area([3, 70, -2], [1, 64, 5]);
+        assert_eq!((lo, hi, size), ([1, 64, -2], [3, 70, 5], [3, 7, 8]));
+        assert_eq!(area_edges([0, 0, 0], [0, 0, 0]).len(), 12);
+    }
+
+    #[test]
+    fn the_new_commands_parse() {
+        assert_eq!(parse_command(&["menu"]), Ok(Command::Menu));
+        assert_eq!(parse_command(&["save", "my", "house"]), Ok(Command::Save("my house".into())));
+        assert_eq!(parse_command(&["pos1"]), Ok(Command::Corner(1)));
+        assert_eq!(parse_command(&["easy", "on"]), Ok(Command::Easy(Some(true))));
+        assert_eq!(parse_command(&["easy"]), Ok(Command::Easy(None)));
+        assert!(parse_command(&["easy", "maybe"]).is_err());
+        assert_eq!(parse_command(&["pick"]), Ok(Command::Pick));
+        assert!(parse_command(&["save"]).is_err());
     }
 }

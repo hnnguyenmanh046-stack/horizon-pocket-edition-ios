@@ -1,4 +1,5 @@
-// /schem: loads a .litematic from the game's schematics folder and moves it about.
+// /schem: loads a .litematic from the game's schematics folder, moves it about, saves an area
+// and opens the main menu.
 fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran: &mut bool) {
     use crate::game::litematica_lite as m;
     let words: Vec<&str> = command.split_whitespace().collect();
@@ -23,15 +24,8 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
         return;
     }
     if words.get(1) == Some(&"menu") {
-        if let Some(i) = game
-            .settings
-            .mods
-            .installed
-            .iter()
-            .position(|row| row.id == m::ID)
-        {
-            game.native_settings_refresh(i);
-            game.open_options_at(false, horizon_client::options_ui::Page::NativeMod(i));
+        if !crate::game::litematica_lite_menu::open(game) {
+            game.native_chat("The menu opens over the world: close what is open and try again.");
         }
         return;
     }
@@ -155,6 +149,49 @@ fn litematica_lite_command(game: &mut crate::game::Game<'_>, command: &str, ran:
                 }
             }
         }
+        m::Command::Menu => {
+            if !crate::game::litematica_lite_menu::open(game) {
+                say.push("The menu opens over the world: close what is open and try again.".into());
+            }
+        }
+        m::Command::Corner(which) => {
+            // The block under the crosshair when there is one, else the block at the feet.
+            let at = game
+                .pick()
+                .map(|hit| hit.pos)
+                .or_else(|| game.native_player().map(|p| m::feet([p.x, p.y, p.z])));
+            match at {
+                None => say.push("Aim at a block first.".into()),
+                Some(at) => {
+                    let mut st = m::state();
+                    if which == 1 {
+                        st.corner1 = Some(at);
+                    } else {
+                        st.corner2 = Some(at);
+                    }
+                    say.push(format!("Corner {which} is {} {} {}", at[0], at[1], at[2]));
+                }
+            }
+        }
+        m::Command::Save(name) => match m::save(game, &name) {
+            Ok(line) => say.push(line),
+            Err(e) => say.push(format!("Cannot save: {e}")),
+        },
+        m::Command::Easy(want) => {
+            let mut st = m::state();
+            st.easy_place = want.unwrap_or(!st.easy_place);
+            let on = st.easy_place;
+            st.note.clear();
+            say.push(if on {
+                "Easy place on: hold the use key while looking at a ghost block".into()
+            } else {
+                "Easy place off".to_owned()
+            });
+        }
+        m::Command::Pick => match m::pick(game) {
+            Some(line) => say.push(line),
+            None => say.push("Look at a ghost block of the schematic first.".into()),
+        },
     }
     for line in say {
         game.native_chat(&line);

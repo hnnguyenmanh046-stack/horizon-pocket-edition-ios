@@ -17,16 +17,21 @@ static GLIDE: AtomicBool = AtomicBool::new(false);
 static DOWN: AtomicBool = AtomicBool::new(false);
 static FLY_MULT: AtomicU32 = AtomicU32::new(0);
 static SPEED_MULT: AtomicU32 = AtomicU32::new(0);
-// The modules added in 0.7.0: Jesus, Flying boat, High jump, Air jump,
-// Fast climb and Anti void, plus the jump-key edge and the anti-void memory.
+// The modules added in 0.7.0: Jesus, High jump, Air jump, Fast climb and
+// Anti void, plus the jump-key edge and the anti-void memory.
 static JESUS: AtomicBool = AtomicBool::new(false);
-static BOAT: AtomicBool = AtomicBool::new(false);
 static HIGHJUMP: AtomicBool = AtomicBool::new(false);
 static AIRJUMP: AtomicBool = AtomicBool::new(false);
 static FASTCLIMB: AtomicBool = AtomicBool::new(false);
 static ANTIVOID: AtomicBool = AtomicBool::new(false);
 static UP_PREV: AtomicBool = AtomicBool::new(false);
 static LAST_GROUND: Mutex<Option<[f64; 3]>> = Mutex::new(None);
+// The modules added in 0.8.0: Spider (climb walls) and Strafe (keep the
+// speed in the air). The flying boat moves the boat itself, not this body.
+static SPIDER: AtomicBool = AtomicBool::new(false);
+static STRAFE: AtomicBool = AtomicBool::new(false);
+static SPIDER_SPEED: AtomicU32 = AtomicU32::new(0);
+static STRAFE_SPEED: AtomicU32 = AtomicU32::new(0);
 
 /// The fields of the player's body the modules change.
 pub struct Body<'a> {
@@ -41,8 +46,8 @@ pub struct Body<'a> {
     pub moving: bool,
     /// The player's body is in water (`fluids.was_touching_water`).
     pub in_water: bool,
-    /// The player is sitting in a boat (`fluids.boat.is_some()`).
-    pub on_boat: bool,
+    /// The player's body is against a wall (`ground.horizontal_collision`).
+    pub horizontal_collision: bool,
     /// The block under the feet is a ladder or vine (`on_climbable`).
     pub climbing: bool,
     /// The player's position, written back by Anti void.
@@ -124,16 +129,21 @@ pub fn body(b: Body<'_>) {
             *b.vz *= 1.4;
         }
     }
-    // Flying boat: hold jump to rise, hold sneak to sink, neither to hover.
-    if BOAT.load(Relaxed) && b.on_boat && !fly && !noclip {
-        *b.vy = if UP.load(Relaxed) {
-            0.4
-        } else if DOWN.load(Relaxed) {
-            -0.4
-        } else {
-            0.0
-        };
-        *b.fall_distance = 0.0;
+    // Spider: a wall in the way lifts you.
+    if SPIDER.load(Relaxed) && b.horizontal_collision && !fly && !noclip && !b.in_water {
+        let speed = f64::from(f32::from_bits(SPIDER_SPEED.load(Relaxed)));
+        if *b.vy < speed {
+            *b.vy = speed;
+        }
+    }
+    // Strafe: in the air the speed stays where it is set, in the direction of the motion.
+    if STRAFE.load(Relaxed) && !fly && !noclip && !b.on_ground && b.moving {
+        let now = (*b.vx * *b.vx + *b.vz * *b.vz).sqrt();
+        if now > 1e-4 {
+            let k = f64::from(f32::from_bits(STRAFE_SPEED.load(Relaxed))) / now;
+            *b.vx *= k;
+            *b.vz *= k;
+        }
     }
     // High jump and Air jump share the jump key's rising edge.
     let up_now = UP.load(Relaxed);
@@ -211,18 +221,24 @@ pub fn set(
 /// The settings of the modules added in 0.7.0, for the next motion ticks.
 pub fn set_extra(
     jesus: bool,
-    boat: bool,
     high_jump: bool,
     air_jump: bool,
     fast_climb: bool,
     anti_void: bool,
 ) {
     JESUS.store(jesus, Relaxed);
-    BOAT.store(boat, Relaxed);
     HIGHJUMP.store(high_jump, Relaxed);
     AIRJUMP.store(air_jump, Relaxed);
     FASTCLIMB.store(fast_climb, Relaxed);
     ANTIVOID.store(anti_void, Relaxed);
+}
+
+/// The settings of the modules added in 0.8.0, for the next motion ticks.
+pub fn set_advanced(spider: bool, spider_speed: f32, strafe: bool, strafe_speed: f32) {
+    SPIDER.store(spider, Relaxed);
+    SPIDER_SPEED.store(spider_speed.to_bits(), Relaxed);
+    STRAFE.store(strafe, Relaxed);
+    STRAFE_SPEED.store(strafe_speed.to_bits(), Relaxed);
 }
 
 
@@ -235,10 +251,10 @@ mod tests {
         let mut fl = false;
         let (mut fs, mut sp, mut fd, mut vx, mut vy, mut vz) = (0.05f32, false, 5.0f64, 0.0, 0.0, 0.0);
         set(true, false, true, false, 3.0, 1.6, false, false);
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
         assert!(fl && fd == 0.0 && (fs - 0.15).abs() < 1e-6);
         set(false, false, false, false, 3.0, 1.6, false, false);
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
         assert!(!fl && (fs - 0.05).abs() < 1e-6);
     }
 
@@ -248,14 +264,14 @@ mod tests {
         let (mut fs, mut sp, mut fd, mut vx, mut vy, mut vz) = (0.05f32, false, 3.0f64, 0.0, -0.5, 0.0);
         set(false, false, false, false, 3.0, 1.6, false, false);
         set_more(true, true, false, false);
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
         assert!(vy > 0.3 && fd == 0.0);
         set_more(false, false, true, false);
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
         assert_eq!(vy, 0.0);
         set_more(false, false, false, true);
         vy = -1.0;
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
         assert!(vy > -0.6 && vy < 0.0);
         set_more(false, false, false, false);
     }
@@ -265,36 +281,40 @@ mod tests {
         let mut fl = false;
         let (mut fs, mut sp, mut fd, mut vx, mut vy, mut vz) = (0.05f32, false, 0.0f64, 0.0, 0.0, 0.0);
         set(false, false, false, true, 3.0, 1.6, true, false);
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
         assert!(sp && vy < -0.3);
         set(false, false, false, false, 3.0, 1.6, true, false);
         vy = 0.0;
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut 0.0, py: &mut 64.0, pz: &mut 0.0 });
         assert!(!sp && vy == 0.0);
     }
 
     #[test]
-    fn jesus_floats_and_the_boat_climbs() {
+    fn jesus_floats_and_the_wall_climbs() {
         let mut fl = false;
         let (mut fs, mut sp, mut fd, mut vx, mut vy, mut vz) = (0.05f32, false, 2.0f64, 1.0, -0.5, 0.0);
         let (mut px, mut py, mut pz) = (0.0f64, 64.0, 0.0f64);
         set(false, false, false, false, 3.0, 1.6, false, false);
         set_more(false, false, false, false);
-        set_extra(true, false, false, false, false, false);
+        set_extra(true, false, false, false, false);
         // In water, falling stops at the surface and the swim gets faster.
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: true, in_water: true, on_boat: false, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: true, in_water: true, horizontal_collision: false, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
         assert_eq!(vy, 0.0);
         assert!((vx - 1.4).abs() < 1e-9);
-        // In a boat, no key hovers, jump climbs.
-        set_extra(false, true, false, false, false, false);
+        // Spider: against a wall the body climbs; Strafe: in the air it keeps its speed.
+        set_extra(false, false, false, false, false);
+        set_advanced(true, 0.2, true, 0.28);
         vy = -0.5;
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: true, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
-        assert_eq!(vy, 0.0);
-        set_more(true, false, false, false);
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: true, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
-        assert!(vy > 0.3);
-        set_more(false, false, false, false);
-        set_extra(false, false, false, false, false, false);
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: true, in_water: false, horizontal_collision: true, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
+        assert!((vy - 0.2).abs() < 1e-6);
+        assert!((vx - 0.28).abs() < 1e-6);
+        // With no wall and the feet on the ground, neither applies.
+        vy = -0.5;
+        vx = 0.1;
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: true, moving: true, in_water: false, horizontal_collision: false, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
+        assert_eq!(vy, -0.5);
+        assert!((vx - 0.1).abs() < 1e-9);
+        set_advanced(false, 0.2, false, 0.28);
     }
 
     #[test]
@@ -303,17 +323,17 @@ mod tests {
         let (mut fs, mut sp, mut fd, mut vx, mut vy, mut vz) = (0.05f32, false, 0.0f64, 0.0, -1.0, 0.0);
         let (mut px, mut py, mut pz) = (10.0f64, 70.0, -3.0f64);
         set(false, false, false, false, 3.0, 1.6, false, false);
-        set_extra(false, false, false, false, false, true);
+        set_extra(false, false, false, false, true);
         // Standing records the spot.
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: true, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: true, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
         // Falling out of the world teleports back to it.
         py = -60.0;
         vy = -1.0;
-        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, on_boat: false, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
+        body(Body { flying: &mut fl, flying_speed: &mut fs, spectator: &mut sp, fall_distance: &mut fd, vx: &mut vx, vy: &mut vy, vz: &mut vz, on_ground: false, moving: false, in_water: false, horizontal_collision: false, climbing: false, px: &mut px, py: &mut py, pz: &mut pz });
         assert_eq!(px, 10.0);
         assert_eq!(py, 71.0);
         assert_eq!(pz, -3.0);
         assert_eq!(vy, 0.0);
-        set_extra(false, false, false, false, false, false);
+        set_extra(false, false, false, false, false);
     }
 }

@@ -12,6 +12,27 @@ fn litematica_lite_render(
     }
     let mut st = m::state();
     st.hint.clear();
+    st.target = None;
+    // The area a save takes, once both of its corners are set.
+    if let (Some(a), Some(b)) = (st.corner1, st.corner2) {
+        let lines: Vec<mod_api::WorldLine> = m::area_edges(a, b)
+            .into_iter()
+            .map(|(from, to)| {
+                mod_api::WorldLine::new(
+                    from,
+                    to,
+                    0xFF46_CFFA,
+                    2.0,
+                    if st.through {
+                        mod_api::WorldDepth::ThroughWalls
+                    } else {
+                        mod_api::WorldDepth::Tested
+                    },
+                )
+            })
+            .collect();
+        let _ = draw.lines(&lines);
+    }
     let Some(placed) = st.placed.as_ref().filter(|_| st.shown) else {
         return;
     };
@@ -29,6 +50,8 @@ fn litematica_lite_render(
     let scheme = &placed.schematic;
     let room = draw.schematic_room();
     let mut overview = st.full && (scheme.blocks.len() > 65536 || st.simplified && st.layer.is_none());
+    // The ghost block under the crosshair, for pick block; the hint shows it only when it is on.
+    let mut picked: Option<([i32; 3], u16)>;
     let (hint, reduced) = loop {
         let mut found = Vec::new();
         let mut tiles = Vec::new();
@@ -94,13 +117,14 @@ fn litematica_lite_render(
             found.reverse();
         }
         let mut target = None;
-        if let Some((eye, dir)) = aim.filter(|_| st.hints) {
+        if let Some((eye, dir)) = aim {
             target = found
                 .iter()
                 .filter(|v| v.3 != 0)
                 .filter_map(|&(_, at, idx, color)| Some((m::ray_cell(eye, dir, at)?, at, idx, color)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
         }
+        picked = target.map(|(_, at, idx, _)| (at, idx as u16));
         let usage = draw.usage();
         let mut room = room;
         let line_limit = usage.line_capacity.saturating_sub(usage.lines) as usize;
@@ -148,7 +172,7 @@ fn litematica_lite_render(
         let mut pending = if overview { 3 * found.len() } else { 0 };
         let mut detailed = room.saturating_sub(pending);
         for &(_, at, i, color) in &found {
-            let highlighted = target.is_some_and(|t| t.1 == at);
+            let highlighted = st.hints && target.is_some_and(|t| t.1 == at);
             let wrong = color != 0 && color != m::MISSING;
             let mut fallback = st.mode == 2;
             if let Some((full, mesh)) = models.get(&i) {
@@ -258,7 +282,8 @@ fn litematica_lite_render(
         if !lines.is_empty() {
             let _ = draw.lines(&lines);
         }
-        let hint = if let Some((_, [x, y, z], idx, color)) = target {
+        let hint = match target {
+            Some((_, [x, y, z], idx, color)) if st.hints => {
             let props = scheme.properties[idx]
                 .iter()
                 .filter(|(k, _)| m::placement_key(k))
@@ -276,11 +301,12 @@ fn litematica_lite_render(
                 "{action}: {} {props} | {x} {y} {z}",
                 m::short(&scheme.palette[idx])
             )
-        } else {
-            String::new()
+            }
+            _ => String::new(),
         };
         break (hint, overview || overflow);
     };
     st.hint = hint;
     st.simplified = reduced;
+    st.target = picked;
 }

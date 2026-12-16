@@ -5,6 +5,9 @@ fn litematica_lite_listed(mods: &mut Vec<crate::game::native_hooks::NativeMod>) 
         id: m::ID.into(),
         title: format!("{} {}", m::NAME, m::VERSION),
         description: m::DESCRIPTION.into(),
-        keys: Vec::new(),
+        keys: vec![
+            ["menu".into(), format!("{} menu", m::NAME), m::MENU_KEY.into()],
+            ["pick".into(), format!("{} pick block", m::NAME), m::PICK_KEY.into()],
+        ],
     });
 }
