@@ -427,7 +427,7 @@ mod game {
                 self.world.solid.insert(at);
                 self.place_hold_face.get_or_insert(self.aim_face);
             }
-            let _ = litematica_lite::easy_place_restore(self, true);
+            litematica_lite::easy_place_restore(self);
         }
         fn pick(&self) -> Option<Hit> {
             self.pick.map(|pos| Hit {

@@ -216,9 +216,9 @@ bindings = [
 [[injection]]
 id = "easy_place_restore"
 kind = "RETURN"
-target = "horizon_client::game::remote::Game<'_>::remote_use_item_on"
+target = "horizon_client::game::remote::Game<'_>::remote_use"
 helper = "easy_place_restore.rs"
 bindings = [
   { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
-  { name = "value", ty = "bool", value = "$value" },
+  { name = "value", ty = "()", value = "$value" },
 ]

@@ -1409,13 +1409,12 @@ pub fn easy_place_before(game: &mut crate::game::Game<'_>, hand: horizon_client:
 
 /// Restore the look and ray after the real interaction has returned.
 #[cfg(not(test))]
-pub fn easy_place_restore(game: &mut crate::game::Game<'_>, value: bool) -> bool {
+pub fn easy_place_restore(game: &mut crate::game::Game<'_>) {
     let restore = state().easy_restore.take();
     if let Some((yaw, pitch, hit)) = restore {
         let _ = game.set_local_rotation(yaw, pitch);
         game.forced_hit = hit;
     }
-    value
 }
 
 /// The smoke harness models the placement decision without the full game placement engine.
@@ -1442,14 +1441,13 @@ pub fn easy_place_before(game: &mut crate::game::Game<'_>, hand: horizon_client:
     state().easy_restore = Some((game.yaw, game.pitch, old_hit));
 }
 #[cfg(test)]
-pub fn easy_place_restore(game: &mut crate::game::Game<'_>, value: bool) -> bool {
+pub fn easy_place_restore(game: &mut crate::game::Game<'_>) {
     if let Some((yaw, pitch, hit)) = state().easy_restore.take() { game.yaw = yaw; game.pitch = pitch; game.forced_hit = hit; }
-    value
 }
 
 /// Tick hook retained for the menu; placements are driven by the actual use-key action.
 pub fn tick(game: &mut crate::game::Game<'_>) {
-    if state().easy_restore.is_some() { let _ = easy_place_restore(game, true); }
+    if state().easy_restore.is_some() { easy_place_restore(game); }
 }
 
 /// Pick block: the hotbar slot with the block under the crosshair is selected; in creative
