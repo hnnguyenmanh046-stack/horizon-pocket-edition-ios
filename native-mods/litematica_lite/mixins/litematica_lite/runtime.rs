@@ -8,7 +8,7 @@ use std::sync::Mutex;
 /// The mod's id: its row in Options > Mods.
 pub const ID: &str = "litematica_lite";
 pub const NAME: &str = "Litematica Lite";
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.4.1";
 pub const DESCRIPTION: &str =
     "Schematic preview, easy place, pick block, saving and a main menu (M). Red = wrong block, orange = wrong orientation.";
 
@@ -474,8 +474,6 @@ pub struct State {
     pub easy_place: bool,
     /// How far easy place reaches, in blocks.
     pub reach: f32,
-    /// Ticks until easy place may place again.
-    pub place_wait: u32,
     /// The ghost block under the crosshair: where it is, and its palette index.
     pub target: Option<([i32; 3], u16)>,
     /// The block easy place wanted and did not find in the hotbar, for the HUD.
@@ -485,6 +483,8 @@ pub struct State {
     pub corner2: Option<[i32; 3]>,
     /// The name the next save writes.
     pub save_name: String,
+    /// Rotation and forced hit temporarily installed around one intercepted use.
+    pub easy_restore: Option<(f32, f32, Option<crate::game::Hit>)>,
 }
 
 pub static STATE: Mutex<State> = Mutex::new(State {
@@ -503,12 +503,12 @@ pub static STATE: Mutex<State> = Mutex::new(State {
     summary: String::new(),
     easy_place: false,
     reach: 4.5,
-    place_wait: 0,
     target: None,
     note: String::new(),
     corner1: None,
     corner2: None,
     save_name: String::new(),
+    easy_restore: None,
 });
 
 pub const MIN_RADIUS: i32 = 4;
@@ -1324,79 +1324,132 @@ fn hotbar_slot(game: &crate::game::Game<'_>, item: &str) -> Option<usize> {
     (0..9).find(|&i| game.stack_in(i).is_some_and(|s| *s.item == *item))
 }
 
-/// Once a tick: easy place. With the use key held, the nearest block the schematic wants along
-/// the look ray is placed with the item from the hotbar, without turning the player: the
-/// block face to click on is given to the game for the one use.
-pub fn tick(game: &mut crate::game::Game<'_>) {
-    if !game.native_on(ID) {
-        return;
-    }
-    let (easy, reach, wait) = {
-        let mut st = state();
-        st.place_wait = st.place_wait.saturating_sub(1);
-        (st.easy_place, st.reach, st.place_wait)
-    };
-    if !easy || wait > 0 || game.screen != crate::game::Screen::Playing {
-        return;
-    }
-    if !game.native_mapping("key.use").is_some_and(|(down, _)| down) {
-        return;
-    }
-    let Some((eye, dir)) = aim(game) else {
-        return;
-    };
-    let found = {
+/// Select and aim a schematic placement immediately before the game's own use action.
+#[cfg(not(test))]
+pub fn easy_place_before(game: &mut crate::game::Game<'_>, hand: horizon_client::first_person::Hand) {
+    if hand != horizon_client::first_person::Hand::Main { return; }
+    let (enabled, reach) = {
         let st = state();
-        let Some(placed) = st.placed.as_ref().filter(|_| st.shown) else {
-            return;
-        };
+        (st.easy_place, st.reach)
+    };
+    if !enabled || !game.native_on(ID) || game.screen != crate::game::Screen::Playing || game.native_player().is_none() {
+        return;
+    }
+    let Some((eye, dir)) = game.aim() else { return };
+    let target = {
+        let st = state();
+        let Some(placed) = st.placed.as_ref().filter(|_| st.shown) else { return };
         let facts = game.res.facts();
-        let world = &game.world;
         place_target(
-            placed,
-            st.origin,
-            st.layer,
-            eye,
-            dir,
-            f64::from(reach),
-            |at| {
-                let s = world.block(at[0], at[1], at[2]);
-                facts.is_air(s) || facts.get(s).replaceable
-            },
-            |at| {
-                let s = world.block(at[0], at[1], at[2]);
-                !facts.is_air(s) && !facts.get(s).replaceable
-            },
+            placed, st.origin, st.layer, eye, dir, f64::from(reach),
+            |at| { let id = game.world.block(at[0], at[1], at[2]); facts.is_air(id) || facts.get(id).replaceable },
+            |at| { let id = game.world.block(at[0], at[1], at[2]); !facts.is_air(id) && !facts.get(id).replaceable },
         )
     };
-    let Some(found) = found else {
-        return;
+    let Some(target) = target else { return };
+    if game.entity_targeted() { return; }
+    let wanted = {
+        let st = state();
+        let Some(placed) = st.placed.as_ref() else { return };
+        (placed.schematic.palette[usize::from(target.name)].clone(), placed.schematic.properties[usize::from(target.name)].clone())
     };
-    if game.entity_targeted() {
-        return;
-    }
-    let name = state()
-        .placed
-        .as_ref()
-        .map(|p| p.schematic.palette[usize::from(found.name)].clone());
-    let Some(item) = name.and_then(|name| block_item(game, &name)) else {
-        return;
-    };
+    let Some(item) = block_item(game, &wanted.0) else { return };
     let Some(slot) = hotbar_slot(game, &item) else {
-        let mut st = state();
-        st.note = short(&item).to_owned();
+        state().note = short(&item).to_owned();
         return;
     };
-    state().note.clear();
-    if slot != game.selected {
-        let _ = game.select_hotbar_slot(slot as u8);
+    let (old_yaw, old_pitch) = (game.yaw, game.pitch);
+    let old_hit = game.forced_hit;
+    let face = target.face;
+    let mut center = target.support.map(|v| f64::from(v) + 0.5);
+    for axis in 0..3 { if face[axis] != 0 { center[axis] = f64::from(target.support[axis]) + if face[axis] > 0 { 1.0 } else { 0.0 }; } }
+    let mut points = vec![center];
+    // Placement half-properties read the hit height on a side face. The other coordinate
+    // stays centred; checking both halves and the centre covers slabs, stairs and trapdoors.
+    if face[1] == 0 {
+        for y in [0.12, 0.88] { let mut p = center; p[1] = f64::from(target.support[1]) + y; points.push(p); }
     }
+    let current_interaction = game.interaction_rotation();
+    let touch_rotation = (current_interaction != (game.yaw, game.pitch)).then_some(current_interaction);
+    let mut solution = None;
+    'search: for yaw_step in 0..16 {
+        let yaw = yaw_step as f32 * 22.5 - 180.0;
+        for pitch_step in [0, -1, 1, -2, 2, -3, 3, -4, 4, -5, 5, -6, 6] {
+            let pitch = pitch_step as f32 * 15.0;
+            let (yaw, pitch) = touch_rotation.unwrap_or((yaw, pitch));
+            for &point in &points {
+                let ctx = horizon_world::level::PlaceContext {
+                    clicked_pos: horizon_core::position::BlockPos::new(target.support[0], target.support[1], target.support[2]),
+                    face: horizon_core::geometry::Direction::ALL[match face { [0, -1, 0] => 0, [0, 1, 0] => 1, [0, 0, -1] => 2, [0, 0, 1] => 3, [-1, 0, 0] => 4, [1, 0, 0] => 5, _ => 1 }],
+                    hit: horizon_core::geometry::Vec3::new(point[0], point[1], point[2]),
+                    inside: false, yaw, pitch, sneaking: false, item: item.to_string(),
+                    can_use_game_master_blocks: game.can_use_game_master_blocks(),
+                };
+                let preview = game.with_level(|behaviours, level, ticks| behaviours.placement_preview(level, ticks, &ctx));
+                let Some(preview) = preview else { continue };
+                if [preview.pos.x, preview.pos.y, preview.pos.z] != target.at { continue; }
+                let Some(state) = game.pack.assets.registry.state(preview.state) else { continue };
+                if state.name != wanted.0 || wanted.1.iter().any(|(key, value)| placement_key(key) && state.properties.get(key).is_none_or(|actual| actual != value)) { continue; }
+                solution = Some((yaw, pitch, point));
+                break 'search;
+            }
+            if touch_rotation.is_some() { break; }
+        }
+        if touch_rotation.is_some() { break; }
+    }
+    let Some((yaw, pitch, point)) = solution else { return };
+    if slot != game.selected { let _ = game.select_hotbar_slot(slot as u8); }
+    if touch_rotation.is_none() { let _ = game.set_local_rotation(yaw, pitch); }
+    game.remote_sync_look();
+    game.forced_hit = Some(crate::game::Hit { pos: target.support, face, point, inside: false });
+    let mut st = state();
+    st.note.clear();
+    st.easy_restore = Some((old_yaw, old_pitch, old_hit));
+}
+
+/// Restore the look and ray after the real interaction has returned.
+#[cfg(not(test))]
+pub fn easy_place_restore(game: &mut crate::game::Game<'_>, value: bool) -> bool {
+    let restore = state().easy_restore.take();
+    if let Some((yaw, pitch, hit)) = restore {
+        let _ = game.set_local_rotation(yaw, pitch);
+        game.forced_hit = hit;
+    }
+    value
+}
+
+/// The smoke harness models the placement decision without the full game placement engine.
+#[cfg(test)]
+pub fn easy_place_before(game: &mut crate::game::Game<'_>, hand: horizon_client::first_person::Hand) {
+    if hand != horizon_client::first_person::Hand::Main || !state().easy_place || game.screen != crate::game::Screen::Playing || game.entity_targeted() { return; }
+    let Some((eye, dir)) = aim(game) else { return };
+    let found = {
+        let st = state();
+        let Some(placed) = st.placed.as_ref().filter(|_| st.shown) else { return };
+        let facts = game.res.facts();
+        place_target(placed, st.origin, st.layer, eye, dir, f64::from(st.reach),
+            |at| { let id = game.world.block(at[0], at[1], at[2]); facts.is_air(id) || facts.get(id).replaceable },
+            |at| { let id = game.world.block(at[0], at[1], at[2]); !facts.is_air(id) && !facts.get(id).replaceable })
+    };
+    let Some(found) = found else { return };
+    let name = { let st = state(); st.placed.as_ref().unwrap().schematic.palette[usize::from(found.name)].clone() };
+    let Some(item) = block_item(game, &name) else { return };
+    let Some(slot) = hotbar_slot(game, &item) else { state().note = short(&item).to_owned(); return };
+    let old_hit = game.forced_hit.take();
+    if slot != game.selected { let _ = game.select_hotbar_slot(slot as u8); }
     let point = [0, 1, 2].map(|i| f64::from(found.support[i]) + 0.5 + 0.5 * f64::from(found.face[i]));
-    let hit = crate::game::Hit { pos: found.support, face: found.face, point, inside: false };
-    let previous = game.forced_hit.replace(hit);
-    game.remote_use(::mod_api::InteractionAttempt::Press);
-    game.forced_hit = previous;
-    state().place_wait = 5;
+    game.forced_hit = Some(crate::game::Hit { pos: found.support, face: found.face, point, inside: false });
+    state().easy_restore = Some((game.yaw, game.pitch, old_hit));
+}
+#[cfg(test)]
+pub fn easy_place_restore(game: &mut crate::game::Game<'_>, value: bool) -> bool {
+    if let Some((yaw, pitch, hit)) = state().easy_restore.take() { game.yaw = yaw; game.pitch = pitch; game.forced_hit = hit; }
+    value
+}
+
+/// Tick hook retained for the menu; placements are driven by the actual use-key action.
+pub fn tick(game: &mut crate::game::Game<'_>) {
+    if state().easy_restore.is_some() { let _ = easy_place_restore(game, true); }
 }
 
 /// Pick block: the hotbar slot with the block under the crosshair is selected; in creative

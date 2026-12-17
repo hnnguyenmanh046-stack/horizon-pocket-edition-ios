@@ -132,7 +132,12 @@ struct OsFeatures;
 impl OsFeatures {
     fn display_sync() -> bool {
         // https://developer.apple.com/documentation/quartzcore/cametallayer/displaysyncenabled
-        available!(macos = 10.13) || cfg!(target_abi = "macabi")
+        // `displaySyncEnabled` has existed on iOS/tvOS since 10.0 and visionOS 1.0,
+        // the same QuartzCore property macOS got in 10.13: without it an iOS
+        // surface advertises only Fifo and `setDisplaySyncEnabled` is never
+        // called, so the frame rate can never exceed the display's refresh.
+        available!(macos = 10.13, ios = 10.0, tvos = 10.0, visionos = 1.0)
+            || cfg!(target_abi = "macabi")
     }
 }
 

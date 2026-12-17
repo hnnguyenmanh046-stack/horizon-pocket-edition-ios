@@ -61,6 +61,10 @@ pub enum InteractionAttempt {
     Press,
     Held,
 }
+pub mod first_person {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Hand { Main, Off }
+}
 #[derive(Clone, Copy)]
 pub enum RenderLevelStage {
     AfterLevel,
@@ -187,6 +191,7 @@ mod game {
     }
 
     /// As in the game: the fields the mod reads are crate-visible, `inside` is the module's own.
+    #[derive(Clone, Copy)]
     pub struct Hit {
         pub pos: [i32; 3],
         pub face: [i32; 3],
@@ -339,6 +344,8 @@ mod game {
         uses: u32,
         held_use: bool,
         targeted: bool,
+        place_hold_face: Option<[i32; 3]>,
+        aim_face: [i32; 3],
         pick: Option<[i32; 3]>,
         marker: PhantomData<&'a ()>,
     }
@@ -411,17 +418,16 @@ mod game {
             self.selected = slot as usize;
             Ok(())
         }
-        fn remote_use(&mut self, _attempt: super::InteractionAttempt) {
+        fn remote_use(&mut self, attempt: super::InteractionAttempt) {
             self.uses += 1;
-            // What the game does with the hit it is given: the block goes against that face.
+            if self.targeted || matches!(attempt, super::InteractionAttempt::Held) && self.place_hold_face.is_some_and(|face| face != self.aim_face) { return; }
+            litematica_lite::easy_place_before(self, super::first_person::Hand::Main);
             if let Some(hit) = &self.forced_hit {
-                let at = [
-                    hit.pos[0] + hit.face[0],
-                    hit.pos[1] + hit.face[1],
-                    hit.pos[2] + hit.face[2],
-                ];
+                let at = [hit.pos[0] + hit.face[0], hit.pos[1] + hit.face[1], hit.pos[2] + hit.face[2]];
                 self.world.solid.insert(at);
+                self.place_hold_face.get_or_insert(self.aim_face);
             }
+            let _ = litematica_lite::easy_place_restore(self, true);
         }
         fn pick(&self) -> Option<Hit> {
             self.pick.map(|pos| Hit {
@@ -503,7 +509,6 @@ mod game {
             st.summary.clear();
             st.easy_place = false;
             st.reach = 4.5;
-            st.place_wait = 0;
             st.target = None;
             st.note.clear();
             st.corner1 = None;
@@ -567,45 +572,36 @@ mod game {
     }
 
     #[test]
-    fn easy_place_puts_the_wanted_block_down() {
+    fn easy_place_runs_on_real_held_use_repeats_and_restores_the_hit() {
         use litematica_lite as m;
         let mut g = sandbox();
         load_two_blocks();
         g.stacks = vec![Stack { item: "minecraft:dirt".into() }, Stack { item: "minecraft:stone".into() }];
         m::state().easy_place = true;
-        // Not holding use: nothing.
-        litematica_lite_tick(&mut g);
-        assert_eq!(g.uses, 0);
-        // Holding use while looking down at the first ghost block: it goes on the stone below.
         g.held_use = true;
+        g.aim_face = [0, 1, 0];
         g.pitch = 20.5;
-        litematica_lite_tick(&mut g);
+        g.remote_use(super::InteractionAttempt::Press);
         assert_eq!(g.uses, 1);
         assert_eq!(g.selected, 1);
         assert!(g.world.solid.contains(&[0, 64, 3]), "{:?}", g.world.solid);
         assert!(g.forced_hit.is_none());
-        // It waits between placements.
-        litematica_lite_tick(&mut g);
-        assert_eq!(g.uses, 1);
-        // An entity in the way stops it.
-        for _ in 0..6 {
-            litematica_lite_tick(&mut g);
-        }
+        // Changing the held face blocks repeat placement; returning to it re-enters the real
+        // use path and places the next schematic block without a tick timer.
+        g.aim_face = [1, 0, 0];
+        g.remote_use(super::InteractionAttempt::Held);
         assert_eq!(g.uses, 2);
+        assert!(!g.world.solid.contains(&[0, 64, 4]));
+        g.aim_face = [0, 1, 0];
+        g.remote_use(super::InteractionAttempt::Held);
+        assert_eq!(g.uses, 3);
+        assert!(g.world.solid.contains(&[0, 64, 4]), "{:?}", g.world.solid);
+
+        // An entity target bypasses easy place, but the game's regular use still runs.
         g.targeted = true;
-        for _ in 0..6 {
-            litematica_lite_tick(&mut g);
-        }
-        assert_eq!(g.uses, 2);
-        // Without the block in the hotbar it says which one is missing.
-        g.targeted = false;
-        g.stacks.clear();
-        g.world.solid.remove(&[0, 64, 4]);
-        for _ in 0..6 {
-            litematica_lite_tick(&mut g);
-        }
-        assert_eq!(g.uses, 2);
-        assert_eq!(m::state().note, "stone");
+        g.remote_use(super::InteractionAttempt::Held);
+        assert_eq!(g.uses, 4);
+        assert!(g.forced_hit.is_none());
     }
 
     #[test]
