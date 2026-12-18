@@ -1,6 +1,6 @@
 [mod]
 id = "litematica_lite"
-version = "0.4.1"
+version = "0.4.0"
 priority = 100
 
 [compatibility]
@@ -200,25 +200,4 @@ bindings = [
   { name = "screen", ty = "&crate::game::native_hooks::NativeScreenView<'_>", value = "screen" },
   { name = "c", ty = "char", value = "c" },
   { name = "canceled", ty = "&mut bool", value = "&mut *canceled" },
-]
-
-# Easy place rides the real use action: held-use repeats and drag re-entry both pass through here.
-[[injection]]
-id = "easy_place_before"
-kind = "HEAD"
-target = "horizon_client::game::remote::Game<'_>::remote_use_item_on"
-helper = "easy_place_before.rs"
-bindings = [
-  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
-  { name = "hand", ty = "horizon_client::first_person::Hand", value = "hand" },
-]
-
-[[injection]]
-id = "easy_place_restore"
-kind = "RETURN"
-target = "horizon_client::game::remote::Game<'_>::remote_use"
-helper = "easy_place_restore.rs"
-bindings = [
-  { name = "game", ty = "&mut crate::game::Game<'_>", value = "&mut *self" },
-  { name = "value", ty = "()", value = "$value" },
 ]

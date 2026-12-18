@@ -1,10 +1,10 @@
-# Litematica Lite 0.4.1 — Horizon iOS
+# Litematica Lite 0.4.0 — Horizon iOS
 
 Native, client-only schematic tool: preview, easy place, pick block, saving and a main menu.
 Requires the accompanying WorldGeometry change. No Fabric JAR or bundled Minecraft assets.
 
 - **Main menu:** `M` while playing (or `/schem menu`, `/schem gui`) opens it over the world; `M`, Escape or its `x` closes it. Tabs: Schematics, Area, Easy place, Layers, Materials. On iPhone add **+ Add Button → Keyboard Key → M** (and **P** for pick block) in the touch control editor. Options > Mods > Litematica Lite keeps the old settings page and rebinds the two keys.
-- **Easy place:** `/schem easy on` (or the tab). Each real use action—including held repeats and drag re-entry—tries the ghost block under your aim, selects the needed hotbar block, and temporarily aims the placement so facing/half/rotation properties match the schematic; your view is restored right after the action. Reach 2–6 blocks (the tab's slider). The block must be in the hotbar; the HUD says which one is missing.
+- **Easy place:** `/schem easy on` (or the tab). Hold the use key while looking at a ghost block: the block the schematic wants is placed from the hotbar, without turning the player. Reach 2–6 blocks (the tab's slider). The block must be in the hotbar; the HUD says which one is missing.
 - **Pick block:** `P` (or `/schem pick`) selects the hotbar slot of the ghost block under the crosshair; in creative it gives the block when the hotbar has none.
 - **Saving:** `/schem pos1` and `/schem pos2` set the two corners (the block under the crosshair, else the block at your feet) and `/schem save <name>` writes `<name>.litematic` into the game's `schematics` folder. The Area tab does the same with a name field. The box between the corners is drawn in the world. At most 4,000,000 blocks, gzipped NBT in Litematica's own layout.
 - `/schem full` resets to textured, all layers, whole footprint. New loads start here. `/schem info` shows dimensions, block count and detail status. `/schem near` restores local viewing. `/schem through on` draws through terrain; `/schem through off` restores normal depth testing.

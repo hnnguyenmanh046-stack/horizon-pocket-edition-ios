@@ -1,19 +1,19 @@
 # Meteor Lite + Baritone Lite + Litematica Lite cho Horizon iOS
 
-Bản vá cho nhánh `bikini`, commit nền `03e6196`: Meteor Lite 0.8.0, Baritone Lite 0.4.1, Litematica Lite 0.4.1 (easy place bám theo thao tác dùng thật, lặp khi giữ/drag và khớp hướng/half/rotation). Đây là mã Rust native, **chưa phải IPA**. Không cài các file JAR Java vào iOS.
+Bản vá cho nhánh `bikini`, commit `f0f0eb4e8da4230e5b7ff428a8805c2298859f07`: Meteor Lite 0.8.0, Baritone Lite 0.4.1, Litematica Lite 0.4.0. Đây là mã Rust native, **chưa phải IPA**. Không cài các file JAR Java vào iOS.
 
 ## Cài mã nguồn và build
 
-1. Tạo nhánh thử từ `bikini`. Giải nén **Horizon-Lite-0.8.1.zip** đè vào thư mục gốc repo (cùng cấp `Cargo.toml`), **hoặc** dùng **Horizon-Lite-0.8.1.patch**. Không áp dụng cả hai. Có hai bản sao cho mỗi mod vì workflow lấy mã ở `native-mods/`.
+1. Tạo nhánh thử từ `bikini`. Giải nén **Horizon-Lite-0.8.0.zip** đè vào thư mục gốc repo (cùng cấp `Cargo.toml`), **hoặc** dùng bản patch dưới đây. Không áp dụng cả hai. Có hai bản sao cho mỗi mod vì workflow lấy mã ở `native-mods/`.
 2. Commit và push vào repo của bạn. Trong **Actions → ios → Run workflow** chọn nhánh vừa cập nhật. Điền **mods**: `meteor_lite baritone_lite litematica_lite`. Để trống `catalog_mods`; có thể điền cùng ba ID ở `older_mods` để liệt kê riêng. Chọn `deliver` để giữ IPA, `simulator` nếu muốn kiểm tra khởi động trên máy mô phỏng. Không chỉ push rồi chờ: workflow push tự động chỉ chạy trên `main` và không tự nhúng các mod.
 3. Chờ **stage** và **ipa** thành công, lấy artifact IPA chưa ký. Ký và cài theo quy trình iOS của dự án. Vào Options → Mods kiểm tra cả ba công tắc trước khi vào thế giới riêng.
 
 ```sh
 # Nếu dùng file patch, chạy từ repo sạch, đặt file ở thư mục cha:
-git switch -c test/lite-ios 03e6196
-git apply --check ../Horizon-Lite-0.8.1.patch
-git apply --index ../Horizon-Lite-0.8.1.patch
-git commit -m 'Meteor Lite 0.8.0 and Litematica Lite 0.4.1 (continuous easy place)'
+git switch -c test/lite-ios f0f0eb4e8da4230e5b7ff428a8805c2298859f07
+git apply --check ../Horizon-Lite-0.8.0.patch
+git apply --index ../Horizon-Lite-0.8.0.patch
+git commit -m 'Meteor Lite 0.8.0 (ClickGUI, KillAura, flying boat) and Litematica Lite 0.4.0 (menu, easy place, pick block, saving)'
 git push -u origin test/lite-ios
 ```
 
@@ -23,7 +23,7 @@ git push -u origin test/lite-ios
 |---|---|---|
 | Meteor Lite 0.8.0 | `/meteor` hoặc `/mt` | `RSHIFT` (Shift phải): mở/đóng ClickGUI |
 | Baritone Lite 0.4.1 | `/bt` hoặc `/baritone` | `]` (ngoặc vuông phải) |
-| Litematica Lite 0.4.1 | `/schem` hoặc `/litematica` | `M`: mở/đóng menu chính; `P`: chọn block dưới tâm ngắm |
+| Litematica Lite 0.4.0 | `/schem` hoặc `/litematica` | `M`: mở/đóng menu chính; `P`: chọn block dưới tâm ngắm |
 
 Trong trình sửa bố cục cảm ứng MCPE/GoyControl, tạo các nút **+ Add Button → Keyboard Key** và gán các phím trên. Lưu bố cục. Đây là nút tùy chỉnh, không tự xuất hiện trên HUD. Meteor và Litematica mở menu riêng đè lên thế giới (kiểu ClickGUI, không kéo thả được cửa sổ); Baritone dùng trang cài đặt có sẵn.
 
