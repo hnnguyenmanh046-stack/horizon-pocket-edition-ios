@@ -1,10 +1,10 @@
 name: Lite 0.8.0 - apply and build iOS
 run-name: Lite 0.8.0 - apply the patch and build the iPhone app
 # Upload this file to .github/workflows/ on the bikini branch. The upload starts the run:
-# it applies Horizon-Lite-0.8.0.patch (or unzips Horizon-Lite-0.8.0.zip when there is no
-# patch) to bikini, commits it, then starts the ios workflow with every native mod of
-# native-mods/ and the six catalog mods below. The .ipa is the ios run's artifact.
-# Run it again from the Actions tab whenever the mods change: the patch is applied only once.
+# it unpacks Horizon-Lite-0.8.0.zip first (or applies the patch if the ZIP is absent), commits
+# those mod files to bikini, then scans native-mods/ and starts ios.yml with every discovered
+# native mod plus the six catalog mods below. The .ipa is the ios run's artifact.
+# Run it again from the Actions tab whenever the mods change; extraction is idempotent.
 on:
   push:
     branches: [bikini]
@@ -27,24 +27,60 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: bikini
-      - name: Apply Horizon-Lite-0.8.0 (the patch, else the zip)
+      - name: Unpack Horizon-Lite-0.8.0.zip (patch fallback)
         shell: bash
         run: |
           set -euo pipefail
           patch=Horizon-Lite-0.8.0.patch
           zip=Horizon-Lite-0.8.0.zip
-          if [ -f "$patch" ]; then
+          if [ -f "$zip" ]; then
+            # The checked-in archive wins when both inputs exist. Refuse traversal, links, and
+            # unexpected paths before extracting; it may only update the Lite mod sources/tests.
+            python3 - "$zip" <<'PY'
+          import pathlib, stat, sys, zipfile
+          archive = pathlib.Path(sys.argv[1])
+          root = pathlib.Path.cwd().resolve()
+          allowed = (
+              "LITE-IOS.md",
+              "meteor_lite/",
+              "native-mods/litematica_lite/",
+              "native-mods/meteor_lite/",
+              "tests/lite/",
+          )
+          with zipfile.ZipFile(archive) as zf:
+              members = zf.infolist()
+              if len(members) > 1000 or sum(i.file_size for i in members) > 20 * 1024 * 1024:
+                  raise SystemExit("Lite ZIP exceeds the extraction size/count limit")
+              for item in members:
+                  name = pathlib.PurePosixPath(item.filename)
+                  if name.is_absolute() or ".." in name.parts or not name.parts:
+                      raise SystemExit(f"Unsafe ZIP path: {item.filename}")
+                  path = name.as_posix()
+                  if not (path == allowed[0] or any(path.startswith(prefix) for prefix in allowed[1:])):
+                      raise SystemExit(f"Unexpected Lite ZIP path: {item.filename}")
+                  mode = item.external_attr >> 16
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(f"ZIP symlinks are not allowed: {item.filename}")
+                  destination = root.joinpath(*name.parts).resolve()
+                  if destination != root and root not in destination.parents:
+                      raise SystemExit(f"ZIP path escapes the checkout: {item.filename}")
+                  if item.is_dir():
+                      destination.mkdir(parents=True, exist_ok=True)
+                  else:
+                      destination.parent.mkdir(parents=True, exist_ok=True)
+                      with zf.open(item) as source, destination.open("wb") as target:
+                          target.write(source.read())
+          PY
+            git add -A -- meteor_lite native-mods/litematica_lite native-mods/meteor_lite tests/lite LITE-IOS.md
+          elif [ -f "$patch" ]; then
             if git apply --reverse --check --index "$patch" 2>/dev/null; then
-              echo 'Already installed.'
+              echo 'Patch is already installed.'
             else
               git apply --check --index "$patch"
               git apply --index "$patch"
             fi
-          elif [ -f "$zip" ]; then
-            unzip -q -o "$zip" -d .
-            git add -A -- meteor_lite native-mods tests/lite LITE-IOS.md
           else
-            echo "::error::Neither $patch nor $zip is in the repository root. Upload one of them."
+            echo "::error::Neither $zip nor $patch is in the repository root. Add one of them."
             exit 1
           fi
           if git diff --cached --quiet; then exit 0; fi
