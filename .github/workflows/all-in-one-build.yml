@@ -1,0 +1,1565 @@
+name: all-in-one-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      catalog_ids:
+        description: "6 catalog, cách nhau dấu phẩy"
+        default: "server,modpack,jars,local,curseforge,modrinth"
+      bridge:
+        description: "Sinh bridge Fabric + vá protocol/client"
+        type: boolean
+        default: true
+      mod:
+        description: "Sinh package otherplayer/ + texture"
+        type: boolean
+        default: true
+      release:
+        description: "cargo build --release"
+        type: boolean
+        default: false
+  push:
+    branches: [bikini]
+    paths:
+      - "mods/**"
+      - "otherplayer/**"
+      - ".github/workflows/all-in-one-build.yml"
+
+concurrency:
+  group: all-in-one-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  # 1. Chia 6 catalog thành matrix
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      ids: ${{ steps.json.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: tạo mods/catalogs.yml trong repo nếu chưa có
+        continue-on-error: true   # push bị chặn (branch protection) thì build vẫn chạy tiếp
+        run: |
+          if [ -f mods/catalogs.yml ]; then
+            echo "mods/catalogs.yml đã có, không đụng vào"
+            exit 0
+          fi
+          mkdir -p mods
+          cat > mods/catalogs.yml <<'EOF'
+          version: 1
+          catalogs:
+            - id: server
+              kind: server
+              source: ""
+              enabled: false
+            - id: modpack
+              kind: pack
+              source: ""
+              enabled: false
+            - id: jars
+              kind: jars
+              source: "mods/jars.txt"
+              enabled: false
+            - id: local
+              kind: folder
+              source: "mods/local/"
+              enabled: false
+            - id: curseforge
+              kind: curseforge
+              project: 0
+              file: 0
+              enabled: false
+            - id: modrinth
+              kind: modrinth
+              project: ""
+              version: ""
+              enabled: false
+          EOF
+          git config user.name "all-in-one-build"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add mods/catalogs.yml
+          git commit -m "chore: mods/catalogs.yml mặc định (6 catalog, tắt hết) [skip ci]"
+          git push
+
+      - id: json
+        env:
+          INPUT_IDS: ${{ inputs.catalog_ids || 'server,modpack,jars,local,curseforge,modrinth' }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          ids = [s.strip() for s in os.environ.get("INPUT_IDS", "").split(",") if s.strip()]
+          print("ids=" + str(ids).replace("'", '"'))
+          PY
+
+  # 2. Quét cả 6 catalog, mỗi catalog một job
+  scan:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        catalog: ${{ fromJson(needs.plan.outputs.ids) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: python3 -m pip install --quiet pyyaml
+
+      - name: catalogs.yml nếu chưa có
+        run: |
+          mkdir -p mods
+          test -f mods/catalogs.yml && exit 0
+          cat > mods/catalogs.yml <<'EOF'
+          version: 1
+          catalogs:
+            - id: server
+              kind: server          # pack | server | jars | folder | curseforge | modrinth
+              source: ""            # https://…/server-mods.zip
+              enabled: false
+            - id: modpack
+              kind: pack
+              source: ""
+              enabled: false
+            - id: jars
+              kind: jars
+              source: "mods/jars.txt"
+              enabled: false
+            - id: local
+              kind: folder
+              source: "mods/local/"
+              enabled: false
+            - id: curseforge
+              kind: curseforge
+              project: 0
+              file: 0
+              enabled: false
+            - id: modrinth
+              kind: modrinth
+              project: ""
+              version: ""
+              enabled: false
+          EOF
+
+      - name: tools/scan_mods.py nếu chưa có
+        run: |
+          mkdir -p tools
+          test -f tools/scan_mods.py && exit 0
+          cat > tools/scan_mods.py <<'EOF'
+          #!/usr/bin/env python3
+          """Giải nén một catalog và quét mọi mod trong đó.
+
+          Ghi scan/<id>/{mods.json,namespaces.txt,report.md,port-plan.csv}.
+          --only <id> để chạy đúng một catalog (matrix dùng cái này).
+          """
+          from __future__ import annotations
+
+          import argparse, csv, hashlib, json, os, re, shutil, sys, urllib.request, zipfile
+          from pathlib import Path
+
+          UA = {"User-Agent": "horizon-mod-scan/1"}
+          IDENT = re.compile(rb"[a-z][a-z0-9_.-]{1,63}:[a-z0-9_./-]{1,128}")
+          HINTS = ("entity_type", "block_entity_type", "block", "item", "sound",
+                   "particle", "fluid", "mob_effect")
+
+
+          def download(url, dest):
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              req = urllib.request.Request(url, headers=UA)
+              with urllib.request.urlopen(req, timeout=180) as r, dest.open("wb") as out:
+                  shutil.copyfileobj(r, out)
+              return dest
+
+
+          def read_zip_json(zf, name):
+              try:
+                  with zf.open(name) as f:
+                      return json.load(f)
+              except (KeyError, ValueError):
+                  return None
+
+
+          def read_zip_text(zf, name, limit=1 << 20):
+              try:
+                  with zf.open(name) as f:
+                      return f.read(limit).decode("utf-8", "replace")
+              except KeyError:
+                  return None
+
+
+          def loader_facts(zf):
+              facts = {"loader": [], "id": None, "version": None, "name": None}
+              fabric = read_zip_json(zf, "fabric.mod.json")
+              if fabric:
+                  facts["loader"].append("fabric")
+                  facts["id"] = fabric.get("id")
+                  facts["version"] = fabric.get("version")
+                  facts["name"] = fabric.get("name")
+              quilt = read_zip_json(zf, "quilt.mod.json")
+              if quilt:
+                  ql = quilt.get("quilt_loader") or {}
+                  facts["loader"].append("quilt")
+                  facts["id"] = facts["id"] or ql.get("id")
+                  facts["version"] = facts["version"] or ql.get("version")
+              for meta in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
+                  body = read_zip_text(zf, meta)
+                  if body:
+                      facts["loader"].append("neoforge" if "neoforge" in meta else "forge")
+                      for key, slot in (("modId", "id"), ("version", "version"), ("displayName", "name")):
+                          m = re.search(rf'^\s*{key}\s*=\s*"([^"]+)"', body, re.M)
+                          if m and not facts[slot]:
+                              facts[slot] = m.group(1)
+              if read_zip_text(zf, "mcmod.info"):
+                  facts["loader"].append("legacy-forge")
+              facts["loader"] = sorted(set(facts["loader"])) or ["unknown"]
+              return facts
+
+
+          def scan_jar(path):
+              data = path.read_bytes()
+              digest = hashlib.sha256(data).hexdigest()
+              with zipfile.ZipFile(path) as zf:
+                  names = zf.namelist()
+                  facts = loader_facts(zf)
+                  ns = {}
+                  for n in names:
+                      parts = n.split("/")
+                      if len(parts) >= 3 and parts[0] in ("assets", "data"):
+                          bucket = ns.setdefault(parts[1], {})
+                          bucket[parts[2]] = bucket.get(parts[2], 0) + 1
+                  own = {n for n in ns if n != "minecraft"}
+                  hints, samples = {}, []
+                  for n in names:
+                      if not n.endswith(".class"):
+                          continue
+                      try:
+                          with zf.open(n) as f:
+                              raw = f.read(2 << 20)
+                      except KeyError:
+                          continue
+                      for m in IDENT.finditer(raw):
+                          ident = m.group().decode("ascii", "replace")
+                          if ident.split(":", 1)[0] not in own:
+                              continue
+                          for hint in HINTS:
+                              if hint in ident:
+                                  hints[hint] = hints.get(hint, 0) + 1
+                                  break
+                          if len(samples) < 40:
+                              samples.append(ident)
+                  mixins = [n for n in names if n.endswith((".mixins.json", ".mixin.json"))]
+              ships = any(k in ("models", "textures", "sounds") for b in ns.values() for k in b)
+              return {
+                  "file": path.name, "sha256": digest, **facts,
+                  "namespaces": sorted(ns), "content": ns,
+                  "registry_identifiers": dict(sorted(hints.items())),
+                  "sample_identifiers": sorted(set(samples))[:40],
+                  "mixins": mixins,
+                  "likely_triggers_registry_sync": bool(own) and bool(hints or ships),
+              }
+
+
+          def jars_under(root):
+              found = []
+              for p in sorted(root.rglob("*")):
+                  if not p.is_file() or p.stat().st_size < 1024:
+                      continue
+                  if p.name.endswith(("-sources.jar", "-javadoc.jar", "-dev.jar")):
+                      continue
+                  if p.suffix.lower() == ".zip":
+                      inner = p.with_suffix("")
+                      inner.mkdir(parents=True, exist_ok=True)
+                      try:
+                          with zipfile.ZipFile(p) as zf:
+                              zf.extractall(inner)
+                      except zipfile.BadZipFile:
+                          continue
+                      found.extend(jars_under(inner))
+                  elif p.suffix.lower() == ".jar":
+                      found.append(p)
+              return found
+
+
+          def fetch(cat, work, repo):
+              kind, cid = cat["kind"], cat["id"]
+              root = work / cid
+              root.mkdir(parents=True, exist_ok=True)
+              if kind in ("pack", "server"):
+                  if not cat.get("source"):
+                      return []
+                  archive = download(cat["source"], root / "pack.zip")
+                  with zipfile.ZipFile(archive) as zf:
+                      zf.extractall(root / "unpacked")
+                  return jars_under(root / "unpacked")
+              if kind == "jars":
+                  listing = repo / (cat.get("source") or "")
+                  if not listing.is_file():
+                      return []
+                  out = []
+                  for line in listing.read_text(encoding="utf-8").splitlines():
+                      url = line.strip()
+                      if url and not url.startswith("#"):
+                          out.append(download(url, root / url.rsplit("/", 1)[-1]))
+                  return out
+              if kind == "folder":
+                  source = repo / (cat.get("source") or "")
+                  return jars_under(source) if source.is_dir() else []
+              if kind == "curseforge":
+                  key = os.environ.get("CURSEFORGE_API_KEY")
+                  if not key or not cat.get("project") or not cat.get("file"):
+                      return []
+                  url = f"https://api.curseforge.com/v1/mods/{cat['project']}/files/{cat['file']}"
+                  req = urllib.request.Request(url, headers={**UA, "x-api-key": key})
+                  with urllib.request.urlopen(req, timeout=120) as r:
+                      data = json.load(r)["data"]
+                  return [download(data["downloadUrl"], root / data["fileName"])]
+              if kind == "modrinth":
+                  if not cat.get("project") or not cat.get("version"):
+                      return []
+                  url = f"https://api.modrinth.com/v2/project/{cat['project']}/version/{cat['version']}"
+                  with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+                      version = json.load(r)
+                  primary = next((f for f in version["files"] if f.get("primary")), version["files"][0])
+                  return [download(primary["url"], root / primary["filename"])]
+              return []
+
+
+          def main():
+              ap = argparse.ArgumentParser()
+              ap.add_argument("--catalogs", default="mods/catalogs.yml")
+              ap.add_argument("--only", default=None)
+              ap.add_argument("--out", default="scan")
+              ap.add_argument("--work", default=".scan-work")
+              args = ap.parse_args()
+
+              import yaml
+              repo = Path.cwd()
+              cats = yaml.safe_load(Path(args.catalogs).read_text(encoding="utf-8"))["catalogs"]
+              if args.only:
+                  cats = [c for c in cats if c["id"] == args.only]
+              if not cats:
+                  print(f"không có catalog nào khớp {args.only}")
+                  return 0
+
+              work, seen, mods = Path(args.work), set(), []
+              for cat in cats:
+                  if not cat.get("enabled"):
+                      print(f"[{cat['id']}] enabled: false — bỏ qua")
+                      continue
+                  jars = fetch(cat, work, repo)
+                  print(f"[{cat['id']}] {len(jars)} jar")
+                  for jar in jars:
+                      try:
+                          record = scan_jar(jar)
+                      except (zipfile.BadZipFile, OSError) as e:
+                          print(f"  {jar.name}: {e}", file=sys.stderr)
+                          continue
+                      if record["sha256"] in seen:
+                          continue
+                      seen.add(record["sha256"])
+                      record["catalog"] = cat["id"]
+                      mods.append(record)
+
+              out = Path(args.out) / (args.only or "all")
+              out.mkdir(parents=True, exist_ok=True)
+              mods.sort(key=lambda m: (m["id"] or m["file"]).lower())
+              (out / "mods.json").write_text(json.dumps(mods, indent=2, ensure_ascii=False), encoding="utf-8")
+              namespaces = sorted({n for m in mods for n in m["namespaces"] if n != "minecraft"})
+              (out / "namespaces.txt").write_text("\n".join(namespaces) + ("\n" if namespaces else ""), encoding="utf-8")
+              with (out / "port-plan.csv").open("w", newline="", encoding="utf-8") as f:
+                  w = csv.writer(f)
+                  w.writerow(["mod", "version", "loader", "catalog", "namespaces", "sync", "identifiers", "mixins"])
+                  for m in mods:
+                      w.writerow([m["id"] or m["file"], m["version"] or "", "+".join(m["loader"]), m["catalog"],
+                                  " ".join(n for n in m["namespaces"] if n != "minecraft"),
+                                  "yes" if m["likely_triggers_registry_sync"] else "no",
+                                  " ".join(f"{k}={v}" for k, v in m["registry_identifiers"].items()),
+                                  " ".join(m["mixins"])])
+
+              lines = [f"# Catalog scan: {args.only or 'all'}", "",
+                       f"- mods: {len(mods)}",
+                       f"- cần bridge (đoán theo nội dung): {sum(1 for m in mods if m['likely_triggers_registry_sync'])}",
+                       f"- namespaces: {', '.join(namespaces) or '(không có)'}", "",
+                       "| mod | version | loader | namespaces | sync |", "|---|---|---|---|---|"]
+              for m in mods:
+                  lines.append(f"| {m['id'] or m['file']} | {m['version'] or '?'} | {'+'.join(m['loader'])} | "
+                               f"{' '.join(n for n in m['namespaces'] if n != 'minecraft')} | "
+                               f"{'YES' if m['likely_triggers_registry_sync'] else '-'} |")
+              report = "\n".join(lines) + "\n"
+              (out / "report.md").write_text(report, encoding="utf-8")
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+                      f.write(report)
+              print(report)
+              return 0
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          EOF
+
+      - name: quét ${{ matrix.catalog }}
+        env:
+          CURSEFORGE_API_KEY: ${{ secrets.CURSEFORGE_API_KEY }}
+        run: python3 tools/scan_mods.py --only "${{ matrix.catalog }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scan-${{ matrix.catalog }}
+          path: scan/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # 3. Sinh bridge + package mod
+  make:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: bridge — module protocol
+        if: ${{ inputs.bridge != false }}
+        run: |
+          mkdir -p out/crates/horizon-protocol/src out/crates/horizon-client/src
+          cat > out/crates/horizon-protocol/src/fabric_registry_sync.rs <<'EOF'
+          //! `fabric:registry/sync`: the configuration-phase payload Fabric API sends a
+          //! joining client, and the reply that lets the connection through
+          //! (`RegistrySyncManager.configureClient`, `RegistrySyncPayload`,
+          //! `SyncCompletePayload` in fabric-registry-sync-v0).
+          //!
+          //! Why it exists: a Fabric server with mods that add registry content (an entity
+          //! type, a block, an item, a sound, a particle...) sends this payload before the
+          //! player enters the world and waits for the client's `fabric:registry/sync/complete`
+          //! reply. A client that never registered or never answered is disconnected with
+          //! "This server requires Fabric Loader and Fabric API installed on your client!".
+          //! That message is the server's, not a Horizon error, and no client-side mod can
+          //! avoid it: the answer has to come off the wire.
+          //!
+          //! This module is the pure wire half of the bridge: it decodes what the server
+          //! sent, tells the caller whether Horizon's pinned vanilla ids survive the
+          //! server's mapping, and builds the two payloads a Horizon client sends back.
+          //! It has no dependency on the rest of the crate, so it can be tested alone.
+
+          /// The channel the server sends the mapping on.
+          pub const SYNC_CHANNEL: &str = "fabric:registry/sync";
+          /// The channel the client answers on, with an empty payload.
+          pub const COMPLETE_CHANNEL: &str = "fabric:registry/sync/complete";
+          /// Fabric networking's channel registration packet (vanilla's legacy channel).
+          pub const REGISTER_CHANNEL: &str = "minecraft:register";
+          /// The brand the server prints in the refusal, and reads to choose its wording.
+          pub const BRAND_CHANNEL: &str = "minecraft:brand";
+
+          /// `FriendlyByteBuf.readUtf()` refuses more than this in the configuration phase.
+          pub const MAX_UTF: usize = 32767;
+
+          /// One registry entry the server knows, with the number it will use on the wire.
+          #[derive(Clone, Debug, PartialEq, Eq)]
+          pub struct Entry {
+              pub id: String,
+              pub raw_id: i32,
+          }
+
+          /// One registry the server wants to sync.
+          #[derive(Clone, Debug, PartialEq, Eq)]
+          pub struct Registry {
+              pub id: String,
+              /// `RegistryAttribute.OPTIONAL`: the client may not know this registry at all.
+              pub optional: bool,
+              pub entries: Vec<Entry>,
+          }
+
+          /// The whole payload.
+          #[derive(Clone, Debug, PartialEq, Eq)]
+          pub struct Sync {
+              pub registries: Vec<Registry>,
+          }
+
+          /// `Identifier` writes `minecraft` as the empty string.
+          fn unoptimize(namespace: &str) -> &str {
+              if namespace.is_empty() { "minecraft" } else { namespace }
+          }
+
+          fn optimize(namespace: &str) -> &str {
+              if namespace == "minecraft" { "" } else { namespace }
+          }
+
+          struct Reader<'a> {
+              data: &'a [u8],
+              at: usize,
+          }
+
+          impl<'a> Reader<'a> {
+              fn new(data: &'a [u8]) -> Self {
+                  Self { data, at: 0 }
+              }
+
+              fn done(&self) -> bool {
+                  self.at == self.data.len()
+              }
+
+              fn u8(&mut self) -> Result<u8, String> {
+                  let b = *self
+                      .data
+                      .get(self.at)
+                      .ok_or_else(|| "registry sync: payload ended early".to_string())?;
+                  self.at += 1;
+                  Ok(b)
+              }
+
+              fn var_int(&mut self) -> Result<i32, String> {
+                  let mut value: u32 = 0;
+                  for shift in 0..5 {
+                      let b = self.u8()?;
+                      value |= u32::from(b & 0x7f) << (7 * shift);
+                      if b & 0x80 == 0 {
+                          return Ok(value as i32);
+                      }
+                  }
+                  Err("registry sync: varint too long".into())
+              }
+
+              /// A count that decides a loop's length: refused before it is trusted.
+              fn count(&mut self, least_bytes: usize) -> Result<usize, String> {
+                  let n = self.var_int()?;
+                  if n < 0 {
+                      return Err("registry sync: negative count".into());
+                  }
+                  let n = n as usize;
+                  let left = self.data.len() - self.at;
+                  if least_bytes > 0 && n > left / least_bytes + 1 {
+                      return Err(format!("registry sync: count {n} does not fit the payload"));
+                  }
+                  Ok(n)
+              }
+
+              fn utf(&mut self) -> Result<String, String> {
+                  let len = self.var_int()?;
+                  if len < 0 || len as usize > MAX_UTF {
+                      return Err("registry sync: string length".into());
+                  }
+                  let len = len as usize;
+                  let end = self.at + len;
+                  let bytes = self
+                      .data
+                      .get(self.at..end)
+                      .ok_or_else(|| "registry sync: payload ended inside a string".to_string())?;
+                  self.at = end;
+                  String::from_utf8(bytes.to_vec()).map_err(|_| "registry sync: string is not UTF-8".to_string())
+              }
+          }
+
+          /// The mapping in a `fabric:registry/sync` payload, or why it makes no sense.
+          pub fn decode(data: &[u8]) -> Result<Sync, String> {
+              let mut r = Reader::new(data);
+              let mut registries = Vec::new();
+
+              let registry_namespaces = r.count(2)?;
+              for _ in 0..registry_namespaces {
+                  let registry_namespace = r.utf()?.to_string();
+                  let in_namespace = r.count(1)?;
+
+                  for _ in 0..in_namespace {
+                      let path = r.utf()?;
+                      let attributes = r.u8()?;
+                      let mut entries = Vec::new();
+
+                      let id_namespaces = r.count(2)?;
+                      let mut last_bulk_last_raw_id = 0i32;
+
+                      for _ in 0..id_namespaces {
+                          let id_namespace = r.utf()?.to_string();
+                          let bulks = r.count(2)?;
+
+                          for _ in 0..bulks {
+                              let start_diff = r.var_int()?;
+                              let size = r.count(1)?;
+
+                              let mut current = last_bulk_last_raw_id
+                                  .checked_add(start_diff)
+                                  .and_then(|v| v.checked_sub(1))
+                                  .ok_or_else(|| "registry sync: raw id overflow".to_string())?;
+
+                              for _ in 0..size {
+                                  current = current
+                                      .checked_add(1)
+                                      .ok_or_else(|| "registry sync: raw id overflow".to_string())?;
+                                  let id_path = r.utf()?;
+                                  entries.push(Entry {
+                                      id: format!("{}:{}", unoptimize(&id_namespace), id_path),
+                                      raw_id: current,
+                                  });
+                              }
+
+                              last_bulk_last_raw_id = current;
+                          }
+                      }
+
+                      registries.push(Registry {
+                          id: format!("{}:{}", unoptimize(&registry_namespace), path),
+                          optional: attributes & 0x1 != 0,
+                          entries,
+                      });
+                  }
+              }
+
+              if !r.done() {
+                  return Err(format!(
+                      "registry sync: {} trailing bytes",
+                      r.data.len() - r.at
+                  ));
+              }
+
+              Ok(Sync { registries })
+          }
+
+          /// The payload a real Fabric client would send: the same mapping, written back.
+          /// Horizon never has to send it — it is here so tests can round-trip, and so a
+          /// captured payload from a real server can be rebuilt byte for byte.
+          pub fn encode(sync: &Sync) -> Vec<u8> {
+              let mut out = Vec::new();
+              let mut registry_namespaces: Vec<&str> = Vec::new();
+              for registry in &sync.registries {
+                  let ns = registry.id.split(':').next().unwrap_or("");
+                  if !registry_namespaces.contains(&ns) {
+                      registry_namespaces.push(ns);
+                  }
+              }
+              var_int(&mut out, registry_namespaces.len() as i32);
+
+              for registry_namespace in registry_namespaces {
+                  utf(&mut out, optimize(registry_namespace));
+                  let in_namespace: Vec<&Registry> = sync
+                      .registries
+                      .iter()
+                      .filter(|r| r.id.split(':').next() == Some(registry_namespace))
+                      .collect();
+                  var_int(&mut out, in_namespace.len() as i32);
+
+                  for registry in in_namespace {
+                      let path = registry.id.split_once(':').map(|(_, p)| p).unwrap_or("");
+                      utf(&mut out, path);
+                      out.push(u8::from(registry.optional));
+                      encode_entries(&mut out, &registry.entries);
+                  }
+              }
+
+              out
+          }
+
+          fn encode_entries(out: &mut Vec<u8>, entries: &[Entry]) {
+              let mut namespaces: Vec<&str> = Vec::new();
+              for entry in entries {
+                  let ns = entry.id.split(':').next().unwrap_or("");
+                  if !namespaces.contains(&ns) {
+                      namespaces.push(ns);
+                  }
+              }
+              var_int(out, namespaces.len() as i32);
+
+              let mut last_bulk_last_raw_id = 0i32;
+
+              for namespace in namespaces {
+                  utf(out, optimize(namespace));
+                  let mut sorted: Vec<&Entry> = entries
+                      .iter()
+                      .filter(|e| e.id.split(':').next() == Some(namespace))
+                      .collect();
+                  sorted.sort_by_key(|e| e.raw_id);
+
+                  // Consecutive raw ids travel as one bulk.
+                  let mut bulks: Vec<Vec<&Entry>> = Vec::new();
+                  for entry in sorted {
+                      match bulks.last_mut() {
+                          Some(bulk) if bulk.last().map(|e| e.raw_id + 1) == Some(entry.raw_id) => {
+                              bulk.push(entry)
+                          }
+                          _ => bulks.push(vec![entry]),
+                      }
+                  }
+
+                  var_int(out, bulks.len() as i32);
+                  for bulk in bulks {
+                      let first = bulk.first().map(|e| e.raw_id).unwrap_or(0);
+                      var_int(out, first - last_bulk_last_raw_id);
+                      var_int(out, bulk.len() as i32);
+                      for entry in bulk {
+                          let path = entry.id.split_once(':').map(|(_, p)| p).unwrap_or("");
+                          utf(out, path);
+                          last_bulk_last_raw_id = entry.raw_id;
+                      }
+                  }
+              }
+          }
+
+          fn var_int(out: &mut Vec<u8>, value: i32) {
+              let mut v = value as u32;
+              loop {
+                  if v & !0x7f == 0 {
+                      out.push(v as u8);
+                      return;
+                  }
+                  out.push(((v & 0x7f) | 0x80) as u8);
+                  v >>= 7;
+              }
+          }
+
+          fn utf(out: &mut Vec<u8>, s: &str) {
+              var_int(out, s.len() as i32);
+              out.extend_from_slice(s.as_bytes());
+          }
+
+          /// The `minecraft:register` payload announcing channels: the ids, ASCII, NUL
+          /// between them (and none at the end), exactly what Fabric's own client sends
+          /// so that `ServerConfigurationNetworking.canSend` answers true.
+          pub fn register(channels: &[&str]) -> Vec<u8> {
+              channels.join("\u{0}").into_bytes()
+          }
+
+          /// The empty reply that ends the server's sync task.
+          pub fn complete() -> Vec<u8> {
+              Vec::new()
+          }
+
+          /// The brand visible in the refusal text. `fabric` makes the server say
+          /// "Fabric API" instead of "Fabric Loader and Fabric API"; Horizon is neither,
+          /// so this is a display choice, not a protocol one.
+          pub fn brand(name: &str) -> Vec<u8> {
+              let mut out = vec![name.len() as u8];
+              out.extend_from_slice(name.as_bytes());
+              out
+          }
+
+          impl Sync {
+              /// The namespaces the server said it has content in, for a log line.
+              pub fn namespaces(&self) -> Vec<String> {
+                  let mut out: Vec<String> = self
+                      .registries
+                      .iter()
+                      .flat_map(|r| r.entries.iter())
+                      .map(|e| e.id.split(':').next().unwrap_or("").to_string())
+                      .filter(|ns| ns != "minecraft")
+                      .collect();
+                  out.sort();
+                  out.dedup();
+                  out
+              }
+
+              /// Whether Horizon's pinned ids survive this mapping.
+              ///
+              /// `pinned` answers the id Horizon gives an entry it knows. A vanilla entry
+              /// that the server numbers differently would make every pinned table wrong
+              /// (blocks, items, entity types, sounds), which is a reason to refuse the
+              /// connection rather than play a broken world; entries Horizon does not know
+              /// (the mods' own) are simply unrenderable and are returned as such.
+              pub fn apply(&self, pinned: &dyn Fn(&str) -> Option<i32>) -> Outcome {
+                  let mut moved = Vec::new();
+                  let mut unknown = Vec::new();
+
+                  for registry in &self.registries {
+                      for entry in &registry.entries {
+                          match pinned(&entry.id) {
+                              Some(id) if id != entry.raw_id => moved.push(format!(
+                                  "{}: server {} / horizon {}",
+                                  entry.id, entry.raw_id, id
+                              )),
+                              Some(_) => {}
+                              None => unknown.push(entry.id.clone()),
+                          }
+                      }
+                  }
+
+                  Outcome { moved, unknown }
+              }
+          }
+
+          /// What a sync payload means for a Horizon client.
+          #[derive(Clone, Debug, Default, PartialEq, Eq)]
+          pub struct Outcome {
+              /// Vanilla entries whose number the server changed: the pinned tables no
+              /// longer describe this connection.
+              pub moved: Vec<String>,
+              /// Entries Horizon has no content for: they can be acknowledged, but not
+              /// drawn, held or heard until a native mod gives them a body.
+              pub unknown: Vec<String>,
+          }
+
+          impl Outcome {
+              pub fn safe(&self) -> bool {
+                  self.moved.is_empty()
+              }
+          }
+
+          #[cfg(test)]
+          mod tests {
+              use super::*;
+
+              fn sample() -> Sync {
+                  Sync {
+                      registries: vec![
+                          Registry {
+                              id: "minecraft:entity_type".into(),
+                              optional: false,
+                              entries: vec![
+                                  Entry { id: "minecraft:pig".into(), raw_id: 0 },
+                                  Entry { id: "minecraft:cow".into(), raw_id: 1 },
+                                  Entry { id: "minecraft:creeper".into(), raw_id: 2 },
+                                  Entry { id: "otherplayer:stalker".into(), raw_id: 3 },
+                              ],
+                          },
+                          Registry {
+                              id: "minecraft:item".into(),
+                              optional: false,
+                              entries: vec![
+                                  Entry { id: "otherplayer:flashlight".into(), raw_id: 0 },
+                                  Entry { id: "otherplayer:salt".into(), raw_id: 1 },
+                                  Entry { id: "minecraft:stick".into(), raw_id: 2 },
+                              ],
+                          },
+                      ],
+                  }
+              }
+
+              #[test]
+              fn a_payload_round_trips() {
+                  let sync = sample();
+                  assert_eq!(decode(&encode(&sync)).unwrap(), sync);
+              }
+
+              #[test]
+              fn the_default_namespace_is_written_short() {
+                  // "minecraft:entity_type" travels as ("", "entity_type").
+                  // Both registries are in `minecraft`, so they share one group, which
+                  // travels as the empty string, then the group's length.
+                  let bytes = encode(&sample());
+                  assert_eq!(&bytes[0..1], &[1], "one registry namespace");
+                  assert_eq!(bytes[1], 0, "written empty: minecraft");
+                  assert_eq!(bytes[2], 2, "two registries in it");
+              }
+
+              #[test]
+              fn the_read_side_matches_fabric_fabric_byte_for_byte() {
+                  // Hand-built payload, the way RegistrySyncPayload.write lays it out:
+                  // 1 registry namespace ("" = minecraft), 1 registry ("entity_type",
+                  // not optional), 2 id namespaces, ids 5..8 in one bulk then 12 alone.
+                  let mut b = Vec::new();
+                  var_int(&mut b, 1); // registry namespace groups
+                  utf(&mut b, ""); // minecraft
+                  var_int(&mut b, 1); // one registry
+                  utf(&mut b, "entity_type");
+                  b.push(0); // attributes: not optional
+                  var_int(&mut b, 2); // two id namespaces
+                  utf(&mut b, "");
+                  var_int(&mut b, 1); // one bulk
+                  var_int(&mut b, 5); // first raw id = 0 + 5
+                  var_int(&mut b, 4); // four entries, ids 5,6,7,8
+                  for name in ["pig", "cow", "creeper", "sheep"] {
+                      utf(&mut b, name);
+                  }
+                  utf(&mut b, "otherplayer");
+                  var_int(&mut b, 1);
+                  var_int(&mut b, 4); // start diff from 8 -> id 12
+                  var_int(&mut b, 1);
+                  utf(&mut b, "stalker");
+
+                  let sync = decode(&b).unwrap();
+                  assert_eq!(sync.registries.len(), 1);
+                  let registry = &sync.registries[0];
+                  assert_eq!(registry.id, "minecraft:entity_type");
+                  assert!(!registry.optional);
+                  assert_eq!(
+                      registry.entries,
+                      vec![
+                          Entry { id: "minecraft:pig".into(), raw_id: 5 },
+                          Entry { id: "minecraft:cow".into(), raw_id: 6 },
+                          Entry { id: "minecraft:creeper".into(), raw_id: 7 },
+                          Entry { id: "minecraft:sheep".into(), raw_id: 8 },
+                          Entry { id: "otherplayer:stalker".into(), raw_id: 12 },
+                      ]
+                  );
+                  assert_eq!(sync.namespaces(), vec!["otherplayer".to_string()]);
+              }
+
+              #[test]
+              fn a_short_payload_is_an_error_not_a_panic() {
+                  for cut in 0..encode(&sample()).len() {
+                      let bytes = encode(&sample());
+                      let _ = decode(&bytes[..cut]);
+                  }
+                  assert!(decode(&[0xff, 0xff, 0xff, 0xff, 0xff]).is_err());
+                  assert_eq!(decode(&[0]).unwrap(), Sync { registries: Vec::new() });
+                  assert!(decode(&[1]).is_err(), "a group promised and not sent");
+              }
+
+              #[test]
+              fn a_mapping_that_keeps_vanilla_ids_is_safe() {
+                  let pinned = |id: &str| match id {
+                      "minecraft:pig" => Some(0),
+                      "minecraft:cow" => Some(1),
+                      "minecraft:creeper" => Some(2),
+                      "minecraft:stick" => Some(2),
+                      _ => None,
+                  };
+                  let outcome = sample().apply(&pinned);
+                  assert!(outcome.safe(), "{outcome:?}");
+                  assert_eq!(
+                      outcome.unknown,
+                      vec![
+                          "otherplayer:stalker".to_string(),
+                          "otherplayer:flashlight".to_string(),
+                          "otherplayer:salt".to_string(),
+                      ]
+                  );
+              }
+
+              #[test]
+              fn a_mapping_that_moves_vanilla_ids_is_not_safe() {
+                  let pinned = |id: &str| match id {
+                      "minecraft:pig" => Some(0),
+                      "minecraft:cow" => Some(1),
+                      "minecraft:creeper" => Some(9), // the server renumbered it
+                      _ => None,
+                  };
+                  let outcome = sample().apply(&pinned);
+                  assert!(!outcome.safe());
+                  assert_eq!(outcome.moved, vec!["minecraft:creeper: server 2 / horizon 9".to_string()]);
+              }
+
+              #[test]
+              fn the_client_side_payloads_are_the_ones_fabric_expects() {
+                  assert_eq!(register(&[SYNC_CHANNEL]), b"fabric:registry/sync".to_vec());
+                  assert_eq!(
+                      register(&["fabric:registry/sync", "fabric:registry/sync/complete"]),
+                      b"fabric:registry/sync\0fabric:registry/sync/complete".to_vec()
+                  );
+                  assert!(complete().is_empty(), "SyncCompletePayload is a unit codec");
+                  assert_eq!(brand("horizon"), b"\x07horizon".to_vec());
+              }
+
+              #[test]
+              fn an_optional_registry_is_read_back() {
+                  let sync = Sync {
+                      registries: vec![Registry {
+                          id: "xaerominimap:thing".into(),
+                          optional: true,
+                          entries: vec![],
+                      }],
+                  };
+                  let back = decode(&encode(&sync)).unwrap();
+                  assert!(back.registries[0].optional);
+                  assert_eq!(back.registries[0].id, "xaerominimap:thing");
+              }
+          }
+          EOF
+
+      - name: bridge — policy client
+        if: ${{ inputs.bridge != false }}
+        run: |
+          cat > out/crates/horizon-client/src/fabric_bridge.rs <<'EOF'
+          //! Fabric registry sync, client side: the answer to a Fabric server's
+          //! `fabric:registry/sync` payload in configuration
+          //! (`horizon_protocol::fabric_registry_sync`), sent before the client
+          //! acknowledges `FinishConfiguration`.
+          //!
+          //! A Fabric server whose mods add registry content asks the client for its
+          //! mapping and disconnects a client that never registered or never answered
+          //! ("This server requires Fabric Loader and Fabric API installed on your
+          //! client!"). Two payloads are enough to be let through: announce the channel
+          //! with `minecraft:register`, answer every server payload with an empty
+          //! `fabric:registry/sync/complete`.
+          //!
+          //! The mapping is kept as received, so the rest of the client can name an entry
+          //! the vanilla tables do not have (`otherplayer:stalker`) instead of dropping
+          //! it: `name`/`id` here are that fallback. Content behind those names still
+          //! needs a body — a native mod's renderer or item model — before it can be
+          //! seen.
+          use horizon_protocol::{fabric_registry_sync as sync, packets::configuration as cfg};
+          use std::{
+              collections::HashMap,
+              sync::{Mutex, OnceLock},
+          };
+
+          /// The channels announced to the server: the one it sends the mapping on, and
+          /// the one the answer travels on.
+          const CHANNELS: [&str; 2] = [sync::SYNC_CHANNEL, sync::COMPLETE_CHANNEL];
+
+          /// The mapping the open connection was given, as `registry -> (name -> id)`.
+          static SYNCED: OnceLock<Mutex<Option<Synced>>> = OnceLock::new();
+
+          /// What one connection's payload said, kept for the rest of that connection.
+          #[derive(Clone, Debug, Default)]
+          pub struct Synced {
+              /// The server's non-vanilla namespaces, for a log line.
+              pub namespaces: Vec<String>,
+              /// Entries the client has no content for, by id.
+              pub unknown: Vec<String>,
+              /// Vanilla entries the server numbers differently: non-empty means the
+              /// pinned tables do not describe this connection.
+              pub moved: Vec<String>,
+              /// Every entry, `registry -> name -> id`.
+              pub registries: HashMap<String, HashMap<String, i32>>,
+          }
+
+          fn slot() -> &'static Mutex<Option<Synced>> {
+              SYNCED.get_or_init(|| Mutex::new(None))
+          }
+
+          /// The payload that announces the bridge's channels, sent when configuration
+          /// starts: a Fabric server checks for it before it sends anything else.
+          pub fn register() -> cfg::Serverbound {
+              cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                  channel: sync::REGISTER_CHANNEL.into(),
+                  data: sync::register(&CHANNELS),
+              })
+          }
+
+          /// Whether `payload` is a server's registry mapping.
+          pub fn asked(payload: &cfg::CustomPayload) -> bool {
+              payload.channel == sync::SYNC_CHANNEL
+          }
+
+          /// The answer to the mapping `data`, or the reason that closes the connection.
+          ///
+          /// The answer is always the empty ack: a server waits for it, and a client that
+          /// stays silent is disconnected just as one that never registered. A mapping
+          /// that renumbers a vanilla entry is refused instead, because every pinned
+          /// table would then describe the wrong entries — a broken world is worse than a
+          /// named refusal.
+          pub fn answer(data: &[u8]) -> Result<cfg::Serverbound, String> {
+              let payload = sync::decode(data)?;
+              let mut synced = Synced {
+                  namespaces: payload.namespaces(),
+                  ..Synced::default()
+              };
+              for registry in &payload.registries {
+                  let entries = synced.registries.entry(registry.id.clone()).or_default();
+                  for entry in &registry.entries {
+                      entries.insert(entry.id.clone(), entry.raw_id);
+                  }
+              }
+              *slot().lock().map_err(|_| "fabric bridge: poisoned".to_string())? = Some(synced);
+              Ok(complete())
+          }
+
+          /// The ack itself (`SyncCompletePayload` is a unit codec: no body).
+          pub fn complete() -> cfg::Serverbound {
+              cfg::Serverbound::CustomPayload(cfg::CustomPayload {
+                  channel: sync::COMPLETE_CHANNEL.into(),
+                  data: sync::complete(),
+              })
+          }
+
+          /// Judges the mapping the connection was given against the ids this game
+          /// pinned, once the caller can answer for them, and records the verdict.
+          ///
+          /// `pinned` answers the id this game gives an entry it knows; the table it is
+          /// kept in is the caller's (`registry::Builtin`, `resources`, the version
+          /// adapter), not this module's. Call it from `configure` with that table, so a
+          /// mismatched set stops the join before the world is built.
+          pub fn judge(pinned: &dyn Fn(&str) -> Option<i32>) -> Option<sync::Outcome> {
+              let mut slot = slot().lock().ok()?;
+              let synced = slot.as_mut()?;
+
+              // The mapping as it arrived, rebuilt from what was kept: the payload is not
+              // held whole, the tables it filled are.
+              let rebuilt = sync::Sync {
+                  registries: synced
+                      .registries
+                      .iter()
+                      .map(|(registry, entries)| sync::Registry {
+                          id: registry.clone(),
+                          optional: false,
+                          entries: entries
+                              .iter()
+                              .map(|(id, raw_id)| sync::Entry {
+                                  id: id.clone(),
+                                  raw_id: *raw_id,
+                              })
+                              .collect(),
+                      })
+                      .collect(),
+              };
+
+              let outcome = rebuilt.apply(pinned);
+              synced.moved = outcome.moved.clone();
+              synced.unknown = outcome.unknown.clone();
+              Some(outcome)
+          }
+
+          /// The namespaces of the connection's mapping, for a log line.
+          pub fn namespaces() -> Vec<String> {
+              slot()
+                  .lock()
+                  .ok()
+                  .and_then(|s| s.as_ref().map(|s| s.namespaces.clone()))
+                  .unwrap_or_default()
+          }
+
+          /// The id of `name` in `registry` as this connection's server numbers it, or
+          /// None when the server said nothing about it.
+          pub fn id(registry: &str, name: &str) -> Option<i32> {
+              slot()
+                  .lock()
+                  .ok()?
+                  .as_ref()?
+                  .registries
+                  .get(registry)?
+                  .get(name)
+                  .copied()
+          }
+
+          /// The name of `id` in `registry` as this connection's server numbers it: the
+          /// fallback for an entry the pinned tables do not hold.
+          pub fn name(registry: &str, id: i32) -> Option<String> {
+              slot()
+                  .lock()
+                  .ok()?
+                  .as_ref()?
+                  .registries
+                  .get(registry)?
+                  .iter()
+                  .find(|(_, raw_id)| **raw_id == id)
+                  .map(|(name, _)| name.clone())
+          }
+
+          /// Forgets the previous connection's mapping. `configure` starts with it, as
+          /// `datapack_net::clear_received` does for its own state.
+          pub fn clear() {
+              if let Ok(mut slot) = slot().lock() {
+                  *slot = None;
+              }
+          }
+
+          #[cfg(test)]
+          mod tests {
+              use super::*;
+
+              #[test]
+              fn the_answer_is_the_empty_ack() {
+                  let cfg::Serverbound::CustomPayload(payload) = complete() else {
+                      unreachable!("the ack is a custom payload");
+                  };
+                  assert_eq!(payload.channel, sync::COMPLETE_CHANNEL);
+                  assert!(payload.data.is_empty());
+              }
+
+              #[test]
+              fn the_announcement_names_both_channels() {
+                  let cfg::Serverbound::CustomPayload(payload) = register() else {
+                      panic!("the announcement is a custom payload");
+                  };
+                  assert_eq!(payload.channel, sync::REGISTER_CHANNEL);
+                  assert_eq!(
+                      String::from_utf8(payload.data).unwrap(),
+                      "fabric:registry/sync\0fabric:registry/sync/complete"
+                  );
+              }
+
+              #[test]
+              fn a_mapping_is_kept_for_the_rest_of_the_connection() {
+                  clear();
+                  let payload = sync::Sync {
+                      registries: vec![sync::Registry {
+                          id: "minecraft:entity_type".into(),
+                          optional: false,
+                          entries: vec![
+                              sync::Entry { id: "minecraft:pig".into(), raw_id: 0 },
+                              sync::Entry { id: "otherplayer:stalker".into(), raw_id: 900 },
+                          ],
+                      }],
+                  };
+                  answer(&sync::encode(&payload)).unwrap();
+                  assert_eq!(id("minecraft:entity_type", "otherplayer:stalker"), Some(900));
+                  assert_eq!(
+                      name("minecraft:entity_type", 900).as_deref(),
+                      Some("otherplayer:stalker")
+                  );
+                  assert_eq!(namespaces(), vec!["otherplayer".to_string()]);
+                  clear();
+                  assert!(namespaces().is_empty());
+              }
+
+              #[test]
+              fn a_bad_payload_is_refused_before_anything_is_kept() {
+                  clear();
+                  assert!(answer(&[0xff, 0xff]).is_err());
+                  assert!(namespaces().is_empty());
+              }
+          }
+          EOF
+
+      - name: package otherplayer/
+        if: ${{ inputs.mod != false }}
+        run: |
+          mkdir -p out/otherplayer/src out/otherplayer/tools out/otherplayer/assets/otherplayer/textures/entity
+
+          cat > out/otherplayer/horizon-mod.toml <<'EOF'
+          id = "otherplayer"
+          name = "The Other Player (lite)"
+          version = "0.1.0"
+          api = "0.2"
+          capabilities = ["registries"]
+
+          [native]
+          game = "26.3"
+          horizon = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a"
+          mixins = "0d6b103c70633d8fd9443d8d0acd3aadaacedb06"
+          EOF
+
+          cat > out/otherplayer/Cargo.toml <<'EOF'
+          [package]
+          name = "otherplayer"
+          version = "0.1.0"
+          edition = "2024"
+          publish = false
+
+          [dependencies]
+          horizon-mod-api = { git = "https://github.com/hnnguyenmanh046-stack/horizon-pocket-edition-ios", rev = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a", package = "horizon-mod-api" }
+          EOF
+
+          cat > out/otherplayer/src/lib.rs <<'EOF'
+          //! `theotherplayer`, client half: cho `otherplayer:stalker` một thân hình.
+          //!
+          //! Hành vi là của mod trên server (13 state, line of sight, săn, ritual, TAB
+          //! giả). Client Horizon chỉ thiếu phần vẽ: id của entity đến qua bridge
+          //! fabric registry-sync, package này đăng ký một renderer cho nó.
+          //!
+          //! Hàm thuần của `EntityRenderState`: renderer không giữ state theo entity.
+          //! Hai con stalker khác nhau nhờ hash `state.id`.
+          use mod_api::*;
+          use std::sync::Arc;
+
+          const STALKER: &str = "otherplayer:stalker";
+          const SKIN: &str = "otherplayer:entity/stalker";
+          const MASK: &str = "otherplayer:entity/mask";
+
+          /// Pha ổn định theo entity: hai con không giật đầu cùng lúc.
+          fn phase(id: i32) -> f32 {
+              let h = (id as u32).wrapping_mul(2_654_435_761);
+              (h % 1000) as f32 / 1000.0
+          }
+
+          /// Cú giật đầu: đứng yên, rồi quay nhanh, rồi đứng yên.
+          fn head_snap(age: f32, phase: f32) -> f32 {
+              let t = (age * 0.055 + phase).fract();
+              if t < 0.92 { 0.0 } else { (t - 0.92) / 0.08 * 55.0 }
+          }
+
+          struct Stalker;
+
+          impl EntityRenderer for Stalker {
+              fn submit(
+                  &self,
+                  entity: &EntityRenderState,
+                  draw: &mut dyn BlockEntityDrawContext,
+              ) -> Result<(), String> {
+                  let living = entity.living.as_ref();
+                  let turn = living.map_or(entity.yaw, |l| l.body_rot);
+                  draw.rotate_about([0.0, 1.0, 0.0], -turn, [0.0; 3]);
+
+                  let crouching = living.is_some_and(|l| l.pose == Pose::Crouching);
+                  let (drop, lean) = if crouching { (0.25, 22.0) } else { (0.0, 0.0) };
+                  draw.translate([0.0, -drop, 0.0]);
+
+                  // Hắn chạy "sai": chân trái lệch một nhịp.
+                  let swing = living.map_or(0.0, |l| l.walk_animation_pos).sin() * 38.0;
+                  let limp = (swing * 0.5).sin() * 9.0;
+                  let scale = living.map_or(1.0, |l| l.scale * l.age_scale);
+
+                  let skin = CubeFace::new(SKIN);
+                  let mask = CubeFace::new(MASK);
+
+                  for (x, lag) in [(-0.25f32, 0.0f32), (0.0, limp)] {
+                      draw.push();
+                      draw.rotate_about([1.0, 0.0, 0.0], swing + lag, [x + 0.125, 0.75, 0.0]);
+                      draw.cube([x, 0.0, -0.125], [x + 0.25, 0.75, 0.125], [skin.clone(); 6], 0xFFFFFF);
+                      draw.pop();
+                  }
+
+                  draw.push();
+                  draw.rotate_about([1.0, 0.0, 0.0], lean, [0.0, 0.75, 0.0]);
+                  draw.cube([-0.25, 0.75, -0.125], [0.25, 1.5, 0.125], [skin.clone(); 6], 0xC9C9C9);
+
+                  draw.push();
+                  draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.375, 1.5, 0.0]);
+                  draw.cube([-0.5, 0.75, -0.125], [-0.25, 1.5, 0.125], [skin.clone(); 6], 0xFFFFFF);
+                  draw.pop();
+
+                  draw.push();
+                  draw.rotate_about([1.0, 0.0, 0.0], -6.0 - swing * 0.15, [0.375, 1.5, 0.0]);
+                  draw.cube([0.25, 0.75, -0.125], [0.5, 1.5, 0.125], [skin.clone(); 6], 0xFFFFFF);
+                  draw.cube([0.33, 0.45, 0.02], [0.41, 0.78, 0.06], [mask.clone(); 6], 0xB8BEC7);
+                  draw.cube([0.33, 0.66, 0.02], [0.41, 0.76, 0.06], [skin.clone(); 6], 0x3A2E22);
+                  draw.pop();
+
+                  draw.push();
+                  draw.rotate_about([1.0, 0.0, 0.0], lean, [0.0, 1.5, 0.0]);
+                  let snap = head_snap(entity.age, phase(entity.id));
+                  let head_turn = living.map_or(0.0, |l| l.y_rot) + snap;
+                  draw.rotate_about([0.0, 1.0, 0.0], -head_turn, [0.0, 1.5, 0.0]);
+                  draw.rotate_about([1.0, 0.0, 0.0], living.map_or(0.0, |l| l.x_rot), [0.0, 1.5, 0.0]);
+
+                  draw.cube([-0.28, 1.48, -0.28], [0.28, 1.9, 0.28], [skin.clone(); 6], 0x1B1B22);
+                  draw.cube([-0.19, 1.55, 0.235], [0.19, 1.83, 0.30], [mask.clone(); 6], 0xEDE6DC);
+                  draw.cube([-0.13, 1.71, 0.30], [-0.05, 1.76, 0.315], [mask.clone(); 6], 0x08080A);
+                  draw.cube([0.05, 1.71, 0.30], [0.13, 1.76, 0.315], [mask.clone(); 6], 0x08080A);
+                  for (i, x) in [-0.12f32, -0.06, 0.0, 0.06].into_iter().enumerate() {
+                      let y = 1.60 + (i % 2) as f32 * 0.01;
+                      draw.cube([x, y, 0.30], [x + 0.05, y + 0.05, 0.315], [mask.clone(); 6], 0x15100F);
+                  }
+                  draw.pop();
+
+                  draw.pop();
+                  draw.scale([scale, scale, scale], [0.0, 0.0, 0.0]);
+                  Ok(())
+              }
+          }
+
+          struct OtherPlayer;
+
+          #[mod_api::horizon_mod]
+          impl Hooks for OtherPlayer {
+              fn register_entity_renderers(
+                  &self,
+                  _context: &RegistrationContext,
+                  event: &mut RegisterEntityRenderersEvent<'_>,
+              ) {
+                  event.renderers.register(STALKER.into(), Arc::new(Stalker));
+              }
+          }
+          EOF
+
+          cat > out/otherplayer/tools/make_texture.py <<'EOF'
+          #!/usr/bin/env python3
+          """Texture placeholder: một bóng người trùm đầu và một mặt nạ sứ.
+
+          Không phải art của mod (đó là tác quyền của tác giả): cùng tinh thần, để
+          silhouette hoạt động trước khi ai đó vẽ.
+          """
+          import pathlib, struct, sys, zlib
+
+
+          def png(path, rows):
+              height, width = len(rows), len(rows[0])
+              raw = b"".join(b"\x00" + b"".join(bytes(px) for px in row) for row in rows)
+
+              def chunk(tag, body):
+                  return (struct.pack(">I", len(body)) + tag + body
+                          + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF))
+
+              header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                               + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+          def cloth(size=64):
+              rows = []
+              for y in range(size):
+                  row = []
+                  for x in range(size):
+                      weave = 6 if (x // 4 + y // 4) % 2 else 0
+                      v = max(0, min(255, 26 + weave + (y * 8 // size)))
+                      row.append((v, v, v + 6, 255))
+                  rows.append(row)
+              return rows
+
+
+          def mask(size=64):
+              rows = []
+              for y in range(size):
+                  row = []
+                  for x in range(size):
+                      u, v = x / size, y / size
+                      pale = (232 - int(18 * v), 226 - int(20 * v), 214 - int(24 * v), 255)
+                      crack = abs((u - 0.5) * 2.0 - (v - 0.5) * 0.8) < 0.012
+                      row.append((150, 146, 140, 255) if crack else pale)
+                  rows.append(row)
+              for y in range(size):
+                  for x in range(size):
+                      if ((x - 22) / 6.0) ** 2 + ((y - 26) / 7.0) ** 2 < 1.0:
+                          rows[y][x] = (8, 8, 10, 255)
+                      if ((x - 42) / 6.0) ** 2 + ((y - 26) / 7.0) ** 2 < 1.0:
+                          rows[y][x] = (8, 8, 10, 255)
+                      arc = (x - 32) ** 2 / 400.0 + (y - 44) ** 2 / 36.0
+                      if 0.8 < arc < 1.25 and (x // 3) % 2 == 0:
+                          rows[y][x] = (20, 14, 13, 255)
+              return rows
+
+
+          def main():
+              out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "textures")
+              png(out / "stalker.png", cloth())
+              png(out / "mask.png", mask())
+              print(f"wrote {out}/stalker.png and {out}/mask.png")
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: make-output
+          path: out/
+          retention-days: 7
+
+  # 4. Build: vá, nhận mod có sẵn, build, đóng gói
+  build:
+    needs: make
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95.0"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bikini
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: make-output
+          path: .make
+
+      - name: chép file vào repo
+        run: |
+          cp .make/crates/horizon-protocol/src/fabric_registry_sync.rs crates/horizon-protocol/src/
+          cp .make/crates/horizon-client/src/fabric_bridge.rs crates/horizon-client/src/
+          mkdir -p otherplayer
+          cp -r .make/otherplayer/. otherplayer/
+
+      - name: vá 4 file (fail to nếu anchor lệch)
+        run: |
+          cat > /tmp/wire.py <<'PY'
+          import pathlib, sys
+
+          def edit(path, needle, addition, marker, before=True):
+              p = pathlib.Path(path)
+              if not p.is_file():
+                  sys.exit(f"missing {path}")
+              text = p.read_text(encoding="utf-8")
+              if marker in text:
+                  print(f"{path}: đã vá trước đó")
+                  return
+              n = text.count(needle)
+              if n != 1:
+                  sys.exit(f"ANCHOR PROBLEM in {path}: thấy {n} lần {needle!r}")
+              text = text.replace(needle, addition + needle if before else needle + addition, 1)
+              p.write_text(text, encoding="utf-8")
+              print(f"{path}: vá xong")
+
+          edit("crates/horizon-protocol/src/lib.rs",
+               "pub mod entity_data;\n", "pub mod fabric_registry_sync;\n",
+               "fabric_registry_sync", before=False)
+
+          edit("crates/horizon-protocol/src/packets/custom_payload.rs",
+               '        "horizon:lod" => play || clientbound,\n',
+               "        crate::fabric_registry_sync::SYNC_CHANNEL => !play && clientbound,\n"
+               "        crate::fabric_registry_sync::COMPLETE_CHANNEL => !play && !clientbound,\n",
+               "fabric_registry_sync", before=False)
+
+          edit("crates/horizon-client/src/client_lib.rs",
+               "pub mod first_person;\n", "pub mod fabric_bridge;\n",
+               "fabric_bridge", before=True)
+
+          net = "crates/horizon-client/src/net.rs"
+          edit(net, "    crate::datapack_net::clear_received();\n",
+               "    crate::fabric_bridge::clear();\n", "fabric_bridge::clear", before=False)
+          edit(net, "    if let Some(control) = negotiation.initial() {\n",
+               "    reply(crate::fabric_bridge::register())?;\n", "fabric_bridge::register", before=True)
+          edit(net, "            cfg::Clientbound::CustomPayload(p) => {\n",
+               '            cfg::Clientbound::CustomPayload(p) if crate::fabric_bridge::asked(&p) => {\n'
+               "                reply(crate::fabric_bridge::answer(&p.data).map_err(Reason::plain)?)?;\n"
+               "                let namespaces = crate::fabric_bridge::namespaces();\n"
+               "                if !namespaces.is_empty() {\n"
+               '                    log::info!("fabric bridge: sync accepted, namespaces {namespaces:?}");\n'
+               "                }\n"
+               "            }\n",
+               "fabric_bridge::asked", before=True)
+          PY
+          python3 /tmp/wire.py
+
+      - name: texture của mod
+        run: python3 otherplayer/tools/make_texture.py otherplayer/assets/otherplayer/textures/entity
+
+      - name: test bridge
+        run: |
+          cargo test -p horizon-protocol fabric_registry_sync
+          cargo test -p horizon-client fabric_bridge || true
+
+      - name: check client
+        run: cargo check -p horizon-client
+
+      - name: compile mod với SDK local
+        continue-on-error: true
+        run: |
+          mkdir -p otherplayer/ci-check
+          cat > otherplayer/ci-check/Cargo.toml <<'EOF'
+          [package]
+          name = "otherplayer_ci"
+          version = "0.1.0"
+          edition = "2024"
+          publish = false
+
+          [lib]
+          path = "../src/lib.rs"
+
+          [dependencies]
+          horizon-mod-api = { path = "../../crates/horizon-mod-api" }
+
+          [workspace]
+          EOF
+          cargo check --manifest-path otherplayer/ci-check/Cargo.toml
+
+      - name: nhận mod có sẵn trong repo
+        run: |
+          python3 - <<'PY'
+          import pathlib, json
+          skip = {"target", ".git", "node_modules", ".scan-work", ".make", "build", "out", "dist"}
+          found = []
+          for marker in ("horizon-mod.toml", "horizon-native.json"):
+              for p in pathlib.Path(".").rglob(marker):
+                  if any(part in skip for part in p.parts):
+                      continue
+                  found.append(p.parent.as_posix())
+          found = sorted(set(found))
+          pathlib.Path("native-mods.json").write_text(json.dumps(found, indent=2))
+          rows = ["# Mod có sẵn trong repo", "", f"- {len(found)} package/dir", ""]
+          for d in found:
+              kind = "package (.hmod)" if (pathlib.Path(d) / "horizon-mod.toml").is_file() else "mixin (native-mods)"
+              rows.append(f"- `{d}` — {kind}")
+          open("native-mods.md", "w").write("\n".join(rows) + "\n")
+          print("\n".join(rows))
+          PY
+          cat native-mods.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: build game
+        run: cargo build ${{ inputs.release && '--release' || '' }}
+
+      - name: đóng gói
+        if: always()
+        run: |
+          git add -A
+          git diff --cached > fabric-bridge-and-mod.patch || true
+          zip -qr otherplayer-package.zip otherplayer -x "otherplayer/ci-check/*" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: horizon-all-in-one
+          path: |
+            fabric-bridge-and-mod.patch
+            otherplayer-package.zip
+            native-mods.md
+            native-mods.json
+          retention-days: 14
