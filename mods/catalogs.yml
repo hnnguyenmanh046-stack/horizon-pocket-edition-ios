@@ -1,0 +1,28 @@
+version: 1
+catalogs:
+  - id: server
+    kind: server
+    source: ""
+    enabled: false
+  - id: modpack
+    kind: pack
+    source: ""
+    enabled: false
+  - id: jars
+    kind: jars
+    source: "mods/jars.txt"
+    enabled: false
+  - id: local
+    kind: folder
+    source: "mods/local/"
+    enabled: false
+  - id: curseforge
+    kind: curseforge
+    project: 0
+    file: 0
+    enabled: false
+  - id: modrinth
+    kind: modrinth
+    project: ""
+    version: ""
+    enabled: false
