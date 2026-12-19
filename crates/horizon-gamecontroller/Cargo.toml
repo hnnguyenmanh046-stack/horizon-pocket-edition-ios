@@ -20,5 +20,8 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std",
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSString"] }
 objc2-game-controller = { version = "0.3.2", default-features = false, features = ["std", "GCKeyboard", "GCMouse", "GCController", "GCDevice", "GCExtendedGamepad", "GCPhysicalInputProfile", "GCControllerElement", "GCControllerButtonInput", "GCControllerAxisInput", "GCControllerDirectionPad"] }
 
+[build-dependencies]
+cc = "1.2"
+
 [lints]
 workspace = true
