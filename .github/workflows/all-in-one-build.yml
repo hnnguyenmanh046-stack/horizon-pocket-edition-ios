@@ -417,9 +417,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.95.0"
+      # Không ghim tay: repo đã ghim ở tools/ci/rust-version (1.99.1 hôm nay) và CI
+      # thật của repo cũng cài bằng chính script này. Ghim tay là cách chắc chắn lệch
+      # (wasmtime 50 cần >= 1.97).
+      - name: toolchain của repo (tools/ci/rust-version)
+        run: bash tools/ci/rustup_install.sh --profile minimal
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -1831,27 +1833,150 @@ jobs:
                 -o /tmp/otherplayer-renderer
           /tmp/otherplayer-renderer
 
-      - name: nhận mod có sẵn trong repo
+      - name: kiểm kê + kiểm cấu trúc mọi mod có trong repo
         run: |
-          python3 - <<'PY'
-          import pathlib, json
-          skip = {"target", ".git", "node_modules", ".scan-work", ".make", "build", "out", "dist"}
-          found = []
-          for marker in ("horizon-mod.toml", "horizon-native.json"):
-              for p in pathlib.Path(".").rglob(marker):
-                  if any(part in skip for part in p.parts):
-                      continue
-                  found.append(p.parent.as_posix())
-          found = sorted(set(found))
-          pathlib.Path("native-mods.json").write_text(json.dumps(found, indent=2))
-          rows = ["# Mod có sẵn trong repo", "", f"- {len(found)} package/dir", ""]
-          for d in found:
-              kind = "package (.hmod)" if (pathlib.Path(d) / "horizon-mod.toml").is_file() else "mixin (native-mods)"
-              rows.append(f"- `{d}` — {kind}")
-          open("native-mods.md", "w").write("\n".join(rows) + "\n")
-          print("\n".join(rows))
-          PY
-          cat native-mods.md >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p tools
+          cat > tools/list_mods.py <<'EOF'
+          #!/usr/bin/env python3
+          """Kiểm kê + kiểm cấu trúc mọi mod có trong repo, trước khi build.
+
+          Không phải quét catalog (việc đó là của job `scan`): đây là các bundle đã nằm
+          trong repo — `native-mods/<id>/` (native, horizon-mixins áp lúc build) và các
+          package nội dung (`horizon-mod.toml`, `.hmod`).
+
+          Luật kiểm chép từ `horizon-mixins` (`crates/horizon-mixins-core/src/manifest.rs`
+          `load()`): bundle cần id + version và **ít nhất một** trong
+          injection/bridge/module/state/crate/post_build; mỗi injection cần `target` hoặc
+          `hook`; mỗi file được nhắc tới phải tồn tại.
+
+          Ghi `native-mods.md`, `native-mods.json`. Chỉ trả mã lỗi khi bundle do workflow
+          này sinh ra (`--must-pass otherplayer`) có vấn đề — bundle sẵn có của repo chỉ
+          được báo, không chặn build.
+          """
+          import argparse
+          import json
+          import pathlib
+          import sys
+          import tomllib
+
+          SKIP = {"target", ".git", "node_modules", ".scan-work", ".mke", "out", "dist", ".github"}
+          PARTS = ("injection", "bridge", "module", "state", "crate", "post_build")
+
+
+          def under_skipped(path: pathlib.Path) -> bool:
+              return any(part in SKIP for part in path.parts)
+
+
+          def bundles() -> list[dict]:
+              found = []
+              for marker, kind in (("horizon-mixin.toml", "native"), ("horizon-mod.toml", "package")):
+                  for path in sorted(pathlib.Path(".").rglob(marker)):
+                      if under_skipped(path):
+                          continue
+                      found.append({"kind": kind, "path": path, "dir": path.parent})
+              return found
+
+
+          def check_native(entry: dict) -> list[str]:
+              problems = []
+              try:
+                  manifest = tomllib.loads(entry["path"].read_text())
+              except (OSError, tomllib.TOMLDecodeError) as error:
+                  return [f"manifest không đọc được: {error}"]
+              info = manifest.get("mod") or {}
+              entry["id"] = info.get("id") or entry["dir"].name
+              entry["version"] = info.get("version") or "?"
+              parts = [part for part in PARTS if manifest.get(part)]
+              entry["parts"] = parts
+              if not info.get("id"):
+                  problems.append("thiếu [mod].id")
+              if not info.get("version"):
+                  problems.append("thiếu [mod].version")
+              if not parts:
+                  problems.append("không có injection/bridge/module/state/crate/post_build")
+              for module in manifest.get("module", []):
+                  source = entry["dir"] / module.get("source", "")
+                  if not module.get("source") or not source.is_file():
+                      problems.append(f"module {module.get('id')}: thiếu source {module.get('source')}")
+                  target = pathlib.Path(module.get("file", ""))
+                  if not module.get("file") or not target.is_file():
+                      problems.append(f"module {module.get('id')}: file đích không có: {module.get('file')}")
+              for injection in manifest.get("injection", []):
+                  where = f"injection {injection.get('id')}"
+                  if not injection.get("target") and not (injection.get("hook") and injection.get("hook_version")):
+                      problems.append(f"{where}: cần target hoặc hook+hook_version")
+                  helper = injection.get("helper")
+                  if helper and not (entry["dir"] / helper).is_file():
+                      problems.append(f"{where}: thiếu helper {helper}")
+              return problems
+
+
+          def check_package(entry: dict) -> list[str]:
+              try:
+                  manifest = tomllib.loads(entry["path"].read_text())
+              except (OSError, tomllib.TOMLDecodeError) as error:
+                  return [f"manifest không đọc được: {error}"]
+              entry["id"] = manifest.get("id") or entry["dir"].name
+              entry["version"] = manifest.get("version") or "?"
+              entry["parts"] = ["content"]
+              # Package nội dung không có code: nếu có src/*.rs thì đó là nhầm đường — mod
+              # có code phải là bundle native.
+              code = sorted(entry["dir"].glob("src/*.rs"))
+              if code:
+                  return [f"package nội dung nhưng có code ({code[0].as_posix()}); code phải là bundle native"]
+              return []
+
+
+          def main() -> int:
+              parser = argparse.ArgumentParser()
+              parser.add_argument("--must-pass", action="append", default=[])
+              parser.add_argument("--md", default="native-mods.md")
+              parser.add_argument("--json", default="native-mods.json")
+              args = parser.parse_args()
+
+              entries = bundles()
+              seen: dict[str, str] = {}
+              for entry in entries:
+                  problems = check_native(entry) if entry["kind"] == "native" else check_package(entry)
+                  entry["problems"] = problems
+                  if entry["id"] in seen:
+                      problems.append(f"trùng id với {seen[entry['id']]}")
+                  else:
+                      seen[entry["id"]] = entry["dir"].as_posix()
+
+              rows = ["# Mod có sẵn trong repo", "",
+                      f"- {len(entries)} bundle "
+                      f"({sum(1 for e in entries if e['kind'] == 'native')} native, "
+                      f"{sum(1 for e in entries if e['kind'] == 'package')} package)",
+                      ""]
+              if entries:
+                  rows += ["| id | version | kiểu | phần | kiểm |", "|---|---|---|---|---|"]
+                  for entry in entries:
+                      state = "OK" if not entry["problems"] else "LỖI: " + "; ".join(entry["problems"])
+                      rows.append(f"| {entry['id']} | {entry['version']} | {entry['kind']} | "
+                                  f"{' + '.join(entry['parts']) or '—'} | {state} |")
+              report = "\n".join(rows) + "\n"
+              pathlib.Path(args.md).write_text(report)
+              pathlib.Path(args.json).write_text(json.dumps(
+                  [{k: v for k, v in e.items() if k != "path"} | {"path": e["path"].as_posix(),
+                                                                    "dir": e["dir"].as_posix()}
+                   for e in entries], indent=2, ensure_ascii=False))
+              print(report)
+
+              blocking = [(e["id"], e["problems"]) for e in entries
+                          if e["problems"] and e["id"] in set(args.must_pass)]
+              if blocking:
+                  for name, problems in blocking:
+                      print(f"PROBLEM: {name}: {'; '.join(problems)}", file=sys.stderr)
+                  return 1
+              return 0
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          EOF
+          python3 tools/list_mods.py --must-pass otherplayer
+          cat native-mods.md >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
       - name: build game
         run: cargo build ${{ inputs.release && '--release' || '' }}
