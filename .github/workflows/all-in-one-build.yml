@@ -425,6 +425,15 @@ jobs:
         with:
           shared-key: bikini
 
+      # Cùng danh sách với .github/workflows/native-route-play.yml của repo: thiếu
+      # libasound2-dev là `cargo check` chết ở alsa-sys (build script pkg-config).
+      - name: cài thư viện hệ thống mà game link tới
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libvulkan-dev libasound2-dev libudev-dev zstd
+
       - name: bridge — module protocol
         run: |
           mkdir -p crates/horizon-protocol/src crates/horizon-client/src
