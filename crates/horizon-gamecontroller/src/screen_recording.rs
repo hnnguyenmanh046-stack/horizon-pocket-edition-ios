@@ -39,7 +39,7 @@ mod ios {
                 // SAFETY: ReplayKit calls the delegate on UIKit's main thread; controller is the
                 // live preview controller supplied for this callback.
                 unsafe {
-                    let _: () = msg_send![controller, dismissViewControllerAnimated: true completion: std::ptr::null::<()> ()];
+                    let _: () = msg_send![controller, dismissViewControllerAnimated: true, completion: std::ptr::null::<AnyObject>()];
                 }
                 PREVIEW_DELEGATE.with(|slot| { slot.borrow_mut().take(); });
             }
@@ -85,7 +85,7 @@ mod ios {
         unsafe { let _: () = msg_send![preview.as_ptr(), setDelegate: &*delegate]; }
         PREVIEW_DELEGATE.with(|slot| *slot.borrow_mut() = Some(delegate));
         unsafe {
-            let _: () = msg_send![&*shown, presentViewController: preview.as_ptr() animated: true completion: std::ptr::null::<()> ()];
+            let _: () = msg_send![&*shown, presentViewController: preview.as_ptr(), animated: true, completion: std::ptr::null::<AnyObject>()];
         }
         Ok(())
     }
