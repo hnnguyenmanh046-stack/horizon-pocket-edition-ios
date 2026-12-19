@@ -1,5 +1,5 @@
-name: Fix Studio ReplayKit iOS compile errors
-run-name: Fix Studio ReplayKit and rebuild iOS
+name: Studio 30 FPS screen recorder
+run-name: Install 30 FPS Studio recorder and build iOS
 on:
   push:
     branches: [bikini]
@@ -9,57 +9,117 @@ on:
 permissions:
   contents: write
   actions: write
+concurrency:
+  group: studio-recorder-30fps-bikini
+  cancel-in-progress: false
 jobs:
-  fix-and-build:
-    runs-on: ubuntu-latest
+  install-recorder-and-build:
+    runs-on: macos-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           ref: bikini
-      - name: Fix Objective-C completion arguments
+          fetch-depth: 0
+      - name: Install the sample-buffer recorder sources
         env:
-          PATCH_BASE64: |
-            ZGlmZiAtLWdpdCBhL2NyYXRlcy9ob3Jpem9uLWdhbWVjb250cm9sbGVyL3NyYy9zY3JlZW5fcmVj
-            b3JkaW5nLnJzIGIvY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIvc3JjL3NjcmVlbl9yZWNv
-            cmRpbmcucnMKLS0tIGEvY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIvc3JjL3NjcmVlbl9y
-            ZWNvcmRpbmcucnMKKysrIGIvY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIvc3JjL3NjcmVl
-            bl9yZWNvcmRpbmcucnMKQEAgLTM5LDcgKzM5LDcgQEAKICAgICAgICAgICAgICAgICAvLyBTQUZF
-            VFk6IFJlcGxheUtpdCBjYWxscyB0aGUgZGVsZWdhdGUgb24gVUlLaXQncyBtYWluIHRocmVhZDsg
-            Y29udHJvbGxlciBpcyB0aGUKICAgICAgICAgICAgICAgICAvLyBsaXZlIHByZXZpZXcgY29udHJv
-            bGxlciBzdXBwbGllZCBmb3IgdGhpcyBjYWxsYmFjay4KICAgICAgICAgICAgICAgICB1bnNhZmUg
-            ewotICAgICAgICAgICAgICAgICAgICBsZXQgXzogKCkgPSBtc2dfc2VuZCFbY29udHJvbGxlciwg
-            ZGlzbWlzc1ZpZXdDb250cm9sbGVyQW5pbWF0ZWQ6IHRydWUgY29tcGxldGlvbjogc3RkOjpwdHI6
-            Om51bGw6OjwoKT4gKCldOworICAgICAgICAgICAgICAgICAgICBsZXQgXzogKCkgPSBtc2dfc2Vu
-            ZCFbY29udHJvbGxlciwgZGlzbWlzc1ZpZXdDb250cm9sbGVyQW5pbWF0ZWQ6IHRydWUsIGNvbXBs
-            ZXRpb246IHN0ZDo6cHRyOjpudWxsOjo8QW55T2JqZWN0PigpXTsKICAgICAgICAgICAgICAgICB9
-            CiAgICAgICAgICAgICAgICAgUFJFVklFV19ERUxFR0FURS53aXRoKHxzbG90fCB7IHNsb3QuYm9y
-            cm93X211dCgpLnRha2UoKTsgfSk7CiAgICAgICAgICAgICB9CkBAIC04NSw3ICs4NSw3IEBACiAg
-            ICAgICAgIHVuc2FmZSB7IGxldCBfOiAoKSA9IG1zZ19zZW5kIVtwcmV2aWV3LmFzX3B0cigpLCBz
-            ZXREZWxlZ2F0ZTogJipkZWxlZ2F0ZV07IH0KICAgICAgICAgUFJFVklFV19ERUxFR0FURS53aXRo
-            KHxzbG90fCAqc2xvdC5ib3Jyb3dfbXV0KCkgPSBTb21lKGRlbGVnYXRlKSk7CiAgICAgICAgIHVu
-            c2FmZSB7Ci0gICAgICAgICAgICBsZXQgXzogKCkgPSBtc2dfc2VuZCFbJipzaG93biwgcHJlc2Vu
-            dFZpZXdDb250cm9sbGVyOiBwcmV2aWV3LmFzX3B0cigpIGFuaW1hdGVkOiB0cnVlIGNvbXBsZXRp
-            b246IHN0ZDo6cHRyOjpudWxsOjo8KCk+ICgpXTsKKyAgICAgICAgICAgIGxldCBfOiAoKSA9IG1z
-            Z19zZW5kIVsmKnNob3duLCBwcmVzZW50Vmlld0NvbnRyb2xsZXI6IHByZXZpZXcuYXNfcHRyKCks
-            IGFuaW1hdGVkOiB0cnVlLCBjb21wbGV0aW9uOiBzdGQ6OnB0cjo6bnVsbDo6PEFueU9iamVjdD4o
-            KV07CiAgICAgICAgIH0KICAgICAgICAgT2soKCkpCiAgICAgfQo=
+          SOURCE_ZIP_BASE64: |
+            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
+            zFQ7exapW9Wtct9e4JXlHwQ5Fkyxr69Lml73syPIRJDqwmn7GusesnZNRfmH+ykNxcHq7GVgX8jD
+            BrQ4ZSL/NLU27lv1ML2IuZLeNG0wHAZ1HNbc+6nxym9XTxpvV4M8sz62MYSVEaSjEQRH5ZJV23ld
+            X+jxHZ+QZ1Cyg8WMYlx6xesVk7Ml5fHsvyu2Yh6knc9/OXC3BiymUCCrNz8rPtZCR/0/A9CWPGg7
+            eGY4HxjGQB4HTMOc/L8GrOXAzZI9m7bQWMDMTBL8OhPXzFjPmfaeFbPKHjlDLPjNe8bs1rKL0bqU
+            A1TnsXz5An8z1+tn+pftmQn6mcLtjo6z2SUAiGtdu7Pa/1lAUuJ9vhXptW/W7aOsJeWkzZK+JkKB
+            y8p4PD5bYGsF0vYI4kG/+AT5e4CNVJeqMNJDMaSkcmyRi/Vvsku6WKgeYxKRrLOISJJHWiSnXGsR
+            kfxgg2ipvsIgul46JjHMWvXKa6y1yz9QSwMEFAAAAAgARDOTXYehC58wAQAADQIAACYAAABjcmF0
+            ZXMvaG9yaXpvbi1nYW1lY29udHJvbGxlci9idWlsZC5yc31RwWrDMAy95ys8nxJYsntGDl1Zyxij
+            0Ha9jBEc20m1OFJRknZbyb8vyWgprEwH+z0kPT2kHEWlAP1AHD3Rx44BG4c3vtSKC4rZcosh5KHe
+            KiysSWrWd7VmazFlq4kNYJEC1VElg/tRAnJRNyaOLe7jeK/Yl9PJcr5Ip7N5uu7R4zpdrGQQUekH
+            kapTY9nmvYGbRKyosr7s1eTJzxBsm5bxV7zzxk/rOH5owfVj0B784Fwb5eB6if9cXtQ6VfgyzCn7
+            0KFifS2XOdJlfZnRVO3GIVti+CZMrw0aljG25MQiZ1XZA3EpAMWbnGxm1KJRDRDKWyEnrQFaE7mM
+            Pgc+JbYv1oA6kQ0YSwNZ2p1TX8/QDOT1aQDvF4v6c7y2bnToAMv+yZKzjeR4ht3pap3XeT9QSwEC
+            FAMUAAAACADoMpNdgKMbOsoCAADnBwAANQAAAAAAAAAAAAAApIEAAAAAY3JhdGVzL2hvcml6b24t
+            Z2FtZWNvbnRyb2xsZXIvc3JjL3NjcmVlbl9yZWNvcmRpbmcucnNQSwECFAMUAAAACADrMpNdx8Re
+            D3IKAACCJgAAOAAAAAAAAAAAAAAApIEdAwAAY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIv
+            c3JjL3NjcmVlbl9yZWNvcmRpbmdfaW9zLm1QSwECFAMUAAAACABEM5Ndh6ELnzABAAANAgAAJgAA
+            AAAAAAAAAAAApIHlDQAAY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIvYnVpbGQucnNQSwUG
+            AAAAAAMAAwAdAQAAWQ8AAAAA
         shell: bash
         run: |
           set -euo pipefail
-          printf '%s' "$PATCH_BASE64" | base64 --decode > "$RUNNER_TEMP/replaykit-fix.patch"
-          if git apply --check "$RUNNER_TEMP/replaykit-fix.patch"; then
-            git apply "$RUNNER_TEMP/replaykit-fix.patch"
-          elif grep -q 'completion: std::ptr::null::<AnyObject>()' crates/horizon-gamecontroller/src/screen_recording.rs; then
-            echo 'ReplayKit completion arguments are already fixed.'
-          else
-            echo '::error::Expected ReplayKit source lines were not found; refusing to change other code.'
-            exit 1
-          fi
-          git add crates/horizon-gamecontroller/src/screen_recording.rs
+          printf '%s' "$SOURCE_ZIP_BASE64" | base64 --decode > "$RUNNER_TEMP/recorder-30fps.zip"
+          unzip -o "$RUNNER_TEMP/recorder-30fps.zip" -d "$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('crates/horizon-gamecontroller/Cargo.toml')
+          text = path.read_text()
+          if '[build-dependencies]' not in text:
+              marker = '\n[lints]'
+              if marker not in text:
+                  raise SystemExit('Cargo.toml has no [lints] section; refusing to insert build dependency')
+              text = text.replace(marker, '\n[build-dependencies]\ncc = "1.2"\n' + marker, 1)
+              path.write_text(text)
+          PY
+          git add crates/horizon-gamecontroller/Cargo.toml crates/horizon-gamecontroller/build.rs crates/horizon-gamecontroller/src/screen_recording.rs crates/horizon-gamecontroller/src/screen_recording_ios.m
           if ! git diff --cached --quiet; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git commit -m 'Fix ReplayKit Objective-C callback argument types'
+            git commit -m 'Add 30 FPS ReplayKit sample-buffer recorder'
             git push origin HEAD:bikini
           fi
       - name: Start Lite extraction and iOS build
