@@ -22,7 +22,7 @@ on:
     branches: [bikini]
     paths:
       - "mods/**"
-      - "otherplayer/**"
+      - "native-mods/**"
       - ".github/workflows/all-in-one-build.yml"
 
 concurrency:
@@ -418,17 +418,26 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  # 3. Sinh bridge + package mod
-  make:
+  # 3. Sinh bridge + mod, vá, build, đóng gói
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95.0"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bikini
 
       - name: bridge — module protocol
         if: ${{ inputs.bridge != false }}
         run: |
-          mkdir -p out/crates/horizon-protocol/src out/crates/horizon-client/src
-          cat > out/crates/horizon-protocol/src/fabric_registry_sync.rs <<'EOF'
+          mkdir -p crates/horizon-protocol/src crates/horizon-client/src
+          cat > crates/horizon-protocol/src/fabric_registry_sync.rs <<'EOF'
           //! `fabric:registry/sync`: the configuration-phase payload Fabric API sends a
           //! joining client, and the reply that lets the connection through
           //! (`RegistrySyncManager.configureClient`, `RegistrySyncPayload`,
@@ -961,7 +970,7 @@ jobs:
       - name: bridge — policy client
         if: ${{ inputs.bridge != false }}
         run: |
-          cat > out/crates/horizon-client/src/fabric_bridge.rs <<'EOF'
+          cat > crates/horizon-client/src/fabric_bridge.rs <<'EOF'
           //! Fabric registry sync, client side: the answer to a Fabric server's
           //! `fabric:registry/sync` payload in configuration
           //! (`horizon_protocol::fabric_registry_sync`), sent before the client
@@ -1194,64 +1203,188 @@ jobs:
           }
           EOF
 
-      - name: package otherplayer/
+      - name: mod native — bundle vào native-mods/ (đường nạp thật của repo)
         if: ${{ inputs.mod != false }}
         run: |
-          mkdir -p out/otherplayer/src out/otherplayer/tools out/otherplayer/assets/otherplayer/textures/entity
-
-          cat > out/otherplayer/horizon-mod.toml <<'EOF'
-          id = "otherplayer"
-          name = "The Other Player (lite)"
-          version = "0.1.0"
-          api = "0.2"
-          capabilities = ["registries"]
-
-          [native]
-          game = "26.3"
-          horizon = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a"
-          mixins = "0d6b103c70633d8fd9443d8d0acd3aadaacedb06"
-          EOF
-
-          cat > out/otherplayer/Cargo.toml <<'EOF'
-          [package]
-          name = "otherplayer"
-          version = "0.1.0"
-          edition = "2024"
-          publish = false
-
-          [dependencies]
-          horizon-mod-api = { git = "https://github.com/hnnguyenmanh046-stack/horizon-pocket-edition-ios", rev = "6f8c7a0e5d531d3834c4d0be4659a1db8e7e5c2a", package = "horizon-mod-api" }
-          EOF
-
-          cat > out/otherplayer/src/lib.rs <<'EOF'
-          //! `theotherplayer`, client half: cho `otherplayer:stalker` một thân hình.
+          mkdir -p native-mods/otherplayer/mixins/otherplayer tools
+          cat > native-mods/otherplayer/mixins/otherplayer/runtime.rs <<'EOF'
+          //! `otherplayer`, phía dựng hình: cho `otherplayer:stalker` một thân hình.
           //!
-          //! Hành vi là của mod trên server (13 state, line of sight, săn, ritual, TAB
-          //! giả). Client Horizon chỉ thiếu phần vẽ: id của entity đến qua bridge
-          //! fabric registry-sync, package này đăng ký một renderer cho nó.
+          //! Hành vi là của mod trên server (13 state, line of sight, săn, ritual, TAB giả):
+          //! client Horizon không cần biết, chỉ cần vẽ đúng dáng khi id `otherplayer:stalker`
+          //! tới. Bundle native đăng ký một `mod_api::EntityRenderer` cho type đó qua hook
+          //! `native_register_entity_renderers` (`register.rs` gọi [`register`]).
           //!
-          //! Hàm thuần của `EntityRenderState`: renderer không giữ state theo entity.
-          //! Hai con stalker khác nhau nhờ hash `state.id`.
-          use mod_api::*;
+          //! [`EntityRenderState`] là `#[non_exhaustive]`, nên mod không tự dựng được nó để
+          //! test. Vì vậy hình được vẽ từ [`Frame`] — bản rút gọn của state do chính mod
+          //! định nghĩa: [`Stalker::submit`] đổi state sang `Frame` rồi gọi [`draw`], còn
+          //! test dựng `Frame` trực tiếp và đếm hộp đã vẽ. Một frame không cấp phát gì.
+          //!
+          //! Trước khi có sprite riêng trong atlas, các mặt dùng sprite vanilla có thật:
+          //! vải đen (`black_concrete`), mặt nạ sứ (`quartz_block_side`), lưỡi dao
+          //! (`iron_block`), cán (`dark_oak_planks`). Đổi sang `otherplayer:entity/...` khi
+          //! bundle có hook đăng ký sprite source.
+          use mod_api::{
+              BlockEntityDrawContext, CubeFace, EntityRenderState, EntityRenderer, EntityRenderers, Pose,
+          };
           use std::sync::Arc;
 
-          const STALKER: &str = "otherplayer:stalker";
-          const SKIN: &str = "otherplayer:entity/stalker";
-          const MASK: &str = "otherplayer:entity/mask";
+          /// The mod's id: its folder, its line in `native-mods/built-in.txt`, its row in Options > Mods.
+          pub const ID: &str = "otherplayer";
+          pub const VERSION: &str = "0.1.0";
+          pub const DESCRIPTION: &str = "The Other Player: a hooded figure for otherplayer:stalker.";
+          /// The entity type this renderer draws.
+          pub const ENTITY: &str = "otherplayer:stalker";
 
-          /// Pha ổn định theo entity: hai con không giật đầu cùng lúc.
-          fn phase(id: i32) -> f32 {
-              let h = (id as u32).wrapping_mul(2_654_435_761);
+          const CLOTH: &str = "minecraft:block/black_concrete";
+          const CLOTH_DARK: &str = "minecraft:block/coal_block";
+          const PORCELAIN: &str = "minecraft:block/quartz_block_side";
+          const SOCKET: &str = "minecraft:block/obsidian";
+          const BLADE: &str = "minecraft:block/iron_block";
+          const HANDLE: &str = "minecraft:block/dark_oak_planks";
+
+          /// Lowers a crouching body: (drop in blocks, forward lean in degrees).
+          const CROUCH: (f32, f32) = (0.25, 22.0);
+
+          /// What one frame needs, cut down from [`EntityRenderState`] so it can be built in a test.
+          #[derive(Clone, Copy, Debug, PartialEq)]
+          pub struct Frame {
+              pub id: u32,
+              pub age: f32,
+              /// The body's facing, degrees (0 south, 90 west).
+              pub body_rot: f32,
+              /// The head's turn from the body, degrees.
+              pub head_yaw: f32,
+              /// The head's pitch, degrees, positive down.
+              pub head_pitch: f32,
+              /// `walkAnimationPos`: how far the legs have swung.
+              pub walk: f32,
+              pub pose: Pose,
+              pub scale: f32,
+          }
+
+          impl Frame {
+              /// The frame `state` describes. A non-living entity gets its own yaw and pitch.
+              pub fn of(state: &EntityRenderState) -> Self {
+                  let living = state.living;
+                  Self {
+                      id: state.id,
+                      age: state.age,
+                      body_rot: living.map_or(state.yaw, |l| l.body_rot),
+                      head_yaw: living.map_or(0.0, |l| l.y_rot),
+                      head_pitch: living.map_or(state.pitch, |l| l.x_rot),
+                      walk: living.map_or(0.0, |l| l.walk_animation_pos),
+                      pose: living.map_or(Pose::Standing, |l| l.pose),
+                      scale: living.map_or(1.0, |l| l.scale * l.age_scale),
+                  }
+              }
+          }
+
+          /// A phase 0..1 that is stable per entity, so two stalkers do not snap in step.
+          pub fn phase(entity_id: u32) -> f32 {
+              let h = entity_id.wrapping_mul(2_654_435_761);
               (h % 1000) as f32 / 1000.0
           }
 
-          /// Cú giật đầu: đứng yên, rồi quay nhanh, rồi đứng yên.
-          fn head_snap(age: f32, phase: f32) -> f32 {
+          /// The head's snap in degrees: still for most of the cycle, then a fast turn.
+          pub fn head_snap(age: f32, phase: f32) -> f32 {
               let t = (age * 0.055 + phase).fract();
-              if t < 0.92 { 0.0 } else { (t - 0.92) / 0.08 * 55.0 }
+              if t < 0.92 {
+                  0.0
+              } else {
+                  (t - 0.92) / 0.08 * 55.0
+              }
           }
 
-          struct Stalker;
+          /// The two legs' swing in degrees: the left one lags half a beat, so he walks wrong.
+          pub fn legs(walk: f32) -> (f32, f32) {
+              let swing = walk.sin() * 38.0;
+              (swing, swing * 0.5)
+          }
+
+          /// A crouching body's (drop, lean); standing is (0, 0).
+          pub fn crouch(crouching: bool) -> (f32, f32) {
+              if crouching {
+                  CROUCH
+              } else {
+                  (0.0, 0.0)
+              }
+          }
+
+          /// Draws `from`..`to` in `sprite`, all six faces.
+          fn boxed(
+              draw: &mut dyn BlockEntityDrawContext,
+              from: [f32; 3],
+              to: [f32; 3],
+              sprite: &str,
+              tint: u32,
+          ) -> bool {
+              draw.cube(from, to, [Some(CubeFace::new(sprite)); 6], tint)
+          }
+
+          /// Paints the figure for `frame`. The pose stack starts at the entity's feet, unturned.
+          pub fn paint(draw: &mut dyn BlockEntityDrawContext, frame: Frame) {
+              draw.rotate_about([0.0, 1.0, 0.0], -frame.body_rot, [0.0; 3]);
+
+              let (drop, lean) = crouch(frame.pose == Pose::Crouching);
+              if drop != 0.0 {
+                  draw.translate([0.0, -drop, 0.0]);
+              }
+              if frame.scale != 1.0 {
+                  draw.scale([frame.scale, frame.scale, frame.scale]);
+              }
+
+              let (right_leg, left_leg) = legs(frame.walk);
+
+              // Legs, each turned at its hip.
+              for (x, angle) in [(-0.25f32, right_leg), (0.0, left_leg)] {
+                  draw.push();
+                  draw.rotate_about([1.0, 0.0, 0.0], angle, [x + 0.125, 0.75, 0.0]);
+                  boxed(draw, [x, 0.0, -0.125], [x + 0.25, 0.75, 0.125], CLOTH_DARK, 0xFFFFFF);
+                  draw.pop();
+              }
+
+              // Torso, leaning forward when he crouches.
+              draw.push();
+              draw.rotate_about([1.0, 0.0, 0.0], lean, [0.0, 0.75, 0.0]);
+              boxed(draw, [-0.25, 0.75, -0.125], [0.25, 1.5, 0.125], CLOTH, 0xC9C9C9);
+
+              // Left arm: empty, swings against the right leg.
+              draw.push();
+              draw.rotate_about([1.0, 0.0, 0.0], -right_leg, [-0.375, 1.5, 0.0]);
+              boxed(draw, [-0.5, 0.75, -0.125], [-0.25, 1.5, 0.125], CLOTH, 0xFFFFFF);
+              draw.pop();
+
+              // Right arm: the knife, held low.
+              draw.push();
+              draw.rotate_about([1.0, 0.0, 0.0], -6.0 - right_leg * 0.15, [0.375, 1.5, 0.0]);
+              boxed(draw, [0.25, 0.75, -0.125], [0.5, 1.5, 0.125], CLOTH, 0xFFFFFF);
+              boxed(draw, [0.36, 0.9, 0.02], [0.44, 1.16, 0.06], HANDLE, 0xFFFFFF);
+              boxed(draw, [0.35, 1.14, 0.01], [0.45, 1.62, 0.07], BLADE, 0xE8E8E8);
+              draw.pop();
+
+              // Head: the body's lean, its own turn, and the snap.
+              draw.push();
+              draw.rotate_about([1.0, 0.0, 0.0], lean, [0.0, 1.5, 0.0]);
+              let head_turn = frame.head_yaw + head_snap(frame.age, phase(frame.id));
+              draw.rotate_about([0.0, 1.0, 0.0], -head_turn, [0.0, 1.5, 0.0]);
+              draw.rotate_about([1.0, 0.0, 0.0], frame.head_pitch, [0.0, 1.5, 0.0]);
+              boxed(draw, [-0.28, 1.48, -0.28], [0.28, 1.9, 0.28], CLOTH_DARK, 0x1B1B22);
+              // The porcelain mask, its two sockets, and a carved grin.
+              boxed(draw, [-0.19, 1.55, 0.235], [0.19, 1.83, 0.30], PORCELAIN, 0xEDE6DC);
+              boxed(draw, [-0.13, 1.70, 0.30], [-0.05, 1.76, 0.315], SOCKET, 0x08080A);
+              boxed(draw, [0.05, 1.70, 0.30], [0.13, 1.76, 0.315], SOCKET, 0x08080A);
+              for (i, x) in [-0.12f32, -0.06, 0.0, 0.06].into_iter().enumerate() {
+                  let y = 1.60 + (i % 2) as f32 * 0.012;
+                  boxed(draw, [x, y, 0.30], [x + 0.05, y + 0.05, 0.315], SOCKET, 0x15100F);
+              }
+              draw.pop();
+
+              draw.pop();
+          }
+
+          /// The hooded figure: `otherplayer:stalker`.
+          pub struct Stalker;
 
           impl EntityRenderer for Stalker {
               fn submit(
@@ -1259,83 +1392,268 @@ jobs:
                   entity: &EntityRenderState,
                   draw: &mut dyn BlockEntityDrawContext,
               ) -> Result<(), String> {
-                  let living = entity.living.as_ref();
-                  let turn = living.map_or(entity.yaw, |l| l.body_rot);
-                  draw.rotate_about([0.0, 1.0, 0.0], -turn, [0.0; 3]);
-
-                  let crouching = living.is_some_and(|l| l.pose == Pose::Crouching);
-                  let (drop, lean) = if crouching { (0.25, 22.0) } else { (0.0, 0.0) };
-                  draw.translate([0.0, -drop, 0.0]);
-
-                  // Hắn chạy "sai": chân trái lệch một nhịp.
-                  let swing = living.map_or(0.0, |l| l.walk_animation_pos).sin() * 38.0;
-                  let limp = (swing * 0.5).sin() * 9.0;
-                  let scale = living.map_or(1.0, |l| l.scale * l.age_scale);
-
-                  let skin = CubeFace::new(SKIN);
-                  let mask = CubeFace::new(MASK);
-
-                  for (x, lag) in [(-0.25f32, 0.0f32), (0.0, limp)] {
-                      draw.push();
-                      draw.rotate_about([1.0, 0.0, 0.0], swing + lag, [x + 0.125, 0.75, 0.0]);
-                      draw.cube([x, 0.0, -0.125], [x + 0.25, 0.75, 0.125], [skin.clone(); 6], 0xFFFFFF);
-                      draw.pop();
-                  }
-
-                  draw.push();
-                  draw.rotate_about([1.0, 0.0, 0.0], lean, [0.0, 0.75, 0.0]);
-                  draw.cube([-0.25, 0.75, -0.125], [0.25, 1.5, 0.125], [skin.clone(); 6], 0xC9C9C9);
-
-                  draw.push();
-                  draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.375, 1.5, 0.0]);
-                  draw.cube([-0.5, 0.75, -0.125], [-0.25, 1.5, 0.125], [skin.clone(); 6], 0xFFFFFF);
-                  draw.pop();
-
-                  draw.push();
-                  draw.rotate_about([1.0, 0.0, 0.0], -6.0 - swing * 0.15, [0.375, 1.5, 0.0]);
-                  draw.cube([0.25, 0.75, -0.125], [0.5, 1.5, 0.125], [skin.clone(); 6], 0xFFFFFF);
-                  draw.cube([0.33, 0.45, 0.02], [0.41, 0.78, 0.06], [mask.clone(); 6], 0xB8BEC7);
-                  draw.cube([0.33, 0.66, 0.02], [0.41, 0.76, 0.06], [skin.clone(); 6], 0x3A2E22);
-                  draw.pop();
-
-                  draw.push();
-                  draw.rotate_about([1.0, 0.0, 0.0], lean, [0.0, 1.5, 0.0]);
-                  let snap = head_snap(entity.age, phase(entity.id));
-                  let head_turn = living.map_or(0.0, |l| l.y_rot) + snap;
-                  draw.rotate_about([0.0, 1.0, 0.0], -head_turn, [0.0, 1.5, 0.0]);
-                  draw.rotate_about([1.0, 0.0, 0.0], living.map_or(0.0, |l| l.x_rot), [0.0, 1.5, 0.0]);
-
-                  draw.cube([-0.28, 1.48, -0.28], [0.28, 1.9, 0.28], [skin.clone(); 6], 0x1B1B22);
-                  draw.cube([-0.19, 1.55, 0.235], [0.19, 1.83, 0.30], [mask.clone(); 6], 0xEDE6DC);
-                  draw.cube([-0.13, 1.71, 0.30], [-0.05, 1.76, 0.315], [mask.clone(); 6], 0x08080A);
-                  draw.cube([0.05, 1.71, 0.30], [0.13, 1.76, 0.315], [mask.clone(); 6], 0x08080A);
-                  for (i, x) in [-0.12f32, -0.06, 0.0, 0.06].into_iter().enumerate() {
-                      let y = 1.60 + (i % 2) as f32 * 0.01;
-                      draw.cube([x, y, 0.30], [x + 0.05, y + 0.05, 0.315], [mask.clone(); 6], 0x15100F);
-                  }
-                  draw.pop();
-
-                  draw.pop();
-                  draw.scale([scale, scale, scale], [0.0, 0.0, 0.0]);
+                  paint(draw, Frame::of(entity));
                   Ok(())
               }
           }
 
-          struct OtherPlayer;
+          /// Registers the renderer for [`ENTITY`]. Called from `register.rs`, which the
+          /// `register_entity_renderers` injection runs once at start.
+          pub fn register(renderers: &mut dyn EntityRenderers) {
+              renderers.register(ENTITY.to_string(), Arc::new(Stalker));
+          }
 
-          #[mod_api::horizon_mod]
-          impl Hooks for OtherPlayer {
-              fn register_entity_renderers(
-                  &self,
-                  _context: &RegistrationContext,
-                  event: &mut RegisterEntityRenderersEvent<'_>,
-              ) {
-                  event.renderers.register(STALKER.into(), Arc::new(Stalker));
+          #[cfg(test)]
+          mod tests {
+              use super::*;
+
+              /// A draw context that records what was drawn.
+              #[derive(Default)]
+              struct Recorder {
+                  boxes: Vec<(String, [f32; 3], [f32; 3], u32)>,
+                  turns: Vec<f32>,
+                  pushed: usize,
+              }
+
+              impl BlockEntityDrawContext for Recorder {
+                  fn push(&mut self) {
+                      self.pushed += 1;
+                  }
+                  fn pop(&mut self) {
+                      self.pushed -= 1;
+                  }
+                  fn translate(&mut self, _by: [f32; 3]) {}
+                  fn rotate_about(&mut self, axis: [f32; 3], degrees: f32, _pivot: [f32; 3]) {
+                      if axis == [0.0, 1.0, 0.0] {
+                          self.turns.push(degrees);
+                      }
+                  }
+                  fn scale(&mut self, _by: [f32; 3]) {}
+                  fn cube(
+                      &mut self,
+                      from: [f32; 3],
+                      to: [f32; 3],
+                      faces: [Option<CubeFace<'_>>; 6],
+                      tint: u32,
+                  ) -> bool {
+                      match faces[0] {
+                          Some(face) => {
+                              self.boxes.push((face.sprite.to_string(), from, to, tint));
+                              true
+                          }
+                          None => false,
+                      }
+                  }
+              }
+
+              /// An `EntityRenderers` that records the type ids registered.
+              #[derive(Default)]
+              struct Types(Vec<String>);
+
+              impl EntityRenderers for Types {
+                  fn register(&mut self, entity_type: String, _renderer: Arc<dyn EntityRenderer>) {
+                      self.0.push(entity_type);
+                  }
+              }
+
+              fn frame(id: u32, walk: f32, pose: Pose) -> Frame {
+                  Frame {
+                      id,
+                      age: 12.0,
+                      body_rot: 30.0,
+                      head_yaw: 0.0,
+                      head_pitch: 0.0,
+                      walk,
+                      pose,
+                      scale: 1.0,
+                  }
+              }
+
+              #[test]
+              fn register_names_the_entity_type() {
+                  let mut types = Types::default();
+                  register(&mut types);
+                  assert_eq!(types.0, vec![ENTITY.to_string()]);
+              }
+
+              #[test]
+              fn a_frame_draws_a_whole_figure_and_balances_its_pose_stack() {
+                  let mut rec = Recorder::default();
+                  paint(&mut rec, frame(7, 0.0, Pose::Standing));
+                  assert_eq!(rec.pushed, 0, "push/pop không cân");
+                  assert!(rec.boxes.len() >= 14, "chỉ {} hộp", rec.boxes.len());
+                  for sprite in [PORCELAIN, BLADE, SOCKET, CLOTH, CLOTH_DARK] {
+                      assert!(rec.boxes.iter().any(|b| b.0 == sprite), "thiếu {sprite}");
+                  }
+                  assert!(rec.turns.iter().any(|d| *d == -30.0), "thân không quay theo body_rot");
+              }
+
+              #[test]
+              fn two_stalkers_do_not_snap_together() {
+                  // Ở tuổi 3.0, pha của id 1 đang trong cú giật, pha của id 2 thì không.
+                  let (a, b) = (head_snap(3.0, phase(1)), head_snap(3.0, phase(2)));
+                  assert_ne!(a, b, "hai con giật cùng lúc: {a} / {b}");
+                  assert!(a > 0.0 && b == 0.0, "pha chưa tách: a={a} b={b}");
+              }
+
+              #[test]
+              fn a_crouching_body_still_draws_everything() {
+                  let mut down = Recorder::default();
+                  paint(&mut down, frame(3, 0.0, Pose::Crouching));
+                  assert_eq!(down.pushed, 0);
+                  assert!(down.boxes.len() >= 14);
+              }
+
+              #[test]
+              fn phase_is_stable_and_in_range() {
+                  for id in [0u32, 1, 7, 12345] {
+                      let p = phase(id);
+                      assert!((0.0..1.0).contains(&p));
+                      assert_eq!(p, phase(id));
+                  }
+                  assert_ne!(phase(1), phase(2));
+              }
+
+              #[test]
+              fn the_head_is_still_most_of_the_cycle() {
+                  let still = (0..100).filter(|i| head_snap(*i as f32, 0.0) == 0.0).count();
+                  assert!(still > 80, "quay quá thường xuyên: {still}/100");
+                  assert!(head_snap(0.9, 0.9) > 0.0);
+              }
+
+              #[test]
+              fn the_left_leg_lags() {
+                  for walk in [0.0f32, 0.5, 1.0, 2.0] {
+                      let (right, left) = legs(walk);
+                      assert!((left - right * 0.5).abs() < 1e-6);
+                  }
+              }
+
+              #[test]
+              fn standing_is_not_crouching() {
+                  assert_eq!(crouch(false), (0.0, 0.0));
+                  assert_eq!(crouch(true), CROUCH);
               }
           }
           EOF
+          cat > native-mods/otherplayer/mixins/otherplayer/register.rs <<'EOF'
+          // Injected at the head of `Game::native_register_entity_renderers`, once at start
+          // before resources load: hands the game the renderer for `otherplayer:stalker`.
+          fn otherplayer_register_entity_renderers(renderers: &mut dyn mod_api::EntityRenderers) {
+              crate::game::otherplayer::register(renderers);
+          }
+          EOF
+          cat > tools/gen_native.py <<'EOF'
+          #!/usr/bin/env python3
+          """Đưa mod otherplayer vào đúng đường nạp native của repo.
 
-          cat > out/otherplayer/tools/make_texture.py <<'EOF'
+          Repo này không nạp `otherplayer/` ở gốc: mod native là một bundle trong
+          `native-mods/<id>/` (horizon-native.json + mixins/<id>/horizon-mixin.toml + file .rs),
+          được `horizon-mixins` áp vào source lúc build, và chỉ được build khi id có trong
+          `native-mods/built-in.txt` (hoặc trong `mods` truyền cho ios.yml / mod-build.yml).
+
+          Script này sinh manifest + thêm id vào built-in.txt. File `runtime.rs` do step
+          trước ghi sẵn; `data/` (texture) cũng vậy.
+          """
+          import json
+          import pathlib
+          import re
+          import subprocess
+          import sys
+          import textwrap
+
+          ID = "otherplayer"
+          VERSION = "0.1.0"
+          GAME = "26.3"
+          MODULE_FILE = "crates/horizon-client/src/game.rs"
+          MODULE_NAME = "otherplayer"
+          # Hàm game mà injection bám vào (crates/horizon-client/src/game/native_hooks/
+          # register_entity_renderers.rs), cùng cách mod có sẵn bám `native_frame`.
+          TARGET = "horizon_client::game::native_hooks::Game<'_>::native_register_entity_renderers"
+          HELPER = "register.rs"
+
+
+          def head(root):
+              out = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                                   capture_output=True, text=True)
+              return out.stdout.strip() if out.returncode == 0 else ""
+
+
+          def mixins_rev(root):
+              script = root / "packaging/android/native_build.sh"
+              if not script.is_file():
+                  return ""
+              found = re.search(r"^MIXINS_REV=([0-9a-f]{40})$", script.read_text(), re.M)
+              return found.group(1) if found else ""
+
+
+          def main():
+              root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+              game, mixins = head(root), mixins_rev(root)
+              if not game:
+                  sys.exit("gen_native: không đọc được HEAD (cần checkout có .git)")
+              if not mixins:
+                  sys.exit("gen_native: packaging/android/native_build.sh không còn MIXINS_REV=<sha 40>")
+
+              bundle = root / "native-mods" / ID
+              for name in ("runtime.rs", HELPER):
+                  if not (bundle / "mixins" / ID / name).is_file():
+                      sys.exit(f"gen_native: thiếu {bundle / 'mixins' / ID / name}")
+
+              (bundle / "horizon-native.json").write_text(json.dumps({
+                  "game": GAME,
+                  "horizon": game,
+                  "id": ID,
+                  "mixins": mixins,
+                  "schema": 1,
+                  "version": VERSION,
+              }, indent=2) + "\n")
+
+              (bundle / "mixins" / ID / "horizon-mixin.toml").write_text(textwrap.dedent(f"""\
+                  [mod]
+                  id = "{ID}"
+                  version = "{VERSION}"
+                  priority = 100
+
+                  [compatibility]
+                  horizon_revision = "{game}"
+
+                  [[module]]
+                  id = "runtime"
+                  file = "{MODULE_FILE}"
+                  name = "{MODULE_NAME}"
+                  source = "runtime.rs"
+
+                  # Gọi một lần lúc start: renderer của otherplayer:stalker.
+                  [[injection]]
+                  id = "register"
+                  kind = "HEAD"
+                  target = "{TARGET}"
+                  helper = "{HELPER}"
+                  bindings = [
+                    {{ name = "renderers", ty = "&mut dyn mod_api::EntityRenderers", value = "&mut *renderers" }},
+                  ]
+                  """))
+
+              built_in = root / "native-mods" / "built-in.txt"
+              text = built_in.read_text() if built_in.is_file() else ""
+              ids = re.sub(r"(?m)^#.*$", "", text).split()
+              if ID in ids:
+                  print(f"built-in.txt: {ID} đã có")
+              else:
+                  with built_in.open("a") as f:
+                      if text and not text.endswith("\n"):
+                          f.write("\n")
+                      f.write(ID + "\n")
+                  print(f"built-in.txt: thêm {ID} (trước đó {len(ids)} mod)")
+
+              print(f"native-mods/{ID}: horizon={game[:12]} mixins={mixins[:12]}")
+
+
+          if __name__ == "__main__":
+              raise SystemExit(main())
+          EOF
+          cat > tools/make_texture.py <<'EOF'
           #!/usr/bin/env python3
           """Texture placeholder: một bóng người trùm đầu và một mặt nạ sứ.
 
@@ -1403,40 +1721,8 @@ jobs:
           if __name__ == "__main__":
               raise SystemExit(main())
           EOF
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: make-output
-          path: out/
-          retention-days: 7
-
-  # 4. Build: vá, nhận mod có sẵn, build, đóng gói
-  build:
-    needs: make
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.95.0"
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: bikini
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: make-output
-          path: .make
-
-      - name: chép file vào repo
-        run: |
-          cp .make/crates/horizon-protocol/src/fabric_registry_sync.rs crates/horizon-protocol/src/
-          cp .make/crates/horizon-client/src/fabric_bridge.rs crates/horizon-client/src/
-          mkdir -p otherplayer
-          cp -r .make/otherplayer/. otherplayer/
+          python3 tools/gen_native.py .
+          python3 tools/make_texture.py native-mods/otherplayer/data/otherplayer/textures/entity
 
       - name: vá 4 file (fail to nếu anchor lệch)
         run: |
@@ -1489,9 +1775,6 @@ jobs:
           PY
           python3 /tmp/wire.py
 
-      - name: texture của mod
-        run: python3 otherplayer/tools/make_texture.py otherplayer/assets/otherplayer/textures/entity
-
       - name: test bridge
         run: |
           cargo test -p horizon-protocol fabric_registry_sync
@@ -1500,26 +1783,46 @@ jobs:
       - name: check client
         run: cargo check -p horizon-client
 
-      - name: compile mod với SDK local
-        continue-on-error: true
+      - name: kiểm bundle native theo luật của horizon-mixins
         run: |
-          mkdir -p otherplayer/ci-check
-          cat > otherplayer/ci-check/Cargo.toml <<'EOF'
-          [package]
-          name = "otherplayer_ci"
-          version = "0.1.0"
-          edition = "2024"
-          publish = false
+          python3 - <<'PY'
+          import json, pathlib, sys, tomllib
+          bundle = pathlib.Path("native-mods/otherplayer")
+          man = tomllib.loads((bundle / "mixins/otherplayer/horizon-mixin.toml").read_text())
+          info = man.get("mod") or {}
+          parts = [k for k in ("injection", "bridge", "module", "state", "crate") if man.get(k)]
+          problems = []
+          if not info.get("id") or not info.get("version"):
+              problems.append("thiếu id/version trong [mod]")
+          if not parts:
+              problems.append("không có injection/bridge/module/state/crate nào")
+          for module in man.get("module", []):
+              if not (bundle / "mixins/otherplayer" / module["source"]).is_file():
+                  problems.append(f"thiếu source {module['source']}")
+              if not pathlib.Path(module["file"]).is_file():
+                  problems.append(f"file đích không tồn tại: {module['file']}")
+          native = json.loads((bundle / "horizon-native.json").read_text())
+          for key in ("game", "horizon", "id", "mixins", "schema", "version"):
+              if key not in native:
+                  problems.append(f"horizon-native.json thiếu {key}")
+          ids = [w for w in pathlib.Path("native-mods/built-in.txt").read_text().split()
+                 if not w.startswith("#")]
+          if "otherplayer" not in ids:
+              problems.append("otherplayer không có trong native-mods/built-in.txt")
+          print("bundle:", info.get("id"), info.get("version"), "| phần:", parts)
+          if problems:
+              sys.exit("PROBLEM: " + "; ".join(problems))
+          print("bundle native hợp lệ")
+          PY
 
-          [lib]
-          path = "../src/lib.rs"
-
-          [dependencies]
-          horizon-mod-api = { path = "../../crates/horizon-mod-api" }
-
-          [workspace]
-          EOF
-          cargo check --manifest-path otherplayer/ci-check/Cargo.toml
+      - name: typecheck renderer với mod_api thật của repo
+        run: |
+          cargo build -p horizon-mod-api
+          rustc --edition 2021 --test native-mods/otherplayer/mixins/otherplayer/runtime.rs \
+                --extern mod_api=target/debug/libmod_api.rlib \
+                -L dependency=target/debug/deps \
+                -o /tmp/otherplayer-renderer
+          /tmp/otherplayer-renderer
 
       - name: nhận mod có sẵn trong repo
         run: |
@@ -1548,10 +1851,12 @@ jobs:
 
       - name: đóng gói
         if: always()
+        # --binary: patch phải mang cả byte PNG, và phải apply bằng `git apply`
+        # (`patch -p1` bỏ qua file nhị phân).
         run: |
           git add -A
-          git diff --cached > fabric-bridge-and-mod.patch || true
-          zip -qr otherplayer-package.zip otherplayer -x "otherplayer/ci-check/*" || true
+          git diff --cached --binary > fabric-bridge-and-mod.patch || true
+          zip -qr otherplayer-native-bundle.zip native-mods/otherplayer native-mods/built-in.txt || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -1559,7 +1864,7 @@ jobs:
           name: horizon-all-in-one
           path: |
             fabric-bridge-and-mod.patch
-            otherplayer-package.zip
+            otherplayer-native-bundle.zip
             native-mods.md
             native-mods.json
           retention-days: 14
