@@ -6,14 +6,6 @@ on:
       catalog_ids:
         description: "6 catalog, cách nhau dấu phẩy"
         default: "server,modpack,jars,local,curseforge,modrinth"
-      bridge:
-        description: "Sinh bridge Fabric + vá protocol/client"
-        type: boolean
-        default: true
-      mod:
-        description: "Sinh package otherplayer/ + texture"
-        type: boolean
-        default: true
       release:
         description: "cargo build --release"
         type: boolean
@@ -434,7 +426,6 @@ jobs:
           shared-key: bikini
 
       - name: bridge — module protocol
-        if: ${{ inputs.bridge != false }}
         run: |
           mkdir -p crates/horizon-protocol/src crates/horizon-client/src
           cat > crates/horizon-protocol/src/fabric_registry_sync.rs <<'EOF'
@@ -968,7 +959,6 @@ jobs:
           EOF
 
       - name: bridge — policy client
-        if: ${{ inputs.bridge != false }}
         run: |
           cat > crates/horizon-client/src/fabric_bridge.rs <<'EOF'
           //! Fabric registry sync, client side: the answer to a Fabric server's
@@ -1204,7 +1194,6 @@ jobs:
           EOF
 
       - name: mod native — bundle vào native-mods/ (đường nạp thật của repo)
-        if: ${{ inputs.mod != false }}
         run: |
           mkdir -p native-mods/otherplayer/mixins/otherplayer tools
           cat > native-mods/otherplayer/mixins/otherplayer/runtime.rs <<'EOF'
@@ -1726,6 +1715,15 @@ jobs:
 
       - name: vá 4 file (fail to nếu anchor lệch)
         run: |
+          # Vá lib.rs mà thiếu file module là E0583 khi compile: chặn ở đây với câu rõ ràng.
+          for f in crates/horizon-protocol/src/fabric_registry_sync.rs \
+                   crates/horizon-client/src/fabric_bridge.rs; do
+            test -f "$f" || {
+              echo "THIẾU $f — step sinh file ở trên không chạy. Bản workflow này luôn sinh" >&2
+              echo "chúng (không còn input bridge/mod); nếu bạn đang dùng bản cũ, thay bằng bản mới." >&2
+              exit 1
+            }
+          done
           cat > /tmp/wire.py <<'PY'
           import pathlib, sys
 
