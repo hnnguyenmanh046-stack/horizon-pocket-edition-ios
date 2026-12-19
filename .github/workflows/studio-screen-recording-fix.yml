@@ -1,0 +1,68 @@
+name: Fix Studio ReplayKit iOS compile errors
+run-name: Fix Studio ReplayKit and rebuild iOS
+on:
+  push:
+    branches: [bikini]
+    paths:
+      - '.github/workflows/studio-screen-recording-fix.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  fix-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - name: Fix Objective-C completion arguments
+        env:
+          PATCH_BASE64: |
+            ZGlmZiAtLWdpdCBhL2NyYXRlcy9ob3Jpem9uLWdhbWVjb250cm9sbGVyL3NyYy9zY3JlZW5fcmVj
+            b3JkaW5nLnJzIGIvY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIvc3JjL3NjcmVlbl9yZWNv
+            cmRpbmcucnMKLS0tIGEvY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIvc3JjL3NjcmVlbl9y
+            ZWNvcmRpbmcucnMKKysrIGIvY3JhdGVzL2hvcml6b24tZ2FtZWNvbnRyb2xsZXIvc3JjL3NjcmVl
+            bl9yZWNvcmRpbmcucnMKQEAgLTM5LDcgKzM5LDcgQEAKICAgICAgICAgICAgICAgICAvLyBTQUZF
+            VFk6IFJlcGxheUtpdCBjYWxscyB0aGUgZGVsZWdhdGUgb24gVUlLaXQncyBtYWluIHRocmVhZDsg
+            Y29udHJvbGxlciBpcyB0aGUKICAgICAgICAgICAgICAgICAvLyBsaXZlIHByZXZpZXcgY29udHJv
+            bGxlciBzdXBwbGllZCBmb3IgdGhpcyBjYWxsYmFjay4KICAgICAgICAgICAgICAgICB1bnNhZmUg
+            ewotICAgICAgICAgICAgICAgICAgICBsZXQgXzogKCkgPSBtc2dfc2VuZCFbY29udHJvbGxlciwg
+            ZGlzbWlzc1ZpZXdDb250cm9sbGVyQW5pbWF0ZWQ6IHRydWUgY29tcGxldGlvbjogc3RkOjpwdHI6
+            Om51bGw6OjwoKT4gKCldOworICAgICAgICAgICAgICAgICAgICBsZXQgXzogKCkgPSBtc2dfc2Vu
+            ZCFbY29udHJvbGxlciwgZGlzbWlzc1ZpZXdDb250cm9sbGVyQW5pbWF0ZWQ6IHRydWUsIGNvbXBs
+            ZXRpb246IHN0ZDo6cHRyOjpudWxsOjo8QW55T2JqZWN0PigpXTsKICAgICAgICAgICAgICAgICB9
+            CiAgICAgICAgICAgICAgICAgUFJFVklFV19ERUxFR0FURS53aXRoKHxzbG90fCB7IHNsb3QuYm9y
+            cm93X211dCgpLnRha2UoKTsgfSk7CiAgICAgICAgICAgICB9CkBAIC04NSw3ICs4NSw3IEBACiAg
+            ICAgICAgIHVuc2FmZSB7IGxldCBfOiAoKSA9IG1zZ19zZW5kIVtwcmV2aWV3LmFzX3B0cigpLCBz
+            ZXREZWxlZ2F0ZTogJipkZWxlZ2F0ZV07IH0KICAgICAgICAgUFJFVklFV19ERUxFR0FURS53aXRo
+            KHxzbG90fCAqc2xvdC5ib3Jyb3dfbXV0KCkgPSBTb21lKGRlbGVnYXRlKSk7CiAgICAgICAgIHVu
+            c2FmZSB7Ci0gICAgICAgICAgICBsZXQgXzogKCkgPSBtc2dfc2VuZCFbJipzaG93biwgcHJlc2Vu
+            dFZpZXdDb250cm9sbGVyOiBwcmV2aWV3LmFzX3B0cigpIGFuaW1hdGVkOiB0cnVlIGNvbXBsZXRp
+            b246IHN0ZDo6cHRyOjpudWxsOjo8KCk+ICgpXTsKKyAgICAgICAgICAgIGxldCBfOiAoKSA9IG1z
+            Z19zZW5kIVsmKnNob3duLCBwcmVzZW50Vmlld0NvbnRyb2xsZXI6IHByZXZpZXcuYXNfcHRyKCks
+            IGFuaW1hdGVkOiB0cnVlLCBjb21wbGV0aW9uOiBzdGQ6OnB0cjo6bnVsbDo6PEFueU9iamVjdD4o
+            KV07CiAgICAgICAgIH0KICAgICAgICAgT2soKCkpCiAgICAgfQo=
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$PATCH_BASE64" | base64 --decode > "$RUNNER_TEMP/replaykit-fix.patch"
+          if git apply --check "$RUNNER_TEMP/replaykit-fix.patch"; then
+            git apply "$RUNNER_TEMP/replaykit-fix.patch"
+          elif grep -q 'completion: std::ptr::null::<AnyObject>()' crates/horizon-gamecontroller/src/screen_recording.rs; then
+            echo 'ReplayKit completion arguments are already fixed.'
+          else
+            echo '::error::Expected ReplayKit source lines were not found; refusing to change other code.'
+            exit 1
+          fi
+          git add crates/horizon-gamecontroller/src/screen_recording.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Fix ReplayKit Objective-C callback argument types'
+            git push origin HEAD:bikini
+          fi
+      - name: Start Lite extraction and iOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run lite-build.yml --ref bikini
