@@ -14,13 +14,27 @@ use std::{path::PathBuf, time::Duration};
 /// Studio's state in a `Game`: the replay editor's free camera, timeline and top bar. Studio is a
 /// Horizon extra (docs/layers.md: the replay editor) on top of the platform's replay
 /// (`replay.rs`); the engine only asks it whether the free camera flies.
-#[derive(Default)]
 pub(super) struct Studio {
     pub(super) freecam: horizon_client::studio::StudioFreecam,
     pub(super) timeline: horizon_client::studio::TimelineUi,
     pub(super) topbar: horizon_client::studio::TopBarUi,
     pub(super) rmb_down: bool,
+    /// Whether Studio's top bar and replay timeline are drawn over the game.
+    pub(super) chrome_visible: bool,
     pub(super) camera_track_dirty: bool,
+}
+
+impl Default for Studio {
+    fn default() -> Self {
+        Self {
+            freecam: Default::default(),
+            timeline: Default::default(),
+            topbar: Default::default(),
+            rmb_down: false,
+            chrome_visible: true,
+            camera_track_dirty: false,
+        }
+    }
 }
 
 /// Studio's editor runs. It is a Horizon extra (docs/layers.md: the replay editor), so a build
@@ -36,9 +50,13 @@ impl Studio {
 }
 
 pub const HELP: &[&str] = &[
-    "studio record start [NAME]     start recording clientbound packets into .mcpr archive",
-    "studio record stop             stop recording and finalize .mcpr archive",
-    "studio record status           query recording status (active, elapsed, packets, bytes)",
+    "studio record start [NAME]     record clientbound packets into a .mcpr replay archive",
+    "studio record stop             stop and finalize the .mcpr replay archive",
+    "studio record status           query .mcpr replay-recording status",
+    "studio record screen start     iOS: record the game view and app audio, hide touch HUD",
+    "studio record screen stop      stop screen capture and open the Save/Share video preview",
+    "studio record screen status    query iOS screen-recording status",
+
     "studio replay open PATH        open .mcpr recording archive for playback",
     "studio replay pause            pause replay playback",
     "studio replay resume           resume replay playback",
@@ -527,6 +545,13 @@ impl Game<'_> {
         if !EDITOR || self.ui.hide_gui || self.screen != Screen::Playing || !self.studio_up() {
             return;
         }
+        if !self.studio.chrome_visible {
+            use horizon_client::text::Text;
+            use horizon_client_render::graphics_style as style;
+            style::fill(batch, &self.gui.atlas, [6.0, 4.0, 34.0, 18.0], 0xAA111218);
+            batch.text_styled(&self.gui.atlas, &Text::literal("UI"), 16.0, 9.0, style::WHITE, true);
+            return;
+        }
         self.studio.topbar.render(
             batch,
             &self.gui.atlas,
@@ -536,6 +561,11 @@ impl Game<'_> {
         self.studio
             .timeline
             .render(batch, &self.gui.atlas, self.cursor, &self.studio.freecam);
+        use horizon_client::text::Text;
+        use horizon_client_render::graphics_style as style;
+        let width = batch.width;
+        style::fill(batch, &self.gui.atlas, [width - 30.0, 24.0, 24.0, 18.0], 0xAA111218);
+        batch.text_styled(&self.gui.atlas, &Text::literal("×"), width - 22.0, 29.0, style::WHITE, true);
     }
 
     /// The camera path among the debug lines, while Studio is up.
@@ -626,6 +656,20 @@ impl Game<'_> {
             && self.screen == Screen::Playing
             && (self.replay.driver.is_some() || self.studio.freecam.active)
         {
+            if !self.studio.chrome_visible {
+                if self.cursor.0 <= 44.0 && self.cursor.1 <= 28.0 {
+                    self.studio.chrome_visible = true;
+                }
+                return true;
+            }
+            let width = self.renderer.as_ref().map_or(0.0, |r| r.config.width as f32);
+            if self.cursor.1 >= 22.0
+                && self.cursor.1 <= 44.0
+                && self.cursor.0 >= width - 34.0
+            {
+                self.studio.chrome_visible = false;
+                return true;
+            }
             let size = self
                 .renderer
                 .as_ref()
@@ -700,6 +744,7 @@ impl Game<'_> {
             _ if !EDITOR => {}
             KeyCode::KeyF => self.handle_studio_timeline_action(TimelineAction::ToggleFreecam),
             KeyCode::KeyT => self.studio.timeline.visible = !self.studio.timeline.visible,
+            KeyCode::KeyV => self.studio.chrome_visible = !self.studio.chrome_visible,
             KeyCode::KeyM => self.add_studio_marker(),
             KeyCode::Home => self.handle_studio_topbar_action(
                 horizon_client::studio::TopBarAction::ResetCameraToPlayer,

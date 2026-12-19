@@ -106,6 +106,21 @@ pub fn share_diagnostic(name: &str) -> bool {
     file.is_file() && horizon_gamecontroller::export(&[file])
 }
 
+/// Start ReplayKit's app-only video capture for `/studio record screen start`.
+pub fn studio_screen_recording_start() -> Result<(), String> {
+    horizon_gamecontroller::screen_recording::start()
+}
+
+/// Stop capture and show ReplayKit's Save/Share preview.
+pub fn studio_screen_recording_stop() -> Result<(), String> {
+    horizon_gamecontroller::screen_recording::stop()
+}
+
+/// While true, the mobile HUD omits touch buttons from the captured video; touch input remains live.
+pub fn studio_screen_recording_active() -> bool {
+    horizon_gamecontroller::screen_recording::active()
+}
+
 pub fn app_version() -> Option<(String, bool)> {
     horizon_gamecontroller::app_version()
         .filter(|v| !v.is_empty())

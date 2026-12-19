@@ -91,6 +91,10 @@ fn with_studio_commands(base: &Dispatcher) -> Dispatcher {
     argument(&mut d, start, "name", ArgType::Word);
     literal(&mut d, record, "stop");
     literal(&mut d, record, "status");
+    let screen = literal(&mut d, record, "screen");
+    literal(&mut d, screen, "start");
+    literal(&mut d, screen, "stop");
+    literal(&mut d, screen, "status");
 
     let replay = literal(&mut d, root, "replay");
     let open = literal(&mut d, replay, "open");
@@ -2754,7 +2758,8 @@ mod tests {
             suggestions("studio "),
             ["freecam", "keyframe", "path", "record", "replay"]
         );
-        assert_eq!(suggestions("studio record "), ["start", "status", "stop"]);
+        assert_eq!(suggestions("studio record "), ["screen", "start", "status", "stop"]);
+        assert_eq!(suggestions("studio record screen "), ["start", "status", "stop"]);
         assert_eq!(
             suggestions("studio replay "),
             [
@@ -2766,6 +2771,13 @@ mod tests {
         assert_eq!(suggestions("studio path "), ["lock", "unlock"]);
         assert_eq!(
             tree.parse("studio replay open some-recording.mcpr", &reg)
+                .executable()
+                .unwrap()
+                .1,
+            MOD_COMMAND
+        );
+        assert_eq!(
+            tree.parse("studio record screen start", &reg)
                 .executable()
                 .unwrap()
                 .1,

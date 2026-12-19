@@ -5,6 +5,7 @@
 //! Elsewhere the functions report no controllers.
 
 pub mod voice;
+pub mod screen_recording;
 
 /// One controller iOS has paired.
 #[derive(Clone, Debug, Default, PartialEq)]

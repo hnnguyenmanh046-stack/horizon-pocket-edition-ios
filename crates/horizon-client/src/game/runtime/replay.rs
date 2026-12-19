@@ -10,9 +10,14 @@ use horizon_client::{
 };
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+/// Limit packet work performed by one render/update frame so bursty recordings
+/// do not freeze the game while a large batch is decoded and applied.
+const REPLAY_PACKETS_PER_FRAME: usize = 128;
 
 /// The packet replay a `Game` plays, if any, and its playback clock.
 #[derive(Default)]
@@ -24,6 +29,8 @@ pub(super) struct Replay {
     /// Replay opened from the title screen owns the synthetic remote session.
     pub(super) standalone: bool,
     pub(super) last_tick: Option<std::time::Instant>,
+    /// Ordered packets waiting for their per-frame playback budget.
+    pending_packets: VecDeque<horizon_client::studio::mcpr::TimestampedPacket>,
     pub(super) virtual_tick_ms: f32,
 }
 
@@ -94,6 +101,44 @@ impl Game<'_> {
                     Err(error) => {
                         self.system_message(Text::tr("horizon.studio.record.error", &[&error]));
                     }
+                },
+                Some("screen") => match words.get(2).copied() {
+                    Some("start") => {
+                        #[cfg(target_os = "ios")]
+                        let result = crate::ios::studio_screen_recording_start();
+                        #[cfg(not(target_os = "ios"))]
+                        let result: std::result::Result<(), String> =
+                            Err("screen recording is only available in the iOS app".into());
+                        self.system_message(Text::literal(match result {
+                            Ok(()) => "Studio screen recording started (game audio on, touch HUD hidden).".to_owned(),
+                            Err(error) => format!("Studio screen recording could not start: {error}"),
+                        }));
+                    }
+                    Some("stop") => {
+                        #[cfg(target_os = "ios")]
+                        let result = crate::ios::studio_screen_recording_stop();
+                        #[cfg(not(target_os = "ios"))]
+                        let result: std::result::Result<(), String> =
+                            Err("screen recording is only available in the iOS app".into());
+                        self.system_message(Text::literal(match result {
+                            Ok(()) => "Recording stopped. Use ReplayKit's preview to save or share the video.".to_owned(),
+                            Err(error) => format!("Studio screen recording could not stop: {error}"),
+                        }));
+                    }
+                    Some("status") => {
+                        #[cfg(target_os = "ios")]
+                        let active = crate::ios::studio_screen_recording_active();
+                        #[cfg(not(target_os = "ios"))]
+                        let active = false;
+                        self.system_message(Text::literal(if active {
+                            "Studio screen recording is active.".to_owned()
+                        } else {
+                            "Studio screen recording is inactive.".to_owned()
+                        }));
+                    }
+                    _ => self.system_message(Text::literal(
+                        "Usage: /studio record screen <start|stop|status>".to_owned(),
+                    )),
                 },
                 Some("status") => {
                     let status = self.studio_recording_status();
@@ -309,6 +354,7 @@ impl Game<'_> {
     /// safely reset their synthetic remote; an in-world replay can only seek
     /// forward because its pre-replay world must remain intact.
     pub(super) fn seek_studio_replay(&mut self, target_ms: u32) -> std::io::Result<()> {
+        self.replay.pending_packets.clear();
         let current_ms = self
             .replay
             .driver
@@ -393,7 +439,14 @@ impl Game<'_> {
             }
         };
 
-        self.dispatch_studio_replay_packets(ready_packets);
+        self.replay.pending_packets.extend(ready_packets);
+        let packet_count = self.replay.pending_packets.len().min(REPLAY_PACKETS_PER_FRAME);
+        let frame_packets = self
+            .replay
+            .pending_packets
+            .drain(..packet_count)
+            .collect();
+        self.dispatch_studio_replay_packets(frame_packets);
         let paused = self
             .replay
             .driver
@@ -662,6 +715,7 @@ impl Game<'_> {
             return Ok(json!({ "ok": false, "error": error.to_string() }));
         }
 
+        self.replay.pending_packets.clear();
         let duration_ms = driver.duration_ms();
         let packets = driver.packet_count();
         self.studio_replay_opened(&driver);
@@ -689,6 +743,7 @@ impl Game<'_> {
     pub(super) fn close_studio_replay(&mut self) -> bool {
         self.studio_replay_closing();
         let closed = self.replay.driver.take().is_some();
+        self.replay.pending_packets.clear();
         if !closed {
             return false;
         }

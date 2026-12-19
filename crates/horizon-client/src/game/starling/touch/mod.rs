@@ -1631,6 +1631,12 @@ impl Game<'_> {
     /// The controls over the HUD while playing (or the layout editor), the close button over
     /// screens.
     pub(super) fn draw_touch(&self, batch: &mut HudBatch) {
+        // Studio screen capture omits the virtual buttons and joystick from the video, without
+        // changing touch hit-testing or input dispatch in the live game.
+        #[cfg(target_os = "ios")]
+        if self.replay.playing() || crate::ios::studio_screen_recording_active() {
+            return;
+        }
         // Calibrate... shows nothing over the test world but its line above the hotbar.
         if self.perf_calibrating() {
             return;
