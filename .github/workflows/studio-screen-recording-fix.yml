@@ -114,8 +114,16 @@ jobs:
                   raise SystemExit('Cargo.toml has no [lints] section; refusing to insert build dependency')
               text = text.replace(marker, '\n[build-dependencies]\ncc = "1.2"\n' + marker, 1)
               path.write_text(text)
+          lock = Path('Cargo.lock')
+          lock_text = lock.read_text()
+          package = 'name = "horizon-gamecontroller"\nversion = "0.1.0"\ndependencies = [\n "block2 0.6.2",'
+          if package in lock_text and '\n "cc",' not in lock_text[lock_text.index(package):lock_text.index('\n]\n', lock_text.index(package))]:
+              lock_text = lock_text.replace(package, package + '\n "cc",', 1)
+              lock.write_text(lock_text)
+          elif package not in lock_text:
+              raise SystemExit('horizon-gamecontroller package entry was not found in Cargo.lock')
           PY
-          git add crates/horizon-gamecontroller/Cargo.toml crates/horizon-gamecontroller/build.rs crates/horizon-gamecontroller/src/screen_recording.rs crates/horizon-gamecontroller/src/screen_recording_ios.m
+          git add Cargo.lock crates/horizon-gamecontroller/Cargo.toml crates/horizon-gamecontroller/build.rs crates/horizon-gamecontroller/src/screen_recording.rs crates/horizon-gamecontroller/src/screen_recording_ios.m
           if ! git diff --cached --quiet; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
