@@ -1,0 +1,529 @@
+name: Freecam touch fix — one-file iOS build
+run-name: Freecam touch fix · ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freecam-touch-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HORIZON_TELEMETRY_URL: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+  IOS_TARGET: aarch64-apple-ios
+  HORIZON_IOS_REPO: ${{ github.repository }}
+  HORIZON_IOS_BRANCH: ${{ github.ref_name }}
+  HORIZON_MOD_BUILDS_URL: ${{ vars.HORIZON_MOD_BUILDS_URL }}
+
+jobs:
+  build:
+    name: Patch, scan and build Freecam for iOS
+    runs-on: macos-26
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Apply the Freecam touch fix in the runner (no unzip or source commit needed)
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/freecam-touch-fix.patch" <<'PATCH'
+          diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+          index f286f94..449fd9c 100644
+          --- a/crates/horizon-client/src/game/interface/pad/mod.rs
+          +++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+          @@ -889,7 +889,9 @@ impl Game<'_> {
+           
+               /// The left stick as the move vector, while playing. Controllers off leave the touch
+               /// controls' stick, which plays through the pad.
+          -    pub(super) fn pad_move(&self) -> Option<[f32; 2]> {
+          +    // Fair Freecam reads the same filtered analog move vector as player movement.
+          +    // Keep it visible to the game module so its camera hook can consume touch/controller input.
+          +    pub(in crate::game) fn pad_move(&self) -> Option<[f32; 2]> {
+                   let settings = &self.settings.controller;
+                   if self.pad_in_menu()
+                       || !self.pad_focused()
+          diff --git a/native-mods/fair_freecam/horizon-native.json b/native-mods/fair_freecam/horizon-native.json
+          index 12ee33b..554bedf 100644
+          --- a/native-mods/fair_freecam/horizon-native.json
+          +++ b/native-mods/fair_freecam/horizon-native.json
+          @@ -4,5 +4,5 @@
+             "id": "fair_freecam",
+             "mixins": "4342a0bfbe71d4d14185528d64e496d6022f16a1",
+             "schema": 1,
+          -  "version": "1.2.3"
+          +  "version": "1.2.4"
+           }
+          diff --git a/native-mods/fair_freecam/mixins/fair_freecam/camera.rs b/native-mods/fair_freecam/mixins/fair_freecam/camera.rs
+          index 9837f81..ea8d71c 100644
+          --- a/native-mods/fair_freecam/mixins/fair_freecam/camera.rs
+          +++ b/native-mods/fair_freecam/mixins/fair_freecam/camera.rs
+          @@ -20,11 +20,15 @@ fn freecam_camera(
+               }
+               let playing = game.native_playing();
+               let held = |k: K| playing && game.keys.contains(&k);
+          +    // The move vector is the touch joystick's filtered analog input on a phone,
+          +    // and the controller stick on other devices. Keyboard remains the fallback.
+          +    let stick = if playing { game.pad_move() } else { None };
+               let input = fc::Input {
+                   forward: held(K::KeyW),
+                   back: held(K::KeyS),
+                   left: held(K::KeyA),
+                   right: held(K::KeyD),
+          +        stick,
+                   up: held(K::Space) && fc::seen_held(0),
+                   down: held(K::ShiftLeft) && fc::seen_held(1),
+                   fast: held(K::ControlLeft) && fc::seen_held(2),
+          diff --git a/native-mods/fair_freecam/mixins/fair_freecam/horizon-mixin.toml b/native-mods/fair_freecam/mixins/fair_freecam/horizon-mixin.toml
+          index 189c889..3a17492 100644
+          --- a/native-mods/fair_freecam/mixins/fair_freecam/horizon-mixin.toml
+          +++ b/native-mods/fair_freecam/mixins/fair_freecam/horizon-mixin.toml
+          @@ -1,6 +1,6 @@
+           [mod]
+           id = "fair_freecam"
+          -version = "1.2.3"
+          +version = "1.2.4"
+           priority = 100
+           
+           # The commit it was tested on. Besides Horizon's native hook points it hooks
+          diff --git a/native-mods/fair_freecam/mixins/fair_freecam/runtime.rs b/native-mods/fair_freecam/mixins/fair_freecam/runtime.rs
+          index 70797fb..4b743d3 100644
+          --- a/native-mods/fair_freecam/mixins/fair_freecam/runtime.rs
+          +++ b/native-mods/fair_freecam/mixins/fair_freecam/runtime.rs
+          @@ -1,7 +1,8 @@
+           // Fair Freecam for Horizon: press the key (I by default) to leave your body and
+           // fly the camera freely while your player stays where it is. Press it again
+          -// to snap back. WASD moves, Space goes up, Shift down, Ctrl flies faster,
+          -// and the mouse wheel changes the speed while flying. In fair play mode the
+          +// to snap back. WASD or the touch/controller stick moves. Space goes up,
+          +// Shift down, Ctrl flies faster, and the mouse wheel changes the speed while
+          +// flying. In fair play mode the
+           // camera can't pass through blocks, so it sees only what you could reach.
+           //
+           // This file is both the mod's Cargo library (its tests) and the module the
+          @@ -12,9 +13,9 @@ use std::time::Instant;
+           
+           /// The mod's id: its settings folder and its key's line.
+           pub const ID: &str = "fair_freecam";
+          -pub const VERSION: &str = "1.2.2";
+          +pub const VERSION: &str = "1.2.4";
+           pub const DESCRIPTION: &str =
+          -    "Press a key to fly the camera freely while your player stays put, with an optional fair play mode.";
+          +    "Fly the camera freely with the keyboard or touch/controller stick while your player stays put, with an optional fair play mode.";
+           /// The key's name, and its default.
+           pub const KEY: &str = "toggle";
+           pub const DEFAULT_KEY: &str = "key.keyboard.i";
+          @@ -114,13 +115,15 @@ impl Settings {
+               }
+           }
+           
+          -/// The movement keys held this frame.
+          +/// The movement held this frame. `stick` is Horizon's filtered analog vector,
+          +/// ordered as `[left, forward]`; keys remain available for keyboard controls.
+           #[derive(Clone, Copy, Debug, Default, PartialEq)]
+           pub struct Input {
+               pub forward: bool,
+               pub back: bool,
+               pub left: bool,
+               pub right: bool,
+          +    pub stick: Option<[f32; 2]>,
+               pub up: bool,
+               pub down: bool,
+               pub fast: bool,
+          @@ -269,19 +272,41 @@ fn advance(
+               // Minecraft's axes: yaw 0 looks south (+z), 90 west (-x); pitch 90 looks down.
+               let forward = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
+               let right = [-yaw.cos(), 0.0, -yaw.sin()];
+          -    let (f, r, u) = (
+          -        axis(input.forward, input.back),
+          -        axis(input.right, input.left),
+          -        axis(input.up, input.down),
+          -    );
+          +    // The touch/controller vector is `[left, forward]`; the camera basis
+          +    // uses a positive right axis, so the stick X direction changes sign.
+          +    let (f, r) = match input.stick {
+          +        Some([left, forward]) => (f64::from(forward), -f64::from(left)),
+          +        None => (axis(input.forward, input.back), axis(input.right, input.left)),
+          +    };
+          +    let u = axis(input.up, input.down);
+               let mut wish = [
+                   forward[0] * f + right[0] * r,
+                   forward[1] * f + u,
+                   forward[2] * f + right[2] * r,
+               ];
+               let length = wish.iter().map(|v| v * v).sum::<f64>().sqrt();
+          +    // Keyboard directions keep their old unit speed. An analog stick keeps
+          +    // its tilt magnitude, while vertical keys still give a full-speed axis.
+          +    let target_length = match input.stick {
+          +        Some([left, forward]) => {
+          +            let stick_length = f64::from(left.hypot(forward)).clamp(0.0, 1.0);
+          +            if input.up || input.down {
+          +                1.0
+          +            } else {
+          +                stick_length
+          +            }
+          +        }
+          +        None => {
+          +            if length > 1e-9 {
+          +                1.0
+          +            } else {
+          +                0.0
+          +            }
+          +        }
+          +    };
+               if length > 1e-9 {
+          -        wish = wish.map(|v| v / length);
+          +        let scale = target_length / length;
+          +        wish = wish.map(|v| v * scale);
+               }
+               let speed = f64::from(settings.speed)
+                   * f64::from(c.boost)
+          @@ -431,6 +456,50 @@ mod tests {
+                   assert!(c.position[1] > 5.0 && c.position[0].abs() < 1e-6);
+               }
+           
+          +    #[test]
+          +    fn analog_stick_moves_freecam_and_preserves_tilt() {
+          +        let mut forward = cam(0.0, 0.0);
+          +        fly(
+          +            &mut forward,
+          +            Input {
+          +                stick: Some([0.0, 0.5]),
+          +                ..Input::default()
+          +            },
+          +            2.0,
+          +        );
+          +        assert!(
+          +            (forward.velocity[2] - 5.0).abs() < 0.1,
+          +            "{:?}",
+          +            forward.velocity
+          +        );
+          +        assert!(forward.position[2] > 5.0 && forward.position[2] < 10.0);
+          +
+          +        // The controller/touch vector is `[left, forward]`: positive X strafes left.
+          +        let mut left = cam(0.0, 0.0);
+          +        fly(
+          +            &mut left,
+          +            Input {
+          +                stick: Some([0.5, 0.0]),
+          +                ..Input::default()
+          +            },
+          +            2.0,
+          +        );
+          +        assert!(left.position[0] > 0.0, "{:?}", left.position);
+          +
+          +        // A full diagonal stick remains capped at the configured speed.
+          +        let mut diagonal = cam(0.0, 0.0);
+          +        fly(
+          +            &mut diagonal,
+          +            Input {
+          +                stick: Some([0.6, 0.8]),
+          +                ..Input::default()
+          +            },
+          +            2.0,
+          +        );
+          +        let speed = diagonal.velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+          +        assert!((speed - 10.0).abs() < 0.1, "{speed}");
+          +    }
+          +
+               #[test]
+               fn eases_in_and_stops() {
+                   let mut c = cam(0.0, 0.0);
+          PATCH
+          runtime=native-mods/fair_freecam/mixins/fair_freecam/runtime.rs
+          camera=native-mods/fair_freecam/mixins/fair_freecam/camera.rs
+          if grep -Fq 'pub stick: Option<[f32; 2]>' "$runtime" \
+             && grep -Fq 'game.pad_move()' "$camera" \
+             && grep -Fq 'pub const VERSION: &str = "1.2.4";' "$runtime"; then
+            echo "Freecam fix already present in this checkout"
+          else
+            git apply --check "$RUNNER_TEMP/freecam-touch-fix.patch"
+            git apply "$RUNNER_TEMP/freecam-touch-fix.patch"
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Scan repository mods and the six catalog definitions
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet PyYAML
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, os, subprocess, sys, tomllib, yaml
+
+          expected = {
+              "server": "server", "modpack": "pack", "jars": "jars",
+              "local": "folder", "curseforge": "curseforge", "modrinth": "modrinth",
+          }
+          errors = []
+          report = ["# Mod and catalog scan", ""]
+          commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+          report += [f"- Base commit: `{commit}`", "- Catalog downloads: none; only configured entries are inventoried.", ""]
+
+          root = Path("native-mods")
+          folders = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+          report += [f"## Native mods ({len(folders)} folders)", "",
+                     "| Folder | ID | Version | Bundle |", "|---|---|---:|---|"]
+          for folder in folders:
+              meta_path = folder / "horizon-native.json"
+              mixin_path = folder / "mixins" / folder.name / "horizon-mixin.toml"
+              meta, mixin = {}, {}
+              if meta_path.is_file():
+                  try:
+                      meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                  except (OSError, json.JSONDecodeError) as exc:
+                      errors.append(f"{meta_path}: {exc}")
+              if mixin_path.is_file():
+                  try:
+                      mixin = tomllib.loads(mixin_path.read_text(encoding="utf-8"))
+                  except (OSError, tomllib.TOMLDecodeError) as exc:
+                      errors.append(f"{mixin_path}: {exc}")
+              mod = mixin.get("mod", {})
+              mod_id = meta.get("id") or mod.get("id") or folder.name
+              version = meta.get("version") or mod.get("version") or "—"
+              bundle = "ready" if mixin_path.is_file() else "no mixin manifest"
+              report.append(f"| `{folder.name}` | `{mod_id}` | `{version}` | {bundle} |")
+
+          # Check that the fix was applied before staging the native mod.
+          runtime_path = Path("native-mods/fair_freecam/mixins/fair_freecam/runtime.rs")
+          camera_path = Path("native-mods/fair_freecam/mixins/fair_freecam/camera.rs")
+          json_path = Path("native-mods/fair_freecam/horizon-native.json")
+          toml_path = Path("native-mods/fair_freecam/mixins/fair_freecam/horizon-mixin.toml")
+          pad_path = Path("crates/horizon-client/src/game/interface/pad/mod.rs")
+          required = [runtime_path, camera_path, json_path, toml_path, pad_path]
+          missing = [str(p) for p in required if not p.is_file()]
+          if missing:
+              errors.append("Missing Freecam fix files: " + ", ".join(missing))
+          else:
+              runtime = runtime_path.read_text(encoding="utf-8")
+              camera = camera_path.read_text(encoding="utf-8")
+              meta = json.loads(json_path.read_text(encoding="utf-8"))
+              mixin = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+              pad = pad_path.read_text(encoding="utf-8")
+              versions = [meta.get("version"), mixin.get("mod", {}).get("version")]
+              if versions != ["1.2.4", "1.2.4"] or 'pub const VERSION: &str = "1.2.4";' not in runtime:
+                  errors.append(f"Freecam version metadata is not aligned: {versions}")
+              if "game.pad_move()" not in camera or "pub stick: Option<[f32; 2]>" not in runtime:
+                  errors.append("Freecam has not been patched to read the touch/controller stick")
+              if "pub(in crate::game) fn pad_move" not in pad:
+                  errors.append("Game::pad_move is not exposed to the Freecam camera hook")
+
+          report += ["", "## Six catalog entries", "",
+                     "| Catalog | Kind | Enabled | Current source/config | Result |",
+                     "|---|---|---:|---|---|"]
+          catalogs_path = Path("mods/catalogs.yml")
+          if not catalogs_path.is_file():
+              errors.append("mods/catalogs.yml is missing")
+          else:
+              try:
+                  config = yaml.safe_load(catalogs_path.read_text(encoding="utf-8")) or {}
+                  entries = config.get("catalogs", [])
+              except Exception as exc:
+                  entries = []
+                  errors.append(f"Could not parse mods/catalogs.yml: {exc}")
+              ids = [e.get("id") for e in entries if isinstance(e, dict)]
+              by_id = {e.get("id"): e for e in entries if isinstance(e, dict)}
+              if len(ids) != len(set(ids)):
+                  errors.append("mods/catalogs.yml contains duplicate catalog IDs")
+              if set(by_id) != set(expected):
+                  errors.append(f"Expected six catalogs {list(expected)}, found {ids}")
+              for catalog_id, kind in expected.items():
+                  entry = by_id.get(catalog_id, {})
+                  actual_kind = entry.get("kind", "—")
+                  enabled = bool(entry.get("enabled", False))
+                  if actual_kind != kind:
+                      errors.append(f"{catalog_id}: expected kind {kind}, found {actual_kind}")
+                  if catalog_id in ("server", "modpack", "jars", "local"):
+                      source = str(entry.get("source") or "")
+                      configured = bool(source.strip())
+                  elif catalog_id == "curseforge":
+                      source = f"project={entry.get('project', 0)}, file={entry.get('file', 0)}"
+                      configured = bool(entry.get("project")) and bool(entry.get("file"))
+                  else:
+                      source = f"project={entry.get('project') or ''}, version={entry.get('version') or ''}"
+                      configured = bool(entry.get("project")) and bool(entry.get("version"))
+                  result = ("disabled; nothing to fetch" if not enabled else
+                            "enabled but source/config is blank" if not configured else
+                            "configured; content is not downloaded by this scan")
+                  report.append(f"| `{catalog_id}` | `{actual_kind}` | {enabled} | `{source}` | {result} |")
+          report += ["", "The scan does not enable or change catalogs. Disabled/blank sources are not fetched.", ""]
+          scan = Path(os.environ["RUNNER_TEMP"]) / "mod-catalog-scan.md"
+          scan.write_text("\n".join(report), encoding="utf-8")
+          print("\n".join(report))
+          if errors:
+              for error in errors:
+                  print(f"::error::{error}")
+              sys.exit(1)
+          PY
+
+      - name: Check Apple toolchain
+        run: bash tools/ci/ios-toolchain.sh
+
+      - name: Install Rust and the iOS target
+        run: |
+          bash tools/ci/rustup_install.sh --profile minimal --component clippy --target "$IOS_TARGET"
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios-freecam-${{ env.IOS_TARGET }}
+          cache-on-failure: true
+
+      - name: Fetch the patched local Freecam bundle
+        run: |
+          set -euo pipefail
+          python3 tools/ios_native_mods.py fetch packaging/ios/registry/index.json \
+            "$RUNNER_TEMP/native" fair_freecam
+          python3 tools/ios_native_mods.py info "$RUNNER_TEMP/native" "$GITHUB_SHA" \
+            > "$RUNNER_TEMP/native-mods.json"
+          python3 tools/ios_native_mods.py names "$RUNNER_TEMP/native"
+
+      - name: Stage Freecam into the game source
+        run: |
+          set -euo pipefail
+          bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" \
+            2>&1 | tee "$RUNNER_TEMP/native-stage.log"
+          # native_stage starts from git archive HEAD, so re-apply the small core visibility
+          # change after staging. The mod bundle itself was fetched from the patched worktree above.
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path("crates/horizon-client/src/game/interface/pad/mod.rs")
+          text = p.read_text(encoding="utf-8")
+          old = "    pub(super) fn pad_move(&self) -> Option<[f32; 2]> {"
+          new = (
+              "    // Fair Freecam reads the same filtered analog move vector as player movement.\n"
+              "    // Keep it visible to the game module so its camera hook can consume touch/controller input.\n"
+              "    pub(in crate::game) fn pad_move(&self) -> Option<[f32; 2]> {"
+          )
+          if "pub(in crate::game) fn pad_move" in text:
+              print("Game::pad_move visibility already widened")
+          elif text.count(old) == 1:
+              p.write_text(text.replace(old, new, 1), encoding="utf-8")
+              print("Widened Game::pad_move for the Freecam hook")
+          else:
+              sys.exit(f"Unexpected pad_move source in {p}; not patching blindly")
+          PY
+
+      - name: Build the iOS game
+        id: game
+        env:
+          HORIZON_IOS_PUBLIC: "1"
+          HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+          RUSTFLAGS: --cfg default_target_pulley
+        run: |
+          set -euo pipefail
+          export HORIZON_IOS_BUILD_COMMIT="$GITHUB_SHA"
+          cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game
+
+      - name: Build the wasm mods' standard library
+        run: |
+          set -euo pipefail
+          rustup component add rust-src
+          rustup target add wasm32-unknown-unknown
+          cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - uses: actions/cache@v4
+        with:
+          path: .local/ios-cache/minecraft
+          key: ios-minecraft-${{ hashFiles('research-lock.json') }}
+
+      - name: Prepare game files on case-sensitive APFS
+        run: |
+          set -euo pipefail
+          hdiutil create -size 16g -fs 'Case-sensitive APFS' -volname StarlingPrep -type SPARSE \
+            "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+          hdiutil attach "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+          python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
+            --minecraft .local/ios-cache/minecraft --work /Volumes/StarlingPrep/work
+
+      - name: Bundle unsigned IPA
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          ( cd packaging/ios && xcodegen generate )
+          HORIZON_GAME_PREBUILT=1 xcodebuild -project packaging/ios/HorizonPE.xcodeproj \
+            -target HorizonPE -configuration Release -sdk iphoneos -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CONFIGURATION_BUILD_DIR="$PWD/build-ios" \
+            build > xcode-build.log 2>&1 || { tail -80 xcode-build.log; exit 1; }
+          app=build-ios/HorizonPE.app
+          test -f "$app/HorizonPE" || { echo '::error::app executable is missing'; exit 1; }
+          cp "$RUNNER_TEMP/horizon-wasm-std.wasm" "$app/assets/horizon-wasm-std.wasm"
+          cp "$RUNNER_TEMP/native-mods.json" "$app/native-mods.json"
+          for asset in engine-data.zip lowbudget.zip StarlingVisuals.zip horizon-wasm-std.wasm; do
+            test -f "$app/assets/$asset" || { echo "::error::missing assets/$asset"; exit 1; }
+          done
+          cmp -s "$app/HorizonPE" "target/$IOS_TARGET/release/horizon-ios-game" \
+            || { echo '::error::the app does not contain the Rust game'; exit 1; }
+          rm -rf game && mkdir -p game/Payload
+          cp -a "$app" game/Payload/
+          ( cd game && zip -qry ../HorizonPE-iOS-unsigned.ipa Payload )
+          ls -lh HorizonPE-iOS-unsigned.ipa
+
+      - name: Check IPA does not bundle Mojang game files
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("HorizonPE-iOS-unsigned.ipa") as ipa:
+              names = ipa.namelist()
+          def is_game_file(name):
+              if name.startswith("Payload/HorizonPE.app/horizon-native-mods/"):
+                  return False
+              return name.endswith((".jar", "asset-index.json", ".ogg")) or "/minecraft/" in name
+          bad = [name for name in names if is_game_file(name)]
+          if bad:
+              raise SystemExit(f"IPA contains game files: {bad[:5]}")
+          print(f"{len(names)} IPA entries; no Mojang game files found")
+          PY
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: horizon-pe-ios-fair-freecam-touch
+          path: HorizonPE-iOS-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload mod/catalog scan report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: freecam-mod-catalog-scan
+          path: ${{ runner.temp }}/mod-catalog-scan.md
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Preserve build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: freecam-ios-build-logs
+          path: |
+            xcode-build.log
+            ${{ runner.temp }}/native-stage.log
+          retention-days: 7
+          if-no-files-found: ignore
