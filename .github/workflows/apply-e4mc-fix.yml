@@ -1,0 +1,74 @@
+name: Fix e4mc and build iOS with mods
+
+on:
+  push:
+    branches: [bikini]
+    paths:
+      - .github/workflows/apply-e4mc-fix.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: fix-e4mc-build-ios-bikini
+  cancel-in-progress: false
+
+jobs:
+  fix-and-start-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout bikini
+        uses: actions/checkout@v4
+        with:
+          ref: bikini
+          fetch-depth: 0
+
+      - name: Apply e4mc patch and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch=e4mc-lite-fix.patch
+          test -f "$patch" || { echo '::error::Missing e4mc-lite-fix.patch in bikini'; exit 1; }
+          if git apply --check "$patch"; then
+            git apply "$patch"
+            git diff --check
+            git add -- native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs third_party/e4mc-client/Cargo.toml third_party/e4mc-client/src/lib.rs
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Fix e4mc Lite LAN sharing'
+            git push origin HEAD:refs/heads/bikini
+          elif git apply --reverse --check "$patch"; then
+            echo 'e4mc patch is already applied.'
+          else
+            echo '::error::The patch does not match bikini; no build was started.'
+            exit 1
+          fi
+
+      - name: Start the iOS workflow with all local native mods and six catalog mods
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native-mods')
+          mods = sorted(p.name for p in root.iterdir()
+                        if p.is_dir() and (p / 'mixins' / p.name / 'horizon-mixin.toml').is_file())
+          if 'e4mc_lite' not in mods:
+              raise SystemExit('e4mc_lite was not found')
+          print(' '.join(mods))
+          PY
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          echo "Local native mods: $mods"
+          echo "Catalog mods: $catalog"
+          gh workflow run ios.yml --ref bikini \
+            -f deliver=true \
+            -f "mods=$mods" \
+            -f "catalog_mods=$catalog" \
+            -f simulator=false
+          echo 'Started ios.yml on bikini. Open the ios run in Actions for the IPA artifact and logs.'
