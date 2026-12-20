@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "meteor_lite";
 pub const NAME: &str = "Meteor Lite";
-pub const VERSION: &str = "0.8.0";
+pub const VERSION: &str = "0.9.0";
 pub const DESCRIPTION: &str =
-    "Meteor-style ClickGUI on Right Shift: categories, module settings, search. KillAura, flying boat, movement, ESP, HUD.";
+    "Meteor-style ClickGUI on Right Shift: categories, module settings, search. Combat, structure ESP, movement, HUD.";
 pub const INK: u32 = 0xFFFF_FFFF;
 pub const BACKGROUND: u32 = 0x9000_0000;
 
@@ -87,10 +87,13 @@ pub enum Module {
     AutoEat,
     AntiAfk,
     MobEsp,
+    CityEsp,
+    HoleEsp,
+    TunnelEsp,
 }
 
 impl Module {
-    pub const ALL: [Module; 70] = [
+    pub const ALL: [Module; 73] = [
         Module::ActiveModules,
         Module::Fps,
         Module::Cps,
@@ -161,6 +164,9 @@ impl Module {
         Module::AutoEat,
         Module::AntiAfk,
         Module::MobEsp,
+        Module::CityEsp,
+        Module::HoleEsp,
+        Module::TunnelEsp,
     ];
     pub const fn key(self) -> &'static str {
         match self {
@@ -234,6 +240,9 @@ impl Module {
             Module::AutoEat => "auto-eat",
             Module::AntiAfk => "anti-afk",
             Module::MobEsp => "mob-esp",
+            Module::CityEsp => "city-esp",
+            Module::HoleEsp => "hole-esp",
+            Module::TunnelEsp => "tunnel-esp",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -308,6 +317,9 @@ impl Module {
             Module::AutoEat => "Auto eat",
             Module::AntiAfk => "Anti AFK",
             Module::MobEsp => "Mob ESP",
+            Module::CityEsp => "City ESP",
+            Module::HoleEsp => "Hole ESP",
+            Module::TunnelEsp => "Tunnel ESP",
         }
     }
     /// The ClickGUI category: 0 Combat, 1 Player, 2 Movement, 3 Render, 4 World, 5 Misc, 6 HUD.
@@ -319,7 +331,7 @@ impl Module {
             | AutoSneak => 1,
             Fly | Speed | NoFall | Noclip | Glide | Jetpack | Hover | LowGravity | FlyingBoat
             | Jesus | HighJump | AirJump | FastClimb | AntiVoid | Spider | Strafe => 2,
-            Tracers | PlayerLines | Search | Waypoint | DeathPoint | MobEsp => 3,
+            Tracers | PlayerLines | Search | Waypoint | DeathPoint | MobEsp | CityEsp | HoleEsp | TunnelEsp => 3,
             Timer => 4,
             AntiAfk => 5,
             ActiveModules | Fps | Cps | Coords | Direction | LookingAt | PitchHud
@@ -401,6 +413,9 @@ impl Module {
             Module::AutoEat => "Eats from the hotbar when hungry.",
             Module::AntiAfk => "Jumps or swings now and then so you are not idle.",
             Module::MobEsp => "Outlines players and mobs through walls.",
+            Module::CityEsp => "Highlights obsidian near other players.",
+            Module::HoleEsp => "Outlines enclosed two-block holes nearby.",
+            Module::TunnelEsp => "Highlights enclosed one-wide passages nearby.",
         }
     }
     const fn default_on(self) -> bool {
@@ -1497,6 +1512,7 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
         }
         let _ = draw.lines(&lines);
     }
+    structure_esp(game, draw);
     if !want.any() && points.is_empty() {
         return;
     }
@@ -1625,9 +1641,141 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
     let _ = draw.lines(&lines);
 }
 
+#[derive(Clone, Copy)]
+struct StructureBox {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    color: u32,
+}
+
+struct StructureSeen {
+    at: Instant,
+    center: [i32; 3],
+    radius: i32,
+    flags: [bool; 3],
+    boxes: Vec<StructureBox>,
+}
+
+static STRUCTURE_SEEN: Mutex<Option<StructureSeen>> = Mutex::new(None);
+
+/// Structure ESPs classify nearby geometry and cache the scan between render frames.
+pub fn structure_esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geometry::WorldGeometry) {
+    use mod_api::{WorldDepth, WorldLine};
+    let get = |k: &str| read(game, k);
+    let flags = [
+        is_on(Module::CityEsp, &get),
+        is_on(Module::HoleEsp, &get),
+        is_on(Module::TunnelEsp, &get),
+    ];
+    if !game.native_on(ID) || !flags.iter().any(|on| *on) {
+        return;
+    }
+    let cam = draw.camera();
+    let center = [cam[0].floor() as i32, cam[1].floor() as i32, cam[2].floor() as i32];
+    let radius = (number(&get, "esp-radius", 24.0) as i32).clamp(4, 16);
+    const MAX_BOXES: usize = 40;
+    let mut cached = STRUCTURE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let stale = cached.as_ref().is_none_or(|seen| {
+        seen.flags != flags
+            || seen.radius != radius
+            || seen.at.elapsed() > REFRESH
+            || (0..3).any(|i| (seen.center[i] - center[i]).abs() > 2)
+    });
+    if stale {
+        let facts = game.res.facts();
+        let solid = |x: i32, y: i32, z: i32| !facts.is_air(game.world.block(x, y, z));
+        let mut boxes = Vec::with_capacity(MAX_BOXES);
+        if flags[0] {
+            // City ESP: obsidian around remote players is commonly used for PvP citying.
+            'players: for (id, _) in game.remote_player_names() {
+                let Some(entity) = game.entity(id) else { continue };
+                let Some([px, py, pz]) = game.entity_position(entity) else { continue };
+                let (cx, cy, cz) = (px.floor() as i32, py.floor() as i32, pz.floor() as i32);
+                for x in cx - 4..=cx + 4 {
+                    for z in cz - 4..=cz + 4 {
+                        for y in cy - 1..=cy + 2 {
+                            let state = game.world.block(x, y, z);
+                            let name = facts.get(state).name;
+                            if !facts.is_air(state) && name.ends_with("obsidian") {
+                                boxes.push(StructureBox {
+                                    lo: [x as f64, y as f64, z as f64],
+                                    hi: [x as f64 + 1.0, y as f64 + 1.0, z as f64 + 1.0],
+                                    color: 0xFFFF_55CC,
+                                });
+                                if boxes.len() >= MAX_BOXES { break 'players; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if flags[1] || flags[2] {
+            'scan: for x in center[0] - radius..=center[0] + radius {
+                for z in center[2] - radius..=center[2] + radius {
+                    for y in (center[1] - 8).max(-63)..=center[1] + 8 {
+                        if boxes.len() >= MAX_BOXES { break 'scan; }
+                        if !facts.is_air(game.world.block(x, y, z))
+                            || !facts.is_air(game.world.block(x, y + 1, z))
+                            || !solid(x, y - 1, z)
+                        { continue; }
+                        let sides = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+                        let enclosed = sides.iter().all(|(dx, dz)| {
+                            solid(x + dx, y, z + dz) && solid(x + dx, y + 1, z + dz)
+                        });
+                        let roofed = solid(x, y + 2, z);
+                        if flags[1] && enclosed {
+                            let safe = sides.iter().all(|(dx, dz)| {
+                                let name = facts.get(game.world.block(x + dx, y, z + dz)).name;
+                                name.ends_with("obsidian") || name.ends_with("bedrock")
+                            });
+                            boxes.push(StructureBox {
+                                lo: [x as f64, y as f64, z as f64],
+                                hi: [x as f64 + 1.0, y as f64 + 2.0, z as f64 + 1.0],
+                                color: if safe { 0xFF33_DDFF } else { 0xFFFF_AA33 },
+                            });
+                        } else if flags[2] && roofed && sides.iter().any(|(dx, dz)| solid(x + dx, y, z + dz)) {
+                            boxes.push(StructureBox {
+                                lo: [x as f64, y as f64, z as f64],
+                                hi: [x as f64 + 1.0, y as f64 + 2.0, z as f64 + 1.0],
+                                color: 0xFF66_FF66,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        *cached = Some(StructureSeen { at: Instant::now(), center, radius, flags, boxes });
+    }
+    let boxes = cached.as_ref().map(|seen| seen.boxes.clone()).unwrap_or_default();
+    drop(cached);
+    let usage = draw.usage();
+    let capacity = usage.line_capacity.saturating_sub(usage.lines) as usize;
+    let mut lines = Vec::with_capacity(boxes.len().min(capacity / 12) * 12);
+    for b in boxes {
+        if lines.len() + 12 > capacity { break; }
+        for (a, c) in box_edges(b.lo, b.hi) {
+            lines.push(WorldLine::new(a, c, b.color, 1.7, WorldDepth::ThroughWalls));
+        }
+    }
+    let _ = draw.lines(&lines);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structure_esp_modules_are_registered_in_render() {
+        for (key, module) in [
+            ("city-esp", Module::CityEsp),
+            ("hole-esp", Module::HoleEsp),
+            ("tunnel-esp", Module::TunnelEsp),
+        ] {
+            assert_eq!(Module::parse(key), Some(module));
+            assert_eq!(module.category(), 3);
+            assert!(!module.info().is_empty());
+        }
+    }
 
     #[test]
     fn a_stored_value_overrides_the_default() {

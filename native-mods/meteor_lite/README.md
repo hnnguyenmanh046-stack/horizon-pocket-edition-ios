@@ -2,9 +2,9 @@
 
 Mở trong thế giới bằng **Shift phải** (RSHIFT), `/meteor`, `/mt`, `/meteor menu` hoặc `/meteor gui`. Đây là ClickGUI kiểu Meteor: thanh danh mục phía trên (Combat, Player, Movement, Render, World, Misc, HUD), mỗi danh mục là một cửa sổ nút module. Bấm để bật/tắt module, bấm `...` hoặc chuột phải để mở bảng cài đặt của module (công tắc, lựa chọn, thanh trượt, ô chữ), ô **Search** lọc module theo tên. Shift phải hoặc Escape đóng menu. Trên iPhone chọn **+ Add Button → Keyboard Key → RSHIFT** trong trình sửa điều khiển; không cần bàn phím vật lý. Trang cũ vẫn còn ở Options → Mods → Meteor Lite → Settings (và đổi được phím menu ở đó).
 
-Mới trong 0.8.0:
+Mới trong 0.9.0:
 
-- **ClickGUI** (Shift phải) như trên; 7 danh mục, 70 module, cài đặt riêng cho từng module, tìm kiếm.
+- **ClickGUI** (Shift phải) như trên; 7 danh mục, 73 module, cài đặt riêng cho từng module, tìm kiếm.
 - **KillAura** (đã sửa): chọn mục tiêu gần nhất trong tầm (mặc định 4,5 khối), tự xoay người về phía nó và đánh thẳng vào thực thể nên khối chắn đường không còn biến thành đào block. Chỉ đánh khi vũ khí đã hồi (hoặc theo Hit delay), có thể chọn đánh qua tường. Cài đặt: Range, Target players / hostile mobs / passive mobs, Rotate (Always / On hit / None), Through walls, Hit delay.
 - **Flying boat** (đã sửa): đẩy chính con thuyền (trước đây là cơ thể người chơi nên thuyền không bay). Giữ nhảy để bay lên, Shift để xuống, không giữ thì lơ lửng. Cài đặt: Speed.
 - **Criticals**: KillAura nhảy nhẹ (Mini jump) hoặc nhảy thường (Jump) rồi đánh lúc đang rơi.
@@ -12,6 +12,9 @@ Mới trong 0.8.0:
 - **Spider**: leo tường. **Strafe**: giữ tốc độ trên không.
 - **Auto eat**: tự ăn đồ ăn trong hotbar khi đói (Eat below). **Anti AFK**: nhảy/vung tay định kỳ (Mode).
 - **Mob ESP**: viền người chơi và mob nhìn xuyên tường.
+- **City ESP**: viền obsidian/crying obsidian trong vùng gần người chơi khác.
+- **Hole ESP**: viền hốc kín cao hai block; màu xanh lam là hốc có mặt bên bằng obsidian/bedrock, màu cam là hốc thường.
+- **Tunnel ESP**: đánh dấu khoang cao hai block có nền, mái và ít nhất một vách bên trong vùng quét.
 
 Lệnh:
 
