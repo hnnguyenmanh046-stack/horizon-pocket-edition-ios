@@ -1,0 +1,90 @@
+name: Fix Punchy support module build
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/fix-punchy-module.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: fix-punchy-module-bikini
+  cancel-in-progress: false
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fix Punchy menu module and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('native-mods/punchy/mixins/punchy/menu.rs')
+          old = '//! Simplified touch-friendly Punchy-style menu. It exposes only implemented\n//! settings; Mix Packs, animated character previews and search are not present.'
+          new = '// Simplified touch-friendly Punchy-style menu. It exposes only implemented\n// settings; Mix Packs, animated character previews and search are not present.'
+          s = p.read_text(encoding='utf-8')
+          if s.count(old) == 1:
+              p.write_text(s.replace(old, new, 1), encoding='utf-8')
+          elif s.count(new) == 1 and old not in s:
+              print('Fix already present')
+          else:
+              raise SystemExit('Punchy menu changed; refusing to edit an unexpected file')
+          assert not any(line.lstrip().startswith(('//!', '/*!', '#![')) for line in p.read_text().splitlines())
+          PY
+          base64 -d <<'TEST' | gzip -d > "$RUNNER_TEMP/punchy-module-test.rs"
+          H4sIAAAAAAAC/5VUXW+bMBR9z69wmZSBRslHP1aZJA9dp20v3aRKfYki5MINoBDDsFmzIv77rjFu86lqUYJi+3LuOfceX9hIKDkJ
+          SyaBCMiWhAmS5GX6kvMgzFLg0u8V1RNZ5xFJqojURK2ELKtQku9VdMtkmHS7z2kkE7q8GLvtMoE0TqRak4Y0PYUQszWQukfwUwlM
+          WBVQUoq4lBosvz01KTmT6R8Ikjxfid3c9+3JQ1gC8McUnicf2UwHpBHtf2QqztUwmIrOkYY/XrQ7JYRSb1wuWmomYwf9DVkquC5h
+          XgCHiAqJLEPIMkq/4HPylOfZTCsNWZaJg4BKpC/QRRQJ4zJf65g1K1dK9y+9ecckmyjGtjPryKTrIutoBLOuYIbkkpuqYIEC0RYg
+          UBzt/rqSbRPdgPZRi3M+UyRJrfY8LcMTIG2UCY6vns270HZfvY1QPwuZ5nyigJFSuiTbqDGiOvVDvgbbKioeJn8tp4FMQH2fc2je
+          T4NmywUcSjjgvmSI6pwCXKZZphkrAAVmfIXrruX4r7oYO/UpDAkbeRJDkTJQ4w4Kn6rOBrHZcbCuxlYPt4yvOuzvsAhzLiT5cdfm
+          mZpS+vtMsRAB/mTKYxEULAYbidwckWSC8Lxv/OTmldS6HiGcPMgSA2ZOjbseKgce2XPrloUry0vRnrbjWl83DA0JZmPh+AeJcFaE
+          KzveyoKM1AVw6thr70fbPfO/9cunkbNdsQ/zgslkag0StNEAy1QOtP5zrGOVwfky3QzWwCuvFNbiSJEDdeh3WBKEXChmyjsiKFEX
+          lCJoeQrtNmE7e33ZHjeU7o+YtzZkIIkqYDxVcuvjE4JSDs+dX92jI0JHDB33vfHQbDvgVSqlb9c+dvxXVk/Kq1Nj2lqP5cuboTd0
+          u5k8vsZFc6hH38XpvvAaR6qFdbbcbpiOPiuwK3wsXD1Nh56LX5XEVeCLU4x1H+x+7PZfqbp9ndc5JBQyjuWCaNqW0d/FKkoQooXS
+          77tDDWpewpIwgTaSZ/bblt4J4PfZrhnd0VZ6jee1aqfzy+sLVDu6QrX/zWAnXKo7YtplqJ3FO0O0Y9H0mt4/KlZcp50HAAA=
+          TEST
+          python3 - "$RUNNER_TEMP/punchy-module-test.rs" "$GITHUB_WORKSPACE" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1])
+          s=p.read_text()
+          source=Path(sys.argv[2]) / 'native-mods/punchy/mixins/punchy/menu.rs'
+          old='/home/user/punchy-module-fix/menu.rs'
+          assert old in s
+          p.write_text(s.replace(old, str(source)))
+          PY
+          rustc --edition 2021 --test "$RUNNER_TEMP/punchy-module-test.rs" -o "$RUNNER_TEMP/punchy-module-test"
+          "$RUNNER_TEMP/punchy-module-test"
+          git diff --check
+          git add native-mods/punchy/mixins/punchy/menu.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Fix Punchy menu support module parsing'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native-mods')
+          mods = sorted(p.name for p in root.iterdir() if p.is_dir() and (p / 'mixins' / p.name / 'horizon-mixin.toml').is_file())
+          if 'punchy' not in mods or 'subtle_effects' not in mods:
+              raise SystemExit('punchy or subtle_effects is missing')
+          print(' '.join(mods))
+          PY
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for build status and IPA artifact.'
