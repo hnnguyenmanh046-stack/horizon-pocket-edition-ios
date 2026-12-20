@@ -201,7 +201,7 @@ pub fn tick(game: &mut crate::game::Game<'_>) {
     let on = game.native_on(ID);
     // The world's LAN port while it is open (None when it is closed or the
     // game is joined to a server instead).
-    let port = game.lan.as_ref().map(|host| host.settings.port).unwrap_or(0);
+    let port = game.lan_port().unwrap_or(0);
     {
         let mut last = LAST_PORT.lock().unwrap();
         if *last != port {

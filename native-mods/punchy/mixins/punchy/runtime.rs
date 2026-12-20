@@ -129,6 +129,7 @@ fn hand(h: Hand) -> action::Hand {
 }
 
 pub(super) fn tick(game: &mut Game<'_>) {
+    crate::game::punchy_menu::tick(game);
     if !game.native_window() {
         return;
     }
@@ -262,9 +263,14 @@ pub(super) fn tick(game: &mut Game<'_>) {
 }
 
 pub(super) fn key(game: &mut Game<'_>, key: &str, pressed: bool) {
-    if !pressed || !game.native_playing() || !enabled(game) {
+    if !pressed || !game.native_playing() {
         return;
     }
+    if key == game.native_mod_key(ID, "menu", "key.keyboard.f8") && game.native_on(ID) {
+        crate::game::punchy_menu::open(game);
+        return;
+    }
+    if !enabled(game) { return; }
     if key == game.native_mod_key(ID, "inspect", "key.keyboard.f6") {
         STATE.with(|s| s.borrow_mut().inspect = true);
     }
@@ -298,6 +304,10 @@ pub(super) fn item_size(game: &Game<'_>) -> f32 {
 // Small category pages use Horizon's existing touch-friendly mod settings UI.
 // They do not claim to implement Punchy's Mix Packs or resource-pack editor.
 thread_local! { static SETTINGS_PAGE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+
+pub(super) fn set_settings_page(page: u8) {
+    SETTINGS_PAGE.with(|p| p.set(page.clamp(1, 3)));
+}
 
 fn cycle_arm_setting(game: &Game<'_>, index: usize) {
     let (key, _, default, step, min, max) = ARM_SETTINGS[index];
