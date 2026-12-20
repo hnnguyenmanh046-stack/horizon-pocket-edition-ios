@@ -1,0 +1,87 @@
+name: Unpack mod zips
+
+# Upload a .zip to the root of the bikini branch; this unpacks every mod in it
+# (a folder holding horizon-native.json) into native-mods/<id>/, replacing the
+# old folder, then deletes the zip. Zips with no mod in them are left alone.
+on:
+  push:
+    branches: [bikini]
+    paths:
+      - '*.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unpack-mods
+  cancel-in-progress: false
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+          fetch-depth: 0
+
+      - name: Unpack the zips
+        run: |
+          python3 - <<'PY'
+          import glob, json, os, shutil, tempfile, zipfile
+
+          done = []
+          for z in sorted(glob.glob('*.zip')):
+              if z.lower().startswith('horizon'):
+                  print(f'{z}: the Horizon bundles are left alone')
+                  continue
+              tmp = tempfile.mkdtemp()
+              try:
+                  with zipfile.ZipFile(z) as f:
+                      names = f.namelist()
+                      if not any(n.endswith('horizon-native.json') for n in names):
+                          print(f'{z}: no mod inside, left alone')
+                          continue
+                      for n in names:
+                          # never write outside the temp folder
+                          target = os.path.realpath(os.path.join(tmp, n))
+                          if not target.startswith(os.path.realpath(tmp) + os.sep):
+                              raise SystemExit(f'{z}: unsafe path {n}')
+                      f.extractall(tmp)
+              except zipfile.BadZipFile:
+                  print(f'{z}: not a zip, left alone')
+                  continue
+              found = 0
+              for root, dirs, files in os.walk(tmp):
+                  depth = 0 if root == tmp else os.path.relpath(root, tmp).count(os.sep) + 1
+                  if depth > 1:
+                      dirs[:] = []
+                      continue
+                  if 'horizon-native.json' not in files:
+                      continue
+                  dirs[:] = []  # a mod folder holds no other mod
+                  manifest = json.load(open(os.path.join(root, 'horizon-native.json')))
+                  mod_id = manifest['id']
+                  dest = os.path.join('native-mods', mod_id)
+                  if os.path.isdir(dest):
+                      shutil.rmtree(dest)
+                  shutil.copytree(root, dest)
+                  print(f'{z}: {mod_id} {manifest.get("version")} -> {dest}')
+                  done.append(mod_id)
+                  found += 1
+              if found:
+                  os.remove(z)
+          open(os.environ['GITHUB_ENV'], 'a').write('UNPACKED=' + ' '.join(done) + '\n')
+          PY
+
+      - name: Commit
+        run: |
+          if [ -z "$UNPACKED" ]; then echo "nothing to unpack"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A native-mods
+          git add -A -- '*.zip'
+          git commit -m "Unpack mods: $UNPACKED [skip ci]" || exit 0
+          git pull --rebase origin bikini
+          git push origin HEAD:bikini
