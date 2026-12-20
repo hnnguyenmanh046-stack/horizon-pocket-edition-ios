@@ -1695,7 +1695,7 @@ pub fn structure_esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::wo
                     for z in cz - 4..=cz + 4 {
                         for y in cy - 1..=cy + 2 {
                             let state = game.world.block(x, y, z);
-                            let name = facts.get(state).name;
+                            let name = &facts.get(state).name;
                             if !facts.is_air(state) && name.ends_with("obsidian") {
                                 boxes.push(StructureBox {
                                     lo: [x as f64, y as f64, z as f64],
@@ -1725,7 +1725,7 @@ pub fn structure_esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::wo
                         let roofed = solid(x, y + 2, z);
                         if flags[1] && enclosed {
                             let safe = sides.iter().all(|(dx, dz)| {
-                                let name = facts.get(game.world.block(x + dx, y, z + dz)).name;
+                                let name = &facts.get(game.world.block(x + dx, y, z + dz)).name;
                                 name.ends_with("obsidian") || name.ends_with("bedrock")
                             });
                             boxes.push(StructureBox {
