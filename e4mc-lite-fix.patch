@@ -1,0 +1,246 @@
+diff --git a/native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs b/native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs
+index c1422c6..33b8a35 100644
+--- a/native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs
++++ b/native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs
+@@ -4,7 +4,7 @@
+ // runs and shows what it reports in the chat.
+ use std::sync::{
+     Mutex,
+-    atomic::{AtomicBool, Ordering},
++    atomic::{AtomicBool, AtomicU64, Ordering},
+ };
+ 
+ pub const ID: &str = "e4mc_lite";
+@@ -24,6 +24,11 @@ pub const HELP: &[&str] = &[
+ 
+ static AUTO_SHARE: AtomicBool = AtomicBool::new(true);
+ static USE_BROKER: AtomicBool = AtomicBool::new(true);
++// A stopped/replaced worker must never publish an old domain into the new session.
++static GENERATION: AtomicU64 = AtomicU64::new(0);
++static MANUALLY_STOPPED: AtomicBool = AtomicBool::new(false);
++static LAST_PORT: Mutex<u16> = Mutex::new(0);
++static NEXT_RETRY: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+ 
+ /// A running relay session, pinned to the LAN port it pours guests into.
+ struct Session {
+@@ -49,7 +54,10 @@ fn start(port: u16) {
+     }
+     say("[e4mc] Connecting to the e4mc relay...".into());
+     let config = e4mc_client::Config::new(port, USE_BROKER.load(Ordering::Relaxed));
+-    let on_event = std::sync::Arc::new(move |event: e4mc_client::Event| match event {
++    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
++    let on_event = std::sync::Arc::new(move |event: e4mc_client::Event| {
++      if GENERATION.load(Ordering::SeqCst) != generation { return; }
++      match event {
+         e4mc_client::Event::Shared { domain } => {
+             *DOMAIN.lock().unwrap() = Some(domain.clone());
+             say(format!(
+@@ -59,11 +67,14 @@ fn start(port: u16) {
+         }
+         e4mc_client::Event::Notice { message } => say(format!("[e4mc] {message}")),
+         e4mc_client::Event::Closed { reason } => {
++            *DOMAIN.lock().unwrap() = None;
+             say(format!("[e4mc] Sharing stopped ({reason})."));
+         }
+         e4mc_client::Event::Failed { message } => {
++            *DOMAIN.lock().unwrap() = None;
+             say(format!("[e4mc] Could not share the world: {message}"));
+         }
++      }
+     });
+     *session = Some(Session {
+         share: e4mc_client::Share::start(config, on_event),
+@@ -73,6 +84,7 @@ fn start(port: u16) {
+ 
+ /// Ask the running session (if any) to end.
+ fn stop_session() {
++    GENERATION.fetch_add(1, Ordering::SeqCst);
+     if let Some(session) = SESSION.lock().unwrap().take() {
+         session.share.stop();
+         *DOMAIN.lock().unwrap() = None;
+@@ -121,10 +133,12 @@ pub fn command(words: &[&str]) -> Vec<String> {
+     match words {
+         [] | ["status"] => status(),
+         ["stop"] => {
++            MANUALLY_STOPPED.store(true, Ordering::Relaxed);
+             stop_session();
+             vec!["[e4mc] Stopping the share (the LAN world stays open).".into()]
+         }
+         ["on"] => {
++            MANUALLY_STOPPED.store(false, Ordering::Relaxed);
+             AUTO_SHARE.store(true, Ordering::Relaxed);
+             vec!["[e4mc] Auto-share when the world opens to LAN: ON.".into()]
+         }
+@@ -181,24 +195,44 @@ pub fn click(button: usize) {
+ 
+ /// Once a tick: follow the world's LAN port, then show what the session said.
+ pub fn tick(game: &mut crate::game::Game<'_>) {
++    // native_tick also runs on the integrated server's Game, which has no
++    // window and no client LAN host. It must not stop or consume our session.
++    if !game.native_window() { return; }
+     let on = game.native_on(ID);
+     // The world's LAN port while it is open (None when it is closed or the
+     // game is joined to a server instead).
+     let port = game.lan.as_ref().map(|host| host.settings.port).unwrap_or(0);
++    {
++        let mut last = LAST_PORT.lock().unwrap();
++        if *last != port {
++            *last = port;
++            MANUALLY_STOPPED.store(false, Ordering::Relaxed);
++            *NEXT_RETRY.lock().unwrap() = None;
++        }
++    }
+     let mut start_port = None;
+     {
+         let mut session = SESSION.lock().unwrap();
+-        if AUTO_SHARE.load(Ordering::Relaxed) && on && port != 0 {
++        if AUTO_SHARE.load(Ordering::Relaxed) && on && port != 0 && !MANUALLY_STOPPED.load(Ordering::Relaxed) {
+             let stale = session
+                 .as_ref()
+                 .is_none_or(|s| s.port != port || !s.share.running());
+             if stale {
+-                *session = None;
+-                start_port = Some(port);
++                let mut next = NEXT_RETRY.lock().unwrap();
++                if next.is_none_or(|when| std::time::Instant::now() >= when) {
++                    if let Some(old) = session.take() {
++                        GENERATION.fetch_add(1, Ordering::SeqCst);
++                        old.share.stop();
++                        *DOMAIN.lock().unwrap() = None;
++                    }
++                    *next = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
++                    start_port = Some(port);
++                }
+             }
+         } else if session.is_some() {
+             // The world closed (or the mod went off): end the share.
+             if let Some(s) = session.take() {
++                GENERATION.fetch_add(1, Ordering::SeqCst);
+                 s.share.stop();
+                 *DOMAIN.lock().unwrap() = None;
+                 say("[e4mc] The LAN world closed; sharing stopped.".into());
+diff --git a/third_party/e4mc-client/Cargo.toml b/third_party/e4mc-client/Cargo.toml
+index 24bc495..0c2a375 100644
+--- a/third_party/e4mc-client/Cargo.toml
++++ b/third_party/e4mc-client/Cargo.toml
+@@ -8,7 +8,7 @@ description = "e4mc QUIClime relay client: shares a local TCP server through the
+ [dependencies]
+ # QUIC with rustls on the ring provider: ring already builds for iOS through
+ # reqwest's rustls-tls, so no new native build steps.
+-quinn = { version = "0.11", default-features = false, features = ["rustls-ring", "log"] }
++quinn = { version = "0.11", default-features = false, features = ["rustls-ring", "runtime-tokio", "log"] }
+ rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ webpki-roots = "0.26"
+ serde = { version = "1", features = ["derive"] }
+diff --git a/third_party/e4mc-client/src/lib.rs b/third_party/e4mc-client/src/lib.rs
+index 246647b..33168bc 100644
+--- a/third_party/e4mc-client/src/lib.rs
++++ b/third_party/e4mc-client/src/lib.rs
+@@ -82,7 +82,7 @@ impl Share {
+         let stop = Arc::new(AtomicBool::new(false));
+         let done = Arc::new(AtomicBool::new(false));
+         let (stop2, done2) = (stop.clone(), done.clone());
+-        std::thread::Builder::new()
++        let spawn_result = std::thread::Builder::new()
+             .name("e4mc-share".into())
+             .spawn(move || {
+                 let runtime = match tokio::runtime::Builder::new_multi_thread()
+@@ -100,8 +100,11 @@ impl Share {
+                 runtime.block_on(session(config, on_event, stop2));
+                 runtime.shutdown_timeout(Duration::from_secs(2));
+                 done2.store(true, Ordering::Relaxed);
+-            })
+-            .ok();
++            });
++        if let Err(error) = spawn_result {
++            log::error!("[e4mc] could not start thread: {error}");
++            done.store(true, Ordering::Relaxed);
++        }
+         Share { stop, done }
+     }
+ 
+@@ -232,7 +235,10 @@ async fn session(
+     on_event: Arc<dyn Fn(Event) + Send + Sync>,
+     stop: Arc<AtomicBool>,
+ ) {
+-    let result = run_session(&config, &on_event, &stop).await;
++    let result = tokio::select! {
++        result = run_session(&config, &on_event, &stop) => result,
++        _ = stopped(&stop) => Ok("stopped".to_owned()),
++    };
+     match result {
+         Ok(reason) => on_event(Event::Closed { reason }),
+         Err(e) => on_event(Event::Failed { message: e }),
+@@ -290,7 +296,8 @@ async fn run_session(
+             .next()
+             .ok_or_else(|| format!("resolve {host}: no address"))?
+     };
+-    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().unwrap())
++    let bind = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
++    let mut endpoint = quinn::Endpoint::client(bind.parse().unwrap())
+         .map_err(|e| format!("udp: {e}"))?;
+     endpoint.set_default_client_config(client_config()?);
+     let connect = endpoint
+@@ -305,22 +312,21 @@ async fn run_session(
+     write_msg(&mut send, &Serverbound::ProbeCapabilities)
+         .await
+         .map_err(|e| format!("probe: {e}"))?;
+-    let mut assigned = false;
+-    let domain = loop {
+-        match read_msg(&mut recv).await {
+-            Ok(Clientbound::HasCapabilities { .. }) => {
+-                write_msg(&mut send, &Serverbound::RequestDomainAssignment)
+-                    .await
+-                    .map_err(|e| format!("assign: {e}"))?;
+-                assigned = true;
+-            }
+-            Ok(Clientbound::DomainAssignmentComplete { domain }) => break domain,
+-            Ok(other) => log::debug!("[e4mc] control: {other:?}"),
+-            Err(e) => {
+-                return Err(if assigned { format!("control: {e}") } else { format!("probe: {e}") })
++    // Match the upstream client: request the domain immediately, without
++    // depending on a capabilities reply from older or nonstandard relays.
++    write_msg(&mut send, &Serverbound::RequestDomainAssignment)
++        .await
++        .map_err(|e| format!("assign: {e}"))?;
++    let domain = tokio::time::timeout(Duration::from_secs(30), async {
++        loop {
++            match read_msg(&mut recv).await {
++                Ok(Clientbound::DomainAssignmentComplete { domain }) => break Ok(domain),
++                Ok(Clientbound::RequestMessageBroadcast { message }) => on_event(Event::Notice { message }),
++                Ok(other) => log::debug!("[e4mc] control: {other:?}"),
++                Err(e) => break Err(format!("control: {e}")),
+             }
+         }
+-    };
++    }).await.map_err(|_| "relay did not assign a domain within 30 seconds".to_owned())??;
+     log::info!("[e4mc] domain {domain}");
+     on_event(Event::Shared {
+         domain: domain.clone(),
+@@ -409,3 +415,26 @@ async fn guest(send: quinn::SendStream, mut recv: quinn::RecvStream, lan_port: u
+     };
+     let _ = tokio::join!(to_lan, to_guest);
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn control_messages_match_e4mc_protocol() {
++        assert_eq!(serde_json::to_string(&Serverbound::ProbeCapabilities).unwrap(),
++                   r#"{"kind":"probe_capabilities"}"#);
++        assert_eq!(serde_json::to_string(&Serverbound::RequestDomainAssignment).unwrap(),
++                   r#"{"kind":"request_domain_assignment"}"#);
++        assert!(matches!(serde_json::from_str::<Clientbound>(
++            r#"{"kind":"domain_assignment_complete","domain":"example.e4mc.link"}"#
++        ).unwrap(), Clientbound::DomainAssignmentComplete { domain } if domain == "example.e4mc.link"));
++    }
++
++    #[test]
++    fn minecraft_varint_length_encoding() {
++        let mut frame = Vec::new();
++        write_varint(&mut frame, 300);
++        assert_eq!(frame, [0xac, 0x02]);
++    }
++}
