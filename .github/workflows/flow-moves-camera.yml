@@ -1,0 +1,104 @@
+name: Flow Moves camera and animation fix
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/flow-moves-camera.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: flow-moves-camera-bikini
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply and test camera and animation changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/flow.patch"
+          H4sIAAAAAAAC/6VYW2/buBJ+96+Y+qC7UiQrvttxNkV3N+2eAme3BVrsi2EYtETZbCTREGmnbpP/fmZISZbitItkjcQSORcOv7lw
+          6EjEMXQ6a6GBnWdMiz3vpDJS53Eib5ep3HN1noovImvMhCzlOVtupeJBrmD1XMlWxm8hFgkHlOTQ63bHw2FLZBH/Al37CYLVxXRy
+          MRq3Op0OnEd8f57tkqTled6/WPf1a+h0/S54PX8Ar1+3vDiDI/eyxu2s8X0GP4U503w2M6PZH/j9y8/LVz4gi9BCZsiR7jTM4/Hw
+          EgYLHw7stpiLB30XvrU8wE9Dy3HB2ezhikfNPpyhLvey5d23omd5ayNz8VVmHUMJtEyTpyB3Kl06qD+J2XAVBOPxqsfCyn3kp39l
+          3VN9+4gG8m+vR8716NEbopNhw5Mtz+EK2olcI2eu2i1Y4WZEtlY4PW+hh75BhvATE7mh7YM+0MB48tEYQJY9S3a84jpTPInbcO+3
+          YNHyWt58LrLPPCRfLnBCRMT5eLC1W94N2kMM/33z6zUONcvXXNNEsctlmAie6dIKC9JyI+WNOtpUzTd1HwFopgOSGjB434fhnyE4
+          br+hpgznJqJlvpyCWPGfaMJsaCrBBDuVJy4junhm1uS7TIv0qfXtKFVkSdTrryYTLGOTwaDfHT83S2p6n5gdNUnKiv7owh+DR49e
+          n7JCpNsE/scOGBjfKAHs575VPu5b3vk5/JZwjMtcakZOUcDCXCoFesNBYWRqrhDcbL1LWA4sDwGN0JxFIGNQW5FlGFvANHjnnQ/v
+          AlNuV6TRRODSuM5Z8VjmWGrRnT6wWPO8eL/lYr3RxaA0YQYrKRMXOq9ovqyvCeYKuZvnPAspGowe6IBVfmm57AC8QjOcgYgrxRhp
+          Rw2BEpnjBkyzrO/UpkOpHNeFe+CJ4g0Jwgv/WvCfecRzdJFzzVe7tbtogdL5LtTwp7TLWIRTJnAvBn/fOmja8yfooOkEH6V/fpPR
+          4QNCBWj4AwU1b9GHGATCDxhy4zpPSfxcI3bgwYfcoeZiMf+8QPAsTsXQA6dO7TSoLmIYs6gE+AcqH/e6pft1Zt8o9NHeV1cwwPOv
+          ofX+0c0jwNyAOOj1CcRBb2pBxHjLdumK584aT+Xj8X3DDzhGx/gQ8XgGOyW+4ppZ8WbCy7zVkQywY8Gocu72d3C2h18gc2vEXXab
+          s+1S5g5qdCl/OiFmjIaPbz59evfXHx9nMHfskva7WPOnOQ0X7iWMFrYKP1FssijPMACnncqi2rY/sPAGc1OkrJjpkVT7/du3RH3/
+          V3vh+qUUquLZWm+MHMWb8ReO+kZm1H1JlKl9YCV7WRO2wPcHVF4G/Qt/SsA/b+tG4dGq6IC1X4S05rV9hTjHR7b+8W5iuafJt+//
+          xjoUK64r9s6ICF368syr1+saSc9KFuejEhGdfe3fzRBoeNRkIel0g5HRgy/9mtZy5Bn6qeqNKT015Xbi+ephgSmCcS635OYHcS6+
+          G9BUMR1MAx+WJgd8CDdShFy56InSb5iRl9a9077fm6J/L7r0xKntbkWrYlcS3phF6fQ9LrzaaS2P6VTLonVQ9Ci4XfrX6E7n3bXJ
+          Sdy645QbKZW4WIJ6LrwsDQwwNLEIY8O3xOghabdeJXKud3l2WZ5jptRhmbe64OoKRuWh0Zgtt2y11w3OeSJZ5PxgDSi0rYNtQgU9
+          EGqZyYw/1HNqGOZmuCmtqNXlMVy9QnXhIUzKZs5BX1f0CdEjhucO4dSrk6YNUr9OumiQumVsNozonCJRlfbe41ZV9P6JVRVpcGJV
+          RRqeWFVBtiTSt3pPQsE4HJhWZjic+INhLRYx7R+Ef8TXOcdrVuNCVmn/+OnXT2+CW6E3zp3Ckl5wY/w71bsHKljJPJe32A7gAm4Q
+          JizdOoNugDscdYMq9qqWyeZ1R23pboRN0i7BhgBfRKwvQWbJAbCipCxJIMfOiYNQlPzYRUSgJSQixX4V02qL7dPatkwRVwLJZVdv
+          S4VjbpqmN6L6hK/joV9UEzMwOV822vVGCQVxj0jAq2guU1JksilnkWCZokg3vHNT986I3zY+pXq7YkExndLCNj9m+1j5eb43OY7H
+          QJIIRV1LuOHhzYyyBHePCOLd37SSiDHLDoDp0mEix3NHhjdUC/jWaNvjAZYk7GdlIUGMLAgBfNogcCk7YF7RLYvUEsSQ8S+agNSI
+          LvoAzzVttSoLJsYuy0sMFd6zEK3j9d3O12cocow8j2a2KXub/bnTzlwM+sRhYK56UnopsXZ6QXA1xS4ySTDANN/e1ZOJPKEbfiAW
+          F85hGnQvm3yMGJWOZjOW5+xg+Zdx5tyJO7CbwFKNwWrNp/cz0BiwicR+xAWmAK11a1pfFFtymHbt7L1b+LCs7PVfJhpZ9ePfPuo/
+          e6C3X1T1Hmv6u2sX7u6ohFjl+rDlVCxjkSu9xDuqklRyDIsK5dYU92K4RSczbbZjJ/QuEhK3eKi4XlA8GnWZ0LyYK60NBPVuhTew
+          g9vXORtlrizUFpZj3pjG1dyU6XT2wRzNWLGCLn3Z19Hi8ihgvYEC303g4vqq5sdDb+QuHpkdu4vSfQhqqRhNwdVtfpdm1y2OWajJ
+          4HWQ47lpRk5NTSMVzo4/PNkZH+7mX9CpPnxdII5GmjDDNHXWwa3MkygwUeQUXG4TxvqNZID2lfpNpF4dQ7Wy2NygwNQ7zcLNSVdR
+          FW80nXb3UabcSV2zP3vwLunnxCRgaolyzdMXZdKAY3fMW/8HmmH7B/wUAAA=
+          PATCH
+          if git apply --check "$RUNNER_TEMP/flow.patch"; then
+            git apply "$RUNNER_TEMP/flow.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/flow.patch"; then
+            echo 'Flow Moves update already applied.'
+          else
+            echo '::error::Flow Moves source changed; patch not applied.'
+            exit 1
+          fi
+          git diff --check
+          base64 -d <<'TEST' | gzip -d > "$RUNNER_TEMP/flow-test.rs"
+          H4sIAAAAAAAC/41T32/aMBB+5684NKlLuuAGaLsuLXuZNGkPk/awtwhFJjkXr8bObENpC//7zkmg0B/SkCKZu/N33/f5TmiYKdRV
+          URuHxYqrJUYzFMZiBmI8SoALj7Y736O8nfvujzWee2l0BjNjVAyDryEOTz2gn0IPlRQCLeoSYdLCwABa7OumqD3Dpw4XTkGKPSw8
+          HQAwJ3UUM+65HkUH4dK4KI5hC6gcHt2AbW/b6wkNFTppsSpKvkDLCyOEQx898PtOhpNVkHp5nsB8J+/yvJGT0+EaxtMDTXSPxFA8
+          y4Q1i4ATM28KyyvJNZFpleUBlfRQuuW4A2/7dZlG1DTwPDuDb0Y7tCvSvkIojVLSBRfKOZZ3WTCGg+OLWlHSGufQAdcPoI0ecGnp
+          DU15l8AdYh3AVlxLpfhHB6WSdY0VtPIZ/J5LBwv+ABb/YOkD6lwKDxrXHrwBb0lGzclD34I6FlwsFXK7M895bsmmnT0JtPHDyGLZ
+          XceKyBNt+K5/Ln2Uy/EoVDT+7ucmHDqToyFjkyt6aqWijfNYb7rE7gX8kf+hIoYzuGLp9VEZD3XOV1nGreUPbXkhdLSRG2gV5HJK
+          s9dyD+dT8DETyhgbxcAdENX4GbTfyYm4j5vgNg4v1/uQe3R+CmSSmxvri90AF9r4QiyVKlwdHvpgijhxG37+wtKCRvB4fJr8jPKD
+          dwr2IAtZUdmr5eXJLEnZReLtErtqTuNifT+K6ArjM0KhRWy8IfQsK2nyvMuyXz/iLnsDKUvT4dH1Av/2o1fdRixNzukLHQWnJYyT
+          MUvp4vbQmNZjVwgaa3O/W8U5kih9e+TMmiS9vbFp1yVlo4uXutZ5Oh1Q8pn/EAeXcHIClBqG1OiN3DofTY+CB+Y+vsvjyzOR9AWP
+          R6LRAt7s+z9SkwNqN12fN+wp2o10hTNKksncz/fW7DocrWGesqtk2DC5mCZ5xyl802RTbNrneEGx//8I9aYmPZPJMG74/gM+j9YS
+          KQYAAA==
+          TEST
+          rustc --edition 2021 --test "$RUNNER_TEMP/flow-test.rs" -o "$RUNNER_TEMP/flow-test"
+          "$RUNNER_TEMP/flow-test"
+          git add native-mods/flow_moves/mixins/flow_moves/runtime.rs native-mods/flow_moves/mixins/flow_moves/camera_pose.rs native-mods/flow_moves/mixins/flow_moves/horizon-mixin.toml
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Improve Flow Moves camera adjustment and pose blending'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build with local mods and selected catalog mods
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native-mods')
+          mods = sorted(p.name for p in root.iterdir() if p.is_dir() and (p / 'mixins' / p.name / 'horizon-mixin.toml').is_file())
+          if 'flow_moves' not in mods:
+              raise SystemExit('flow_moves was not found')
+          print(' '.join(mods))
+          PY
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for the build result and IPA.'
