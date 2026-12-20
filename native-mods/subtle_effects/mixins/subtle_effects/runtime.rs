@@ -243,17 +243,18 @@ pub(super) fn tick(game: &mut Game<'_>) {
 fn details(game: &mut Game<'_>, n: u32, p: &crate::motion::PlayerMotion, at: [f64; 3]) {
     let speed2 = p.velocity.x * p.velocity.x + p.velocity.z * p.velocity.z;
 
-    // Sprint dust at the heels, now and then, while sprinting fast.
+    // A small puff when moving on the ground. Test horizontal speed rather
+    // than the sprint flag: touch controls do not always set that flag, and
+    // the velocity here is already reduced by ground friction.
     if DUST.load(Ordering::Relaxed)
-        && p.sprinting
         && p.ground.on_ground
-        && speed2 > 0.03
+        && speed2 > 0.0036
         && n % 5 == 0
     {
         custom_spawn(
             game,
             "subtle_effects:dust",
-            [at[0] - p.velocity.x * 0.65, at[1] + 0.12, at[2] - p.velocity.z * 0.65],
+            [at[0] - p.velocity.x * 1.25, at[1] + 0.15, at[2] - p.velocity.z * 1.25],
             [-p.velocity.x * 0.08, 0.02, -p.velocity.z * 0.08],
         );
     }

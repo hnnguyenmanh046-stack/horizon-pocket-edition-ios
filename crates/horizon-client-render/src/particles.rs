@@ -1854,8 +1854,13 @@ impl ParticleEngine {
             let mut q = Particle::moving(&mut r, ParticleType::Smoke, p, v);
             q.ty = ParticleType::Smoke;
             // Subtle Effects' slime splat is a floor decal, not a camera-facing puff.
-            if name.as_ref() == "subtle_effects:slime" {
-                q.orientation = polytone_gpu::Orientation::Flat;
+            if name.as_ref().starts_with("subtle_effects:") {
+                // Particle::moving randomizes the input. Our providers own
+                // motion and expect exactly the velocity passed by the mod.
+                q.velocity = v;
+                if name.as_ref() == "subtle_effects:slime" {
+                    q.orientation = polytone_gpu::Orientation::Flat;
+                }
             }
             q.gravity = 0.0;
             q.rgba = [1.0; 4];

@@ -267,6 +267,8 @@ fn blend_pose_value(before: f32, after: f32, weight: f32, rotation: bool) -> f32
 
 #[derive(Debug)]
 struct Motion {
+    // Playback rate retimes Layer.start; the crossfade needs its own clock.
+    blend_at: f32,
     main: Layer,
     prev: Option<Layer>,
     overlay: Option<Layer>,
@@ -275,7 +277,7 @@ struct Motion {
 }
 impl BodyPose for Motion {
     fn pose(&self, age: f32, rest: &Body, poses: &mut Body) -> bool {
-        let fade = ((age - self.main.start) / 4.).clamp(0., 1.);
+        let fade = ((age - self.blend_at) / 4.).clamp(0., 1.);
         let mut before = *poses;
         if let Some(last) = &self.prev {
             last.apply(age, rest, &mut before, self.gain, false, self.arms_free);
@@ -299,6 +301,7 @@ struct State {
     name: &'static str,
     last: Option<Layer>,
     current: Option<Layer>,
+    blend_at: f32,
     action: String,
     action_at: f32,
     dance: u8,
@@ -717,6 +720,7 @@ pub fn tick(g: &mut Game<'_>) {
         let clip = lib.get(name)?;
         if name != s.name || s.current.as_ref().is_none_or(|c| age < c.start) {
             s.last = s.current.take();
+            s.blend_at = age;
             s.name = name;
             s.current = Some(Layer {
                 clip: clip.clone(),
@@ -747,7 +751,7 @@ pub fn tick(g: &mut Game<'_>) {
             main.start = age - (age - main.start) * main.rate / new_rate;
             main.rate = new_rate;
         }
-        if age - main.start >= 4. {
+        if age - s.blend_at >= 4. {
             s.last = None;
         }
         if action.is_empty() && running && !busy && name == "normal_forward" {
@@ -768,6 +772,7 @@ pub fn tick(g: &mut Game<'_>) {
             once: false,
         });
         Some(Motion {
+            blend_at: s.blend_at,
             main: main.clone(),
             prev: s.last.clone(),
             overlay,
