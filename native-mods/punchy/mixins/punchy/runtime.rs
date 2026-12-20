@@ -295,59 +295,71 @@ pub(super) fn item_size(game: &Game<'_>) -> f32 {
     arm_number(game, "item_size", 1.0).clamp(0.5, 2.0)
 }
 
-pub(super) fn settings(game: &Game<'_>, buttons: &mut Vec<String>) {
-    let on = enabled(game);
-    buttons.push(format!("Punchy preview: {}", if on { "ON" } else { "OFF" }));
-    buttons.push(format!("Animation speed: {:.1}", global_speed(game)));
-    buttons.push("Reload animations".into());
-    buttons.push(format!(
-        "Hand poses: {}",
-        if game.native_setting(ID, "hand_poses").as_deref() == Some("horizon") {
-            "Horizon"
-        } else {
-            "Punchy"
-        }
-    ));
-    for (key, label, default, ..) in ARM_SETTINGS {
-        buttons.push(format!("{label}: {:.3}", arm_number(game, key, default)));
-    }
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        load(&mut s);
-        buttons.push(s.error.clone().unwrap_or_else(|| s.status.clone()));
-    });
+// Small category pages use Horizon's existing touch-friendly mod settings UI.
+// They do not claim to implement Punchy's Mix Packs or resource-pack editor.
+thread_local! { static SETTINGS_PAGE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
+
+fn cycle_arm_setting(game: &Game<'_>, index: usize) {
+    let (key, _, default, step, min, max) = ARM_SETTINGS[index];
+    let value = arm_number(game, key, default) + step;
+    let value = if value > max + 1e-4 { min } else { value };
+    game.native_set_setting(ID, key, &format!("{value:.3}"));
 }
-pub(super) fn click(game: &Game<'_>, button: usize) {
-    match button {
-        0 => game.native_set_setting(ID, "enabled", if enabled(game) { "false" } else { "true" }),
+
+pub(super) fn settings(game: &Game<'_>, buttons: &mut Vec<String>) {
+    match SETTINGS_PAGE.with(|p| p.get()) {
         1 => {
+            buttons.push("< Back to Punchy".into());
+            buttons.push(format!("Punchy preview: {}", if enabled(game) { "ON" } else { "OFF" }));
+            buttons.push(format!("Animation speed: {:.1}", global_speed(game)));
+            buttons.push("Reload animations".into());
+            buttons.push(format!("Hand poses: {}", if game.native_setting(ID, "hand_poses").as_deref() == Some("horizon") { "Horizon" } else { "Punchy" }));
+            STATE.with(|s| {
+                let mut s = s.borrow_mut();
+                load(&mut s);
+                buttons.push(s.error.clone().unwrap_or_else(|| s.status.clone()));
+            });
+        }
+        2 => {
+            buttons.push("< Back to Punchy".into());
+            for (key, label, default, ..) in ARM_SETTINGS.iter().take(5) {
+                buttons.push(format!("{label}: {:.3}", arm_number(game, key, *default)));
+            }
+            buttons.push("Reset arm settings".into());
+        }
+        3 => {
+            buttons.push("< Back to Punchy".into());
+            buttons.push(format!("Item size: {:.3}", item_size(game)));
+            buttons.push("Reset item size".into());
+        }
+        _ => {
+            buttons.push("General >".into());
+            buttons.push("Arms and position >".into());
+            buttons.push("Items and world >".into());
+        }
+    }
+}
+
+pub(super) fn click(game: &Game<'_>, button: usize) {
+    let page = SETTINGS_PAGE.with(|p| p.get());
+    match (page, button) {
+        (0, 0..=2) => SETTINGS_PAGE.with(|p| p.set(button as u8 + 1)),
+        (1..=3, 0) => SETTINGS_PAGE.with(|p| p.set(0)),
+        (1, 1) => game.native_set_setting(ID, "enabled", if enabled(game) { "false" } else { "true" }),
+        (1, 2) => {
             let speed = global_speed(game);
-            game.native_set_setting(
-                ID,
-                "speed",
-                &if speed >= 5.5 {
-                    "0.5".into()
-                } else {
-                    format!("{:.1}", speed + 0.5)
-                },
-            );
+            game.native_set_setting(ID, "speed", &if speed >= 5.5 { "0.5".into() } else { format!("{:.1}", speed + 0.5) });
         }
-        2 => STATE.with(|s| *s.borrow_mut() = State::default()),
-        3 => game.native_set_setting(
-            ID,
-            "hand_poses",
-            if game.native_setting(ID, "hand_poses").as_deref() == Some("horizon") {
-                "punchy"
-            } else {
-                "horizon"
-            },
-        ),
-        4..=8 => {
-            let (key, _, default, step, min, max) = ARM_SETTINGS[button - 4];
-            let value = arm_number(game, key, default) + step;
-            let value = if value > max + 1e-4 { min } else { value };
-            game.native_set_setting(ID, key, &format!("{value:.3}"));
+        (1, 3) => STATE.with(|s| *s.borrow_mut() = State::default()),
+        (1, 4) => game.native_set_setting(ID, "hand_poses", if game.native_setting(ID, "hand_poses").as_deref() == Some("horizon") { "punchy" } else { "horizon" }),
+        (2, 1..=5) => cycle_arm_setting(game, button - 1),
+        (2, 6) => {
+            for (key, _, default, ..) in ARM_SETTINGS.iter().take(5) {
+                game.native_set_setting(ID, key, &format!("{default:.3}"));
+            }
         }
+        (3, 1) => cycle_arm_setting(game, 5),
+        (3, 2) => game.native_set_setting(ID, "item_size", "1.0"),
         _ => {}
     }
 }
