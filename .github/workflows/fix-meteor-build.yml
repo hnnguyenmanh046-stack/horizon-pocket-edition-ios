@@ -1,0 +1,82 @@
+name: Fix Meteor Lite iOS build
+
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/fix-meteor-build.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: fix-meteor-build-bikini
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - name: Borrow block names instead of moving them
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path('native-mods/meteor_lite/mixins/meteor_lite/runtime.rs')
+          text = path.read_text(encoding='utf-8')
+          changes = [
+              ('let name = facts.get(state).name;',
+               'let name = &facts.get(state).name;'),
+              ('let name = facts.get(game.world.block(x + dx, y, z + dz)).name;',
+               'let name = &facts.get(game.world.block(x + dx, y, z + dz)).name;'),
+          ]
+          for old, new in changes:
+              if text.count(new) == 1 and text.count(old) == 0:
+                  print('Already fixed:', new)
+              elif text.count(old) == 1 and text.count(new) == 0:
+                  text = text.replace(old, new, 1)
+                  print('Fixed:', old)
+              else:
+                  raise SystemExit('Unexpected source: cannot safely fix ' + old)
+          path.write_text(text, encoding='utf-8')
+          PY
+          git diff --check
+      - name: Commit and push fix
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add native-mods/meteor_lite/mixins/meteor_lite/runtime.rs
+          if git diff --cached --quiet; then
+            echo 'Already fixed.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Fix Meteor Lite block name borrowing'
+          git push origin HEAD:refs/heads/bikini
+      - name: Start iOS build with repository and catalog mods
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native-mods')
+          mods = sorted(p.name for p in root.iterdir()
+                        if p.is_dir() and (p / 'mixins' / p.name / 'horizon-mixin.toml').is_file())
+          if 'meteor_lite' not in mods or 'e4mc_lite' not in mods:
+              raise SystemExit('meteor_lite or e4mc_lite missing')
+          print(' '.join(mods))
+          PY
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'iOS build started. Check Actions > ios for the result and IPA artifact.'

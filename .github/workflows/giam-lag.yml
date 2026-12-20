@@ -1,0 +1,93 @@
+name: Giam lag Meteor ESP va e4mc
+
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/giam-lag.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: giam-lag-bikini
+  cancel-in-progress: false
+
+jobs:
+  optimize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Apply targeted optimizations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new, marker):
+              p = Path(path)
+              text = p.read_text(encoding='utf-8')
+              if marker in text:
+                  print(f'{path}: already applied')
+                  return
+              count = text.count(old)
+              if count != 1:
+                  raise SystemExit(f'{path}: expected one matching location, got {count}; stopping')
+              p.write_text(text.replace(old, new, 1), encoding='utf-8')
+
+          # The ESP scans the same block state many thousands of times. Cache
+          # its color for this scan only, including non-matches; the selection
+          # and refresh behavior remain unchanged.
+          replace_once(
+              'native-mods/meteor_lite/mixins/meteor_lite/runtime.rs',
+              '''        let up = radius.min(24);
+                  let mut found = Vec::new();
+                  for x in at[0] - radius..=at[0] + radius {''',
+              '''        let up = radius.min(24);
+                  let mut found = Vec::new();
+                  // Cache classification only within this scan; settings may change later.
+                  let mut state_colors = std::collections::HashMap::<u32, Option<u32>>::new();
+                  for x in at[0] - radius..=at[0] + radius {''',
+              'let mut state_colors = std::collections::HashMap::<u32, Option<u32>>::new();',
+          )
+          replace_once(
+              'native-mods/meteor_lite/mixins/meteor_lite/runtime.rs',
+              '                    if let Some(c) = want.color(&facts.get(state).name) {\n                        found.push(([x, y, z], c));\n                    }',
+              '                    let color = *state_colors.entry(state.0).or_insert_with(|| {\n                        want.color(&facts.get(state).name)\n                    });\n                    if let Some(c) = color {\n                        found.push(([x, y, z], c));\n                    }',
+              'let color = *state_colors.entry(state.0).or_insert_with(|| {',
+          )
+          # Only the local relay-to-LAN TCP leg: do not delay small writes to
+          # aggregate packets. This cannot reduce internet/relay propagation time.
+          replace_once(
+              'third_party/e4mc-client/src/lib.rs',
+              '''    let (mut read_half, mut write_half) = tokio::io::split(tcp);''',
+              '''    // Best effort: disable Nagle on the local relay-to-LAN TCP leg.
+              if let Err(error) = tcp.set_nodelay(true) {
+                  log::warn!("[e4mc] TCP_NODELAY: {error}");
+              }
+              let (mut read_half, mut write_half) = tokio::io::split(tcp);''',
+              'if let Err(error) = tcp.set_nodelay(true) {',
+          )
+          PY
+          git diff --check
+      - name: Test relay crate
+        run: cargo test -p e4mc-client --locked
+      - name: Commit the changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add native-mods/meteor_lite/mixins/meteor_lite/runtime.rs third_party/e4mc-client/src/lib.rs
+          if git diff --cached --quiet; then
+            echo 'Already applied; nothing to commit.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Reduce Meteor ESP scan work and relay TCP buffering'
+          git push origin HEAD:refs/heads/bikini
