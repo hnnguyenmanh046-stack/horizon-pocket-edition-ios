@@ -8,6 +8,8 @@
 use super::Game;
 use horizon_client::particles::ParticleOptions;
 use horizon_client::mobs::Species;
+use mod_api::{ModParticle, ParticleProvider, ParticleProviders};
+use std::sync::Arc;
 use std::sync::{Mutex, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub(super) const ID: &str = "subtle_effects";
@@ -47,6 +49,7 @@ pub(super) fn load_settings(game: &Game<'_>) {
     FIRE.store(flag(game, "fire", true), Ordering::Relaxed);
     LEAVES.store(flag(game, "leaves", true), Ordering::Relaxed);
     ON.store(flag(game, "on", true), Ordering::Relaxed);
+    *kept = Some(());
 }
 
 fn store(game: &mut Game<'_>) {
@@ -70,6 +73,44 @@ fn vietnamese() -> bool {
     horizon_client::lang::code().to_ascii_lowercase().starts_with("vi")
 }
 
+// Original textures need the companion resource pack. Motion is owned by
+// the engine's particle provider; no work is done per rendered frame here.
+struct SubtleParticle { kind: u8 }
+impl ParticleProvider for SubtleParticle {
+    fn tick(&self, p: &mut ModParticle) {
+        if p.age == 1 {
+            p.lifetime = match self.kind { 0 => 20, 1 => 28, _ => 100 };
+        }
+        let remaining = (p.lifetime - p.age).max(0) as f32;
+        match self.kind {
+            0 => { // Small drifting sprint/landing puff.
+                p.position[0] += p.velocity[0]; p.position[1] += p.velocity[1]; p.position[2] += p.velocity[2];
+                for v in &mut p.velocity { *v *= 0.90; }
+                p.size = 0.10 + p.age as f32 * 0.004;
+                p.rgba[3] = (remaining / 9.0).clamp(0.0, 1.0) * 0.8;
+            }
+            1 => { // A slow, twinkling item sparkle.
+                p.position[0] += p.velocity[0]; p.position[1] += p.velocity[1]; p.position[2] += p.velocity[2];
+                let pulse = ((p.age as f32 * 0.35).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+                p.size = 0.035 + 0.035 * pulse;
+                p.rgba[3] = (remaining / 8.0).clamp(0.0, 1.0) * pulse;
+            }
+            _ => { // A flat patch on the floor, growing then fading.
+                p.size = 0.25 + (p.age as f32 / 10.0).clamp(0.0, 1.0) * 0.12;
+                p.rgba[3] = (remaining / 25.0).clamp(0.0, 1.0) * 0.72;
+            }
+        }
+    }
+}
+pub(super) fn register_all(providers: &mut dyn ParticleProviders) {
+    for (name, kind) in [("subtle_effects:dust",0), ("subtle_effects:sparkle",1), ("subtle_effects:slime",2)] {
+        providers.register(name.into(), Arc::new(SubtleParticle { kind }));
+    }
+}
+fn custom_spawn(game: &mut Game<'_>, name: &str, p: [f64; 3], v: [f64; 3]) {
+    game.particles.create(&ParticleOptions::named(name), p, v);
+}
+
 // ---- the sampler --------------------------------------------------------------------
 
 /// The tick count and a small deterministic generator, so the details
@@ -87,6 +128,10 @@ fn rng() -> u32 {
 static PREV_FALL: Mutex<f64> = Mutex::new(0.0);
 
 fn spawn(game: &mut Game<'_>, ty: &str, p: [f64; 3], v: [f64; 3]) {
+    if ty.starts_with("subtle_effects:") {
+        custom_spawn(game, ty, p, v);
+        return;
+    }
     // The engine's own vanilla types go through `simple` (the type's vanilla
     // implementation); `named` is for a mod's sprite-set types only, and a
     // vanilla name has no sprite set of its own, so it used to spawn nothing.
@@ -174,6 +219,10 @@ pub(super) fn tick(game: &mut Game<'_>) {
         return;
     }
     load_settings(game);
+    if !ON.load(Ordering::Relaxed) {
+        *PREV_FALL.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
+        return;
+    }
     let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
     let (px, py, pz) = match game.player.as_ref() {
         Some(p) => (p.position.x, p.position.y, p.position.z),
@@ -185,25 +234,27 @@ pub(super) fn tick(game: &mut Game<'_>) {
     }
     game.player = player;
     mobs(game, n);
-    blocks(game, n, px as i32, py as i32, pz as i32);
+    dropped_sparkles(game, n, [px, py, pz]);
+    blocks(game, n, px.floor() as i32, py.floor() as i32, pz.floor() as i32);
 }
 
 /// The local player's own details: sprint dust, landing puffs, snoring Z
 /// clouds, and a thin smoke while burning.
 fn details(game: &mut Game<'_>, n: u32, p: &crate::motion::PlayerMotion, at: [f64; 3]) {
-    let speed2 = p.velocity.length_squared();
+    let speed2 = p.velocity.x * p.velocity.x + p.velocity.z * p.velocity.z;
 
     // Sprint dust at the heels, now and then, while sprinting fast.
     if DUST.load(Ordering::Relaxed)
         && p.sprinting
+        && p.ground.on_ground
         && speed2 > 0.03
         && n % 5 == 0
     {
-        spawn(
+        custom_spawn(
             game,
-            "minecraft:cloud",
-            [at[0], at[1] + 0.12, at[2]],
-            [0.0, 0.02, 0.0],
+            "subtle_effects:dust",
+            [at[0] - p.velocity.x * 0.65, at[1] + 0.12, at[2] - p.velocity.z * 0.65],
+            [-p.velocity.x * 0.08, 0.02, -p.velocity.z * 0.08],
         );
     }
 
@@ -216,14 +267,15 @@ fn details(game: &mut Game<'_>, n: u32, p: &crate::motion::PlayerMotion, at: [f6
     };
     if LANDING.load(Ordering::Relaxed)
         && fall < -0.55
+        && p.ground.on_ground
         && p.velocity.y.abs() < 0.08
         && !p.fall_flying
     {
-        for i in 0..4 {
-            let a = (i as f64) * 0.785 + 0.4;
-            spawn(
+        for i in 0..8 {
+            let a = (i as f64) * std::f64::consts::TAU / 8.0;
+            custom_spawn(
                 game,
-                "minecraft:cloud",
+                "subtle_effects:dust",
                 [at[0] + a.cos() * 0.45, at[1] + 0.1, at[2] + a.sin() * 0.45],
                 [a.cos() * 0.03, 0.01, a.sin() * 0.03],
             );
@@ -241,13 +293,29 @@ fn details(game: &mut Game<'_>, n: u32, p: &crate::motion::PlayerMotion, at: [f6
     }
 
     // Burning: thin smoke off the body, vanilla shows the flames itself.
-    if p.fire_ticks > 0 && n % 10 == 0 {
+    if BURNING.load(Ordering::Relaxed) && p.fire_ticks > 0 && n % 10 == 0 {
         spawn(
             game,
             "minecraft:smoke",
             [at[0], at[1] + 1.4, at[2]],
             [0.0, 0.03, 0.0],
         );
+    }
+}
+
+// At most six nearby item sparkles on any tick, to cap iPhone work.
+fn dropped_sparkles(game: &mut Game<'_>, n: u32, player: [f64; 3]) {
+    if !SPARKLE.load(Ordering::Relaxed) { return; }
+    let positions: Vec<[f64; 3]> = game.dropped.iter()
+        .filter(|it| n.wrapping_add(it.id) % 16 == 0)
+        .filter(|it| {
+            let dx = it.position.x - player[0]; let dy = it.position.y - player[1]; let dz = it.position.z - player[2];
+            dx * dx + dy * dy + dz * dz <= 144.0
+        })
+        .take(6).map(|it| [it.position.x, it.position.y + 0.22, it.position.z]).collect();
+    for at in positions {
+        let r = rng();
+        custom_spawn(game, "subtle_effects:sparkle", [at[0] + (r % 9) as f64 * 0.035 - 0.14, at[1], at[2] + ((r >> 8) % 9) as f64 * 0.035 - 0.14], [0.0, 0.009, 0.0]);
     }
 }
 
@@ -288,10 +356,11 @@ fn mobs(game: &mut Game<'_>, n: u32) {
 
         if SLIME.load(Ordering::Relaxed)
             && moved
+            && m.on_ground
             && m.kind.id.contains("slime")
-            && (n + id) % 8 == 0
+            && n.wrapping_add(id) % 8 == 0
         {
-            adds.push(("minecraft:item_slime".into(), [at.x, at.y + 0.06, at.z], [0.0, 0.01, 0.0]));
+            adds.push(("subtle_effects:slime".into(), [at.x, at.y + 0.018, at.z], [0.0, 0.0, 0.0]));
         }
 
         // A hard landing, seen as a big drop since the last tick onto the
@@ -312,7 +381,7 @@ fn mobs(game: &mut Game<'_>, n: u32) {
 /// The world cells: sparkles off the glow blocks, sparks off the fire ones.
 /// Twelve cells a frame over the box, a full sweep every few seconds.
 fn blocks(game: &mut Game<'_>, n: u32, px: i32, py: i32, pz: i32) {
-    if !SPARKLE.load(Ordering::Relaxed) && !FIRE.load(Ordering::Relaxed) {
+    if !SPARKLE.load(Ordering::Relaxed) && !FIRE.load(Ordering::Relaxed) && !LEAVES.load(Ordering::Relaxed) {
         return;
     }
     for _ in 0..12 {

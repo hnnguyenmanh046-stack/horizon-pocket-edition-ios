@@ -1853,6 +1853,10 @@ impl ParticleEngine {
             let mut r = LegacyRandom::new(seed);
             let mut q = Particle::moving(&mut r, ParticleType::Smoke, p, v);
             q.ty = ParticleType::Smoke;
+            // Subtle Effects' slime splat is a floor decal, not a camera-facing puff.
+            if name.as_ref() == "subtle_effects:slime" {
+                q.orientation = polytone_gpu::Orientation::Flat;
+            }
             q.gravity = 0.0;
             q.rgba = [1.0; 4];
             q.lifetime = 20 + r.next_int_bound(20).unwrap_or(0);

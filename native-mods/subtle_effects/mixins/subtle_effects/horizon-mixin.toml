@@ -62,3 +62,12 @@ bindings = [
   { name = "mod_id", ty = "&str", value = "mod_id" },
   { name = "button", ty = "usize", value = "button" },
 ]
+
+[[injection]]
+id = "providers"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_register_particle_providers"
+helper = "register.rs"
+bindings = [
+  { name = "providers", ty = "&mut dyn mod_api::ParticleProviders", value = "&mut *providers" },
+]
