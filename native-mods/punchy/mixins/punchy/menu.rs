@@ -1,5 +1,5 @@
-//! Simplified touch-friendly Punchy-style menu. It exposes only implemented
-//! settings; Mix Packs, animated character previews and search are not present.
+// Simplified touch-friendly Punchy-style menu. It exposes only implemented
+// settings; Mix Packs, animated character previews and search are not present.
 use std::cell::Cell;
 use crate::game::Game;
 use crate::game::punchy;
