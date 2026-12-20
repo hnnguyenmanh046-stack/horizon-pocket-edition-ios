@@ -1,0 +1,155 @@
+name: Punchy menu and e4mc LAN fix
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/punchy-e4mc-fix.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: punchy-e4mc-fix-bikini
+  cancel-in-progress: false
+jobs:
+  menu-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply and test Punchy menu
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/punchy-menu.patch"
+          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
+          NF8kxMPWvwHBgLIzvyEAAA==
+          PATCH
+          if git apply --check "$RUNNER_TEMP/punchy-menu.patch"; then
+            git apply "$RUNNER_TEMP/punchy-menu.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/punchy-menu.patch"; then
+            echo 'Menu already applied.'
+          else
+            echo '::error::Punchy source changed; patch was not applied.'
+            exit 1
+          fi
+          git diff --check
+          base64 -d <<'TEST' | gzip -d > "$RUNNER_TEMP/menu-test.rs"
+          H4sIAAAAAAAC/5VUXW+bMBR9z69wmZSBRslHP1aZJA9dp20v3aRKfYki5MINoBLDsFmzIv77rjFuvlUtSqzYvpx7zr2HC2sJJSdh
+          ySQQAdmSMEGSvExfcx6EWQpc+r2ieiKrPCJJFZGaqJ2QZRVK8r2KbpkMk+70JY1kQpcXY7fdJpDGiVR70pCmpxBitgJS9wh+KoEJ
+          qwJKShGXUoPlt7cmJWcy/QNBkufPYjf3fXvzEJYA/DGFl8lHNtMBaUT7H5mKczUMpqJzpOGPF+1JCaHUB5eLlprJ2EF/Q5YKrkuY
+          F8AhokIiyxCyjNIvuE6e8jybaaUhyzJxEFCJ9BW6iCJhXOYrHbNi5bPS/Usf3jHJJoqx7cw6MumqyDoawawrmCG55KYqWKBAtAUI
+          FEe7v6pk20Q3oH3U4pzPFElSqzNPy/AESBtlguOrtXkX2u6rpxHqZyHTnE8UMFJKl2QbNUZUp37IV2BbRcXD5K/lNJAJqO9zDs37
+          adBsuYBDCQfclwxRnVOAyzTLNGMFoMCMr3DftRz/VRdjpz6FIWEtT2IoUgZq3EHhqupsEJsdB+tqbPVwy/iqw/4OizDnQpIfd22e
+          qSmlv88UCxHgT6Y8FkHBYrCRyM0RSSYI7/vGT25eSa3rEcLJgywxYObUeOqhcuCRPbduWfhseSna03Zc6+uaoSHBHCwc/yARzorw
+          2Y63siAj9QI4dey170fbPfO/9cunkbNdsQ/zgslkag0StNEAy1QOtP5zbZGB7s85VlV0N4NVuk75Zge88kphLY50IFCXfpdIgpAL
+          RVsZSwQlioZSBK0Ioa0obGevaduziNL9+bPpUQaSqOrGU1WL+vj4oJTDS2dm9+j80BFDx31vdjTb9niTSulmJsSO/8bqSRl5ahxd
+          65l9eTP0hm43sMfXuGkO9eguTPeF1zhvLayz5XaTdvRZgV3hsnD1qB16Ln5VEleBL04x1n2w+7Hbf6Pq9nVe55BQyDiWC6JpW0Z/
+          F6soQYgWSj/vDjWoeQhLwgR6TJ7ZmyN9EsDvs12nuqOt9BrPa9VO55fXF6h2dIVq/5vBTrhUL5Bpl6F2Fu9M2I5F02t6/wDXq3q3
+          ugcAAA==
+          TEST
+          python3 - "$RUNNER_TEMP/menu-test.rs" "$GITHUB_WORKSPACE" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          p.write_text(p.read_text().replace('/home/user/punchy-screen', sys.argv[2]))
+          PY
+          rustc --edition 2021 --test "$RUNNER_TEMP/menu-test.rs" -o "$RUNNER_TEMP/menu-test"
+          "$RUNNER_TEMP/menu-test"
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs')
+          text = path.read_text(encoding='utf-8')
+          old = 'let port = game.lan.as_ref().map(|host| host.settings.port).unwrap_or(0);'
+          new = 'let port = game.lan_port().unwrap_or(0);'
+          if text.count(old) == 1 and text.count(new) == 0:
+              path.write_text(text.replace(old, new, 1), encoding='utf-8')
+          elif text.count(new) == 1 and text.count(old) == 0:
+              print('e4mc LAN port fix already applied')
+          else:
+              raise SystemExit('e4mc source differs: cannot safely patch')
+          PY
+          base64 -d <<'E4MCTEST' | gzip -d > "$RUNNER_TEMP/e4mc-test.rs"
+          H4sIAAAAAAAC/61UXU/bMBR9z68wRSq2SNOVAQ9uqbTB2BtMq7QXhCI3uU0jEruyHQoK+e+7dtIPOrS97CVy7r22zzn3XMOLBS1J
+          ooUFYqBYEGEInJdJnBQ5SDsOKoMJm3JuXmXCef1FJyERVpW5//OLr0oVIbnXKehcZk0zDo4f3PoZ6HWhJIQ3MK8y9khW1RwP01Vi
+          ybWSizyrXWSltOXV6LIJ8nJVdBniUwtJJKzppiKM+RzvYoPpDLHW/uNyTdP87UqQVUm+PSMfUs+WQkNap6oUueQz6xGHd8rmCdQl
+          GCMy2IbxKIPFGoRRu+JbkRcYPShugj12/pZaFIiH7zTqCPrklp+xQlua8JZ2uOCo8CR9leRWUo+Znc5Apqcz1H+6Yb5oU5y/p7NQ
+          uhT2iPacKIO6iVwroyKXT70wiVyQNWzsTzjExrkTGtEDaxqyxaZWtO98wWr3jfyuCMMa6EIUBsJN1zn/CYV4gZRtd+tKSsx0Bwym
+          rnX7xxRKpPSD/U1QqpRkokSRgn3PfMfQ5ERMax9sHeoNEbZdFnPsyy6Q5hoSy+9XNldygvaZ+nAuLWTO8OkfqWQpLP8FyaTt6TT0
+          F5VCP4Hmfgq6Nf+xFBK1uxFWTPonglA2JU1AfH9bmPGU1BslpLBIOF7nMlXrD/RoqTQH5Uq2pej6PirwbkdHdrulEDJ2/d0evket
+          3bGjHSlNfagViB3e61Sg/bKy/kUILbzYFkAHFtPRqjJL6jKRVbFaS0gpY+PGaXD8sBJ2edUbLlUJQ3w/9NDZcOA9acHYIRrD5iVE
+          2vTaAXX99q9OkVsYB26YXeGjA7XDHTuSGtQKZAxlbk2Mlo1FmmqcRMrQKwVY4nBnV849nLtO1J1PnLXDjUf8T+ePO/dc7JlihrDp
+          +eez0ScWekM8Q3L08Bj+wwb46pH21i0TzvFVeWqlzBjmhUE1cD6zVkQs0ZRFQr7SN/NmokRJi2Nsuvn1GHYjzM8uLi4veoy5k7K9
+          fl45BuN/3f1ux5bjiI3/P+jRx6Cb4DcD32gcbwYAAA==
+          E4MCTEST
+          python3 - "$RUNNER_TEMP/e4mc-test.rs" "$GITHUB_WORKSPACE" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          source = sys.argv[2] + '/native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs'
+          p.write_text(p.read_text().replace('/home/user/e4mc-port-test/runtime.rs', source))
+          PY
+          rustc --edition 2021 --test "$RUNNER_TEMP/e4mc-test.rs" -o "$RUNNER_TEMP/e4mc-test"
+          "$RUNNER_TEMP/e4mc-test" --test-threads=1
+          git diff --check
+          git add native-mods/punchy/mixins/punchy/runtime.rs native-mods/punchy/mixins/punchy/horizon-mixin.toml native-mods/punchy/mixins/punchy/menu.rs native-mods/punchy/mixins/punchy/menu_screen.rs native-mods/punchy/mixins/punchy/menu_mouse.rs native-mods/e4mc_lite/mixins/e4mc_lite/runtime.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Add Punchy menu and fix e4mc LAN detection'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native-mods')
+          mods = sorted(p.name for p in root.iterdir() if p.is_dir() and (p / 'mixins' / p.name / 'horizon-mixin.toml').is_file())
+          if 'punchy' not in mods:
+              raise SystemExit('punchy is missing')
+          print(' '.join(mods))
+          PY
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for build status and the IPA artifact.'
