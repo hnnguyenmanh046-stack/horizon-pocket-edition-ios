@@ -82,7 +82,7 @@ impl Share {
         let stop = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let (stop2, done2) = (stop.clone(), done.clone());
-        std::thread::Builder::new()
+        let spawn_result = std::thread::Builder::new()
             .name("e4mc-share".into())
             .spawn(move || {
                 let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -100,8 +100,11 @@ impl Share {
                 runtime.block_on(session(config, on_event, stop2));
                 runtime.shutdown_timeout(Duration::from_secs(2));
                 done2.store(true, Ordering::Relaxed);
-            })
-            .ok();
+            });
+        if let Err(error) = spawn_result {
+            log::error!("[e4mc] could not start thread: {error}");
+            done.store(true, Ordering::Relaxed);
+        }
         Share { stop, done }
     }
 
@@ -232,7 +235,10 @@ async fn session(
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
     stop: Arc<AtomicBool>,
 ) {
-    let result = run_session(&config, &on_event, &stop).await;
+    let result = tokio::select! {
+        result = run_session(&config, &on_event, &stop) => result,
+        _ = stopped(&stop) => Ok("stopped".to_owned()),
+    };
     match result {
         Ok(reason) => on_event(Event::Closed { reason }),
         Err(e) => on_event(Event::Failed { message: e }),
@@ -290,7 +296,8 @@ async fn run_session(
             .next()
             .ok_or_else(|| format!("resolve {host}: no address"))?
     };
-    let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().unwrap())
+    let bind = if addr.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let mut endpoint = quinn::Endpoint::client(bind.parse().unwrap())
         .map_err(|e| format!("udp: {e}"))?;
     endpoint.set_default_client_config(client_config()?);
     let connect = endpoint
@@ -305,22 +312,21 @@ async fn run_session(
     write_msg(&mut send, &Serverbound::ProbeCapabilities)
         .await
         .map_err(|e| format!("probe: {e}"))?;
-    let mut assigned = false;
-    let domain = loop {
-        match read_msg(&mut recv).await {
-            Ok(Clientbound::HasCapabilities { .. }) => {
-                write_msg(&mut send, &Serverbound::RequestDomainAssignment)
-                    .await
-                    .map_err(|e| format!("assign: {e}"))?;
-                assigned = true;
-            }
-            Ok(Clientbound::DomainAssignmentComplete { domain }) => break domain,
-            Ok(other) => log::debug!("[e4mc] control: {other:?}"),
-            Err(e) => {
-                return Err(if assigned { format!("control: {e}") } else { format!("probe: {e}") })
+    // Match the upstream client: request the domain immediately, without
+    // depending on a capabilities reply from older or nonstandard relays.
+    write_msg(&mut send, &Serverbound::RequestDomainAssignment)
+        .await
+        .map_err(|e| format!("assign: {e}"))?;
+    let domain = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match read_msg(&mut recv).await {
+                Ok(Clientbound::DomainAssignmentComplete { domain }) => break Ok(domain),
+                Ok(Clientbound::RequestMessageBroadcast { message }) => on_event(Event::Notice { message }),
+                Ok(other) => log::debug!("[e4mc] control: {other:?}"),
+                Err(e) => break Err(format!("control: {e}")),
             }
         }
-    };
+    }).await.map_err(|_| "relay did not assign a domain within 30 seconds".to_owned())??;
     log::info!("[e4mc] domain {domain}");
     on_event(Event::Shared {
         domain: domain.clone(),
@@ -408,4 +414,27 @@ async fn guest(send: quinn::SendStream, mut recv: quinn::RecvStream, lan_port: u
         let _ = send.finish();
     };
     let _ = tokio::join!(to_lan, to_guest);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_messages_match_e4mc_protocol() {
+        assert_eq!(serde_json::to_string(&Serverbound::ProbeCapabilities).unwrap(),
+                   r#"{"kind":"probe_capabilities"}"#);
+        assert_eq!(serde_json::to_string(&Serverbound::RequestDomainAssignment).unwrap(),
+                   r#"{"kind":"request_domain_assignment"}"#);
+        assert!(matches!(serde_json::from_str::<Clientbound>(
+            r#"{"kind":"domain_assignment_complete","domain":"example.e4mc.link"}"#
+        ).unwrap(), Clientbound::DomainAssignmentComplete { domain } if domain == "example.e4mc.link"));
+    }
+
+    #[test]
+    fn minecraft_varint_length_encoding() {
+        let mut frame = Vec::new();
+        write_varint(&mut frame, 300);
+        assert_eq!(frame, [0xac, 0x02]);
+    }
 }
