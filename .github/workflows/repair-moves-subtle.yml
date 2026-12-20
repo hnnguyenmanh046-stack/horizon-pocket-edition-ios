@@ -1,0 +1,115 @@
+name: Repair Flow Moves and Subtle dust
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/repair-moves-subtle.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: repair-moves-subtle-bikini
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply targeted fixes and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/repair.patch"
+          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
+          PATCH
+          if git apply --check "$RUNNER_TEMP/repair.patch"; then
+            git apply "$RUNNER_TEMP/repair.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/repair.patch"; then
+            echo 'Fix already applied.'
+          else
+            echo '::error::Source has changed; patch was not applied.'
+            exit 1
+          fi
+          base64 -d <<'TEST' | gzip -d > "$RUNNER_TEMP/template.rs"
+          H4sIAAAAAAAC/8VW226rOBR9z1e4HekIUuIY0pxpoVQ6HzDS0USalyhCFExqhQCDnWQ6Ef9+9jaXQC6VOi+DqhTsfVl7eV+8k5xI
+          Fbuu/Mgi1/1RRt5IqnIXKfJHHv8MSyWilJMjCdfcFTPHSkXCldjWH0UuhRJ55i6T74/ebGXteZpHQn10C1L8y90ERMv1WwirM8d7
+          XJFqpMpQKNLa/1nmexHz0iULnsUPC8ACLpOMwO7G+CZ5mliF+227G6AyvZuGZK1e8rWQipeGVtVmshCwL1QpsjWYhHhf4o/sQv9V
+          226I+FNbKT+Mv3j0UqvivtgW6RXHSV52GuR4A0SLIPgEwRFFKaPFTr4bmVl1eBa7NwWCp7PZiCx2ye4JIF8FpTGda40IPEOKSeGS
+          C5IbSXxEQgoKiUB8n9i9dXwK2mYG8ck2VNG7DpUiNoDIiP9KHGaBHr48WSTAF5sxUnmdoap7S7kC4rahyIAmsGj07E9qFCbdhv8Y
+          zCQhkA551eleeB8A1UiOZDoli22YpiQuRaLQiSzgSNQ0DbMYP4tdktCBZh1mm/NLtiIPPiy0OQ8LXn/fPt+3h/vO+b6z8i784cnt
+          icjqczkJQwTjPRn7hNFn5vWIOwHF0iMoYDPy0BxcTRUZwypjj94VLazT5WyFlJ/4n5JnykwapeG2MEAVjhG+tZmnoZEhELvj+geR
+          aX6wiDqIbJOiTaH4FjgPy03K/3+eMd+KXSqRMcO4IGs2N4HPzKhjngOf8HtBiPfZKbBZrYb/x7WvL/D/dJ3/K2aGJxD0TiBJQwhS
+          F0cOdf/OYSXPS4usy/yAbmApI0mI6U8/C8XBSIYkTaGUb6WI7XwhUGd+y8zvzq1A67dqVI167TaA4jaKti03je1ap5Vti8NaM3A+
+          WLqjmlh2S+Ne6sYZ8CThkZJuvJPq3mKmRS62mmy+t+yruyk0r3vLMVe9jtQBpN2YQAQUOlFugBUYD66b8YNxtemTymySDoMf/bZU
+          XKoVdnVEGSR5CkUnA8B1yII2/w3ziNke+kOTRz1FWOXhpm42fm8MHHH+26fpb7Pe8Gd0OPsncHCO1fw0dwA8y/oOYFO4AlReSOvJ
+          o12ZXiglL9Ud1l6v8h/QiEnDN2mYLzafPF8XtFeTW4IB//uuNzwsB8q06jOljyWIcy6DLFfBNt/zTxly/gtDNrUcas1onyVGLf33
+          JYKacFrL1snyrYBhxJ5F3OZcgJkmm2DRS+l3V509j+6WYHNQTRpKOXBUwgUl5dAYrdmZF+CKF3Cb45kK3kAkDiKIfNNyu+a+zRzK
+          cHLjQp7GgVTAJSyz0zKkfrMMGhMDfzpJcwy9YWrTuZasfYRn+tDNuG9ovVbAnD72W4xl015SofxE9/Yulb73tjs4PRS15Cv0uZ6g
+          9thJI9L5Ofqeizly9wuppyKjiwsAAA==
+          TEST
+          python3 - "$RUNNER_TEMP/template.rs" "$RUNNER_TEMP/test.rs" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1]); t=p.read_text()
+          s=Path('native-mods/subtle_effects/mixins/subtle_effects/runtime.rs').read_text()
+          code=s[s.index('struct SubtleParticle {'):s.index('fn custom_spawn(')].replace('pub(super) fn register_all','fn register_all')
+          Path(sys.argv[2]).write_text(t[:t.index('struct SubtleParticle {')] + code + t[t.index('#[test] fn dust_follows_spawn_velocity'):])
+          assert 'speed2 > 0.0036' in s
+          r=Path('crates/horizon-client-render/src/particles.rs').read_text()
+          assert 'q.velocity = v;' in r[r.index('if name.as_ref().starts_with("subtle_effects:")'):][:400]
+          f=Path('native-mods/flow_moves/mixins/flow_moves/runtime.rs').read_text()
+          assert 'age - self.blend_at' in f and 's.blend_at = age;' in f
+          PY
+          rustc --edition 2021 --test "$RUNNER_TEMP/test.rs" -o "$RUNNER_TEMP/test"
+          "$RUNNER_TEMP/test"
+          git diff --check
+          git add crates/horizon-client-render/src/particles.rs native-mods/flow_moves/mixins/flow_moves/runtime.rs native-mods/subtle_effects/mixins/subtle_effects/runtime.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Fix Subtle dust motion and Flow Moves blending'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          from pathlib import Path
+          mods=sorted(p.name for p in Path('native-mods').iterdir() if p.is_dir() and (p/'mixins'/p.name/'horizon-mixin.toml').is_file())
+          if not {'flow_moves','subtle_effects'}.issubset(mods):
+              raise SystemExit('Flow Moves or Subtle Effects missing')
+          print(' '.join(mods))
+          PY
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check the ios workflow for the build result.'
