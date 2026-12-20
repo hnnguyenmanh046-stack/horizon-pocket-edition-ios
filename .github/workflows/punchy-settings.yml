@@ -1,0 +1,109 @@
+name: Punchy settings categories
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/punchy-settings.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: punchy-settings-bikini
+  cancel-in-progress: false
+jobs:
+  fix-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - name: Apply settings update
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/punchy.patch"
+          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
+          PATCH
+          if git apply --check "$RUNNER_TEMP/punchy.patch"; then
+            git apply "$RUNNER_TEMP/punchy.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/punchy.patch"; then
+            echo 'Already applied.'
+          else
+            echo '::error::Punchy source has changed; patch was not applied.'
+            exit 1
+          fi
+          git diff --check
+          base64 -d <<'TEST' | gzip -d > "$RUNNER_TEMP/settings-test.rs"
+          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
+          TEST
+          rustc --edition 2021 --test "$RUNNER_TEMP/settings-test.rs" -o "$RUNNER_TEMP/settings-test"
+          "$RUNNER_TEMP/settings-test"
+          git add native-mods/punchy/mixins/punchy/runtime.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Organize Punchy settings and fix item size'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PY'
+          from pathlib import Path
+          root = Path('native-mods')
+          mods = sorted(p.name for p in root.iterdir() if p.is_dir() and (p / 'mixins' / p.name / 'horizon-mixin.toml').is_file())
+          if 'punchy' not in mods:
+              raise SystemExit('punchy is missing')
+          print(' '.join(mods))
+          PY
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for the build and IPA artifact.'
