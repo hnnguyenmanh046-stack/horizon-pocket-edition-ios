@@ -1,6 +1,6 @@
 [mod]
 id = "fair_freecam"
-version = "1.2.3"
+version = "1.2.4"
 priority = 100
 
 # The commit it was tested on. Besides Horizon's native hook points it hooks

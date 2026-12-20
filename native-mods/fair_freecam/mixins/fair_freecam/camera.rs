@@ -20,11 +20,15 @@ fn freecam_camera(
     }
     let playing = game.native_playing();
     let held = |k: K| playing && game.keys.contains(&k);
+    // The move vector is the touch joystick's filtered analog input on a phone,
+    // and the controller stick on other devices. Keyboard remains the fallback.
+    let stick = if playing { game.pad_move() } else { None };
     let input = fc::Input {
         forward: held(K::KeyW),
         back: held(K::KeyS),
         left: held(K::KeyA),
         right: held(K::KeyD),
+        stick,
         up: held(K::Space) && fc::seen_held(0),
         down: held(K::ShiftLeft) && fc::seen_held(1),
         fast: held(K::ControlLeft) && fc::seen_held(2),

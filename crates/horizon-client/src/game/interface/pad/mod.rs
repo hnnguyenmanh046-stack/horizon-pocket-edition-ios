@@ -889,7 +889,9 @@ impl Game<'_> {
 
     /// The left stick as the move vector, while playing. Controllers off leave the touch
     /// controls' stick, which plays through the pad.
-    pub(super) fn pad_move(&self) -> Option<[f32; 2]> {
+    // Fair Freecam reads the same filtered analog move vector as player movement.
+    // Keep it visible to the game module so its camera hook can consume touch/controller input.
+    pub(in crate::game) fn pad_move(&self) -> Option<[f32; 2]> {
         let settings = &self.settings.controller;
         if self.pad_in_menu()
             || !self.pad_focused()

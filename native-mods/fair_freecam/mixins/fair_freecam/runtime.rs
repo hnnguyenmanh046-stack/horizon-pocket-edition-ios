@@ -1,7 +1,8 @@
 // Fair Freecam for Horizon: press the key (I by default) to leave your body and
 // fly the camera freely while your player stays where it is. Press it again
-// to snap back. WASD moves, Space goes up, Shift down, Ctrl flies faster,
-// and the mouse wheel changes the speed while flying. In fair play mode the
+// to snap back. WASD or the touch/controller stick moves. Space goes up,
+// Shift down, Ctrl flies faster, and the mouse wheel changes the speed while
+// flying. In fair play mode the
 // camera can't pass through blocks, so it sees only what you could reach.
 //
 // This file is both the mod's Cargo library (its tests) and the module the
@@ -12,9 +13,9 @@ use std::time::Instant;
 
 /// The mod's id: its settings folder and its key's line.
 pub const ID: &str = "fair_freecam";
-pub const VERSION: &str = "1.2.2";
+pub const VERSION: &str = "1.2.4";
 pub const DESCRIPTION: &str =
-    "Press a key to fly the camera freely while your player stays put, with an optional fair play mode.";
+    "Fly the camera freely with the keyboard or touch/controller stick while your player stays put, with an optional fair play mode.";
 /// The key's name, and its default.
 pub const KEY: &str = "toggle";
 pub const DEFAULT_KEY: &str = "key.keyboard.i";
@@ -114,13 +115,15 @@ impl Settings {
     }
 }
 
-/// The movement keys held this frame.
+/// The movement held this frame. `stick` is Horizon's filtered analog vector,
+/// ordered as `[left, forward]`; keys remain available for keyboard controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Input {
     pub forward: bool,
     pub back: bool,
     pub left: bool,
     pub right: bool,
+    pub stick: Option<[f32; 2]>,
     pub up: bool,
     pub down: bool,
     pub fast: bool,
@@ -269,19 +272,41 @@ fn advance(
     // Minecraft's axes: yaw 0 looks south (+z), 90 west (-x); pitch 90 looks down.
     let forward = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
     let right = [-yaw.cos(), 0.0, -yaw.sin()];
-    let (f, r, u) = (
-        axis(input.forward, input.back),
-        axis(input.right, input.left),
-        axis(input.up, input.down),
-    );
+    // The touch/controller vector is `[left, forward]`; the camera basis
+    // uses a positive right axis, so the stick X direction changes sign.
+    let (f, r) = match input.stick {
+        Some([left, forward]) => (f64::from(forward), -f64::from(left)),
+        None => (axis(input.forward, input.back), axis(input.right, input.left)),
+    };
+    let u = axis(input.up, input.down);
     let mut wish = [
         forward[0] * f + right[0] * r,
         forward[1] * f + u,
         forward[2] * f + right[2] * r,
     ];
     let length = wish.iter().map(|v| v * v).sum::<f64>().sqrt();
+    // Keyboard directions keep their old unit speed. An analog stick keeps
+    // its tilt magnitude, while vertical keys still give a full-speed axis.
+    let target_length = match input.stick {
+        Some([left, forward]) => {
+            let stick_length = f64::from(left.hypot(forward)).clamp(0.0, 1.0);
+            if input.up || input.down {
+                1.0
+            } else {
+                stick_length
+            }
+        }
+        None => {
+            if length > 1e-9 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+    };
     if length > 1e-9 {
-        wish = wish.map(|v| v / length);
+        let scale = target_length / length;
+        wish = wish.map(|v| v * scale);
     }
     let speed = f64::from(settings.speed)
         * f64::from(c.boost)
@@ -429,6 +454,50 @@ mod tests {
         let mut c = cam(45.0, -30.0);
         fly(&mut c, Input { up: true, ..Input::default() }, 1.0);
         assert!(c.position[1] > 5.0 && c.position[0].abs() < 1e-6);
+    }
+
+    #[test]
+    fn analog_stick_moves_freecam_and_preserves_tilt() {
+        let mut forward = cam(0.0, 0.0);
+        fly(
+            &mut forward,
+            Input {
+                stick: Some([0.0, 0.5]),
+                ..Input::default()
+            },
+            2.0,
+        );
+        assert!(
+            (forward.velocity[2] - 5.0).abs() < 0.1,
+            "{:?}",
+            forward.velocity
+        );
+        assert!(forward.position[2] > 5.0 && forward.position[2] < 10.0);
+
+        // The controller/touch vector is `[left, forward]`: positive X strafes left.
+        let mut left = cam(0.0, 0.0);
+        fly(
+            &mut left,
+            Input {
+                stick: Some([0.5, 0.0]),
+                ..Input::default()
+            },
+            2.0,
+        );
+        assert!(left.position[0] > 0.0, "{:?}", left.position);
+
+        // A full diagonal stick remains capped at the configured speed.
+        let mut diagonal = cam(0.0, 0.0);
+        fly(
+            &mut diagonal,
+            Input {
+                stick: Some([0.6, 0.8]),
+                ..Input::default()
+            },
+            2.0,
+        );
+        let speed = diagonal.velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+        assert!((speed - 10.0).abs() < 0.1, "{speed}");
     }
 
     #[test]
