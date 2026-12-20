@@ -12,7 +12,7 @@
 
 pub const ID: &str = "goodplace";
 pub const NAME: &str = "Good Place";
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.5.0";
 pub const DESCRIPTION: &str =
     "Placed blocks pop in. Animations are JSON files in goodplace/placement_animations.";
 
@@ -582,7 +582,7 @@ pub fn pose_with(m: &Motion, age: f64, v: [f64; 3], cover: bool) -> [f64; 3] {
 /// The block models the pop draws with their real textures: plain cubes whose model file
 /// is named like the block. Registered with the game when resources load (a model the pack
 /// lacks is only a log line); any other block pops as a flat colour copy.
-pub const MODELS: &[&str] = &[
+const CUBES: &[&str] = &[
     "stone", "granite", "polished_granite", "diorite", "polished_diorite", "andesite",
     "polished_andesite", "deepslate", "cobbled_deepslate", "polished_deepslate",
     "deepslate_bricks", "deepslate_tiles", "calcite", "tuff", "dripstone_block", "dirt",
@@ -617,15 +617,101 @@ pub const MODELS: &[&str] = &[
     "brown_terracotta", "green_terracotta", "red_terracotta", "black_terracotta",
 ];
 
+const WOODS: [&str; 9] = [
+    "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak",
+];
+
+/// Stone-like materials whose `<x>_stairs` and `<x>_slab` models exist.
+const STEPS: &[&str] = &[
+    "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak",
+    "bamboo", "crimson", "warped", "stone", "cobblestone", "mossy_cobblestone", "stone_brick",
+    "mossy_stone_brick", "andesite", "polished_andesite", "diorite", "polished_diorite",
+    "granite", "polished_granite", "sandstone", "smooth_sandstone", "red_sandstone",
+    "smooth_red_sandstone", "brick", "mud_brick", "nether_brick", "red_nether_brick", "quartz",
+    "smooth_quartz", "purpur", "prismarine", "prismarine_brick", "dark_prismarine", "blackstone",
+    "polished_blackstone", "polished_blackstone_brick", "end_stone_brick", "cobbled_deepslate",
+    "polished_deepslate", "deepslate_brick", "deepslate_tile", "cut_copper",
+    "exposed_cut_copper", "weathered_cut_copper", "oxidized_cut_copper", "tuff", "polished_tuff",
+    "tuff_brick", "resin_brick",
+];
+
+const MORE_CUBES: &[&str] = &[
+    "basalt", "smooth_basalt", "polished_basalt", "honeycomb_block", "hay_block", "melon",
+    "pumpkin", "gilded_blackstone", "chiseled_nether_bricks", "cracked_nether_bricks",
+    "chiseled_polished_blackstone", "cracked_polished_blackstone_bricks", "chiseled_deepslate",
+    "cracked_deepslate_bricks", "cracked_deepslate_tiles", "chiseled_sandstone",
+    "chiseled_red_sandstone", "chiseled_quartz_block", "quartz_pillar", "purpur_pillar",
+    "cut_copper", "exposed_copper", "weathered_copper", "oxidized_copper", "exposed_cut_copper",
+    "weathered_cut_copper", "oxidized_cut_copper", "chiseled_copper", "copper_grate", "lodestone",
+    "target", "sculk", "tuff_bricks", "polished_tuff", "chiseled_tuff", "chiseled_tuff_bricks",
+    "resin_block", "resin_bricks", "chiseled_resin_bricks", "smithing_table", "fletching_table",
+    "cartography_table", "loom", "note_block", "jukebox", "redstone_lamp", "dried_kelp_block",
+    "packed_mud", "budding_amethyst", "ancient_debris", "bamboo_block", "stripped_bamboo_block",
+    "pale_oak_planks", "exposed_copper", "waxed_copper_block", "cracked_stone_bricks",
+    "dark_oak_planks", "composter", "barrel", "furnace", "blast_furnace", "smoker",
+    "white_glazed_terracotta", "orange_glazed_terracotta", "magenta_glazed_terracotta",
+    "light_blue_glazed_terracotta", "yellow_glazed_terracotta", "lime_glazed_terracotta",
+    "pink_glazed_terracotta", "gray_glazed_terracotta", "light_gray_glazed_terracotta",
+    "cyan_glazed_terracotta", "purple_glazed_terracotta", "blue_glazed_terracotta",
+    "brown_glazed_terracotta", "green_glazed_terracotta", "red_glazed_terracotta",
+    "black_glazed_terracotta",
+];
+
+/// Every block model the pop draws with real textures. Where the block can face or lie
+/// (logs, stairs, slabs, furnaces) the model is the upright, unturned one, which is how it
+/// pops for the few ticks it moves. A model the pack lacks is only a log line.
+pub fn models() -> &'static [String] {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut out: Vec<String> = Vec::new();
+        let mut add = |n: String| {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        };
+        for n in CUBES.iter().chain(MORE_CUBES) {
+            add((*n).to_owned());
+        }
+        for w in WOODS {
+            for n in [
+                format!("{w}_log"),
+                format!("{w}_wood"),
+                format!("stripped_{w}_log"),
+                format!("stripped_{w}_wood"),
+            ] {
+                add(n);
+            }
+        }
+        for w in ["crimson", "warped"] {
+            for n in [
+                format!("{w}_stem"),
+                format!("{w}_hyphae"),
+                format!("stripped_{w}_stem"),
+                format!("stripped_{w}_hyphae"),
+            ] {
+                add(n);
+            }
+        }
+        for x in STEPS {
+            add(format!("{x}_stairs"));
+            add(format!("{x}_slab"));
+        }
+        for n in ["smooth_stone_slab", "cut_sandstone_slab", "cut_red_sandstone_slab", "petrified_oak_slab"] {
+            add(n.to_owned());
+        }
+        out
+    })
+}
+
 /// The registered model file of a block name (`minecraft:stone`), when it has one.
 pub fn model_of(name: &str) -> Option<String> {
     let short = name.strip_prefix("minecraft:")?;
-    MODELS.contains(&short).then(|| format!("minecraft:block/{short}"))
+    models().iter().any(|m| m == short).then(|| format!("minecraft:block/{short}"))
 }
 
 /// Adds the pop's block models to the list the game bakes with every resource load.
-pub fn register(models: &mut Vec<String>) {
-    models.extend(MODELS.iter().map(|n| format!("minecraft:block/{n}")));
+pub fn register(models_out: &mut Vec<String>) {
+    models_out.extend(models().iter().map(|n| format!("minecraft:block/{n}")));
 }
 
 /// The pop's pose of a block-sized model as the row-major 3x4 matrix the game's model
@@ -1015,13 +1101,16 @@ mod tests {
     #[test]
     fn models_are_named_and_the_matrix_matches_the_pose() {
         assert_eq!(model_of("minecraft:stone").as_deref(), Some("minecraft:block/stone"));
-        assert_eq!(model_of("minecraft:oak_stairs"), None);
         assert_eq!(model_of("stone"), None);
         let mut v = Vec::new();
         register(&mut v);
-        assert_eq!(v.len(), MODELS.len());
+        assert_eq!(v.len(), models().len());
+        assert!(models().len() > 350, "{}", models().len());
         let mut seen = std::collections::HashSet::new();
-        assert!(MODELS.iter().all(|n| seen.insert(*n)), "a model listed twice");
+        assert!(models().iter().all(|n| seen.insert(n.as_str())), "a model listed twice");
+        assert_eq!(model_of("minecraft:oak_stairs").as_deref(), Some("minecraft:block/oak_stairs"));
+        assert_eq!(model_of("minecraft:stripped_cherry_log").as_deref(), Some("minecraft:block/stripped_cherry_log"));
+        assert_eq!(model_of("minecraft:glass"), None);
         for anim in built_in() {
             let m = motion(&anim, [0.0, 2.0, 5.0], [0.5, 0.5, 0.5]);
             for step in 0..=10 {

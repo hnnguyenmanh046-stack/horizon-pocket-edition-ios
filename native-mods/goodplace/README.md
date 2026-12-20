@@ -1,4 +1,4 @@
-# Good Place 0.4.0
+# Good Place 0.5.0
 
 Placed blocks pop in, in the style of A Good Place (enjarai, MIT). The animation
 files are the same JSON files as that mod's resource packs.
@@ -6,10 +6,12 @@ files are the same JSON files as that mod's resource packs.
 ## What you see
 
 The block you placed pops in as the real, textured block: it slides and turns into
-place for a few ticks, drawn over the block you just placed. Plain cubes (stone, dirt,
-planks, ores, wool, concrete, terracotta, metal blocks and more, about 170) have their
-model baked with the resources, so the pop shows their own texture. Any other block
-(stairs, slabs, plants, glass, grass...) pops as a flat colour copy, as in 0.3.1.
+place for a few ticks, drawn over the block you just placed. Cubes (stone, dirt,
+planks, ores, wool, concrete, terracotta, copper, metal blocks), logs and wood, and stairs
+and slabs of about 50 materials (about 390 models in all) have their model baked with the
+resources, so the pop shows their own texture. Logs, stairs, slabs and furnaces pop in their
+unturned form for the moment they move. Any other block (plants, glass, leaves, grass...)
+pops as a flat colour copy.
 Options > Mods > Good Place turns it off.
 
 The copy grows at most 15% past the block, so it can never fill the screen.
