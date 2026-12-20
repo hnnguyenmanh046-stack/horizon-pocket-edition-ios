@@ -259,6 +259,12 @@ impl Layer {
         }
     }
 }
+// Blend rotations across the shortest angular arc instead of spinning at +/-PI.
+fn blend_pose_value(before: f32, after: f32, weight: f32, rotation: bool) -> f32 {
+    let difference = after - before;
+    before + weight * if rotation { difference.sin().atan2(difference.cos()) } else { difference }
+}
+
 #[derive(Debug)]
 struct Motion {
     main: Layer,
@@ -281,7 +287,7 @@ impl BodyPose for Motion {
         }
         for i in 0..6 {
             for j in 0..6 {
-                poses[i][j] = before[i][j] + (poses[i][j] - before[i][j]) * fade;
+                poses[i][j] = blend_pose_value(before[i][j], poses[i][j], fade, j >= 3);
             }
         }
         true
@@ -312,7 +318,7 @@ fn number(g: &Game<'_>, key: &str, def: usize, n: usize) -> usize {
         .filter(|v| *v < n)
         .unwrap_or(def)
 }
-const SETTINGS: [(&str, &str, usize, &[&str]); 5] = [
+const SETTINGS: [(&str, &str, usize, &[&str]); 7] = [
     ("motion", "Pack animation", 1, &["OFF", "ON"]),
     ("strength", "Pose blend", 2, &["50%", "80%", "100%"]),
     (
@@ -323,6 +329,8 @@ const SETTINGS: [(&str, &str, usize, &[&str]); 5] = [
     ),
     ("dynamic", "Dynamic framing", 1, &["OFF", "ON"]),
     ("fov", "FOV offset", 1, &["-5", "0", "+5", "+10"]),
+    ("camera_side", "Camera side offset", 2, &["-0.50", "-0.25", "0", "+0.25", "+0.50"]),
+    ("camera_height", "Camera height offset", 2, &["-0.50", "-0.25", "0", "+0.25", "+0.50"]),
 ];
 fn option(g: &Game<'_>, i: usize) -> usize {
     let (key, _, def, choices) = SETTINGS[i];
@@ -382,18 +390,18 @@ pub fn click(g: &mut Game<'_>, button: usize) {
         g.native_set_setting(ID, key, &((option(g, button) + 1) % choices.len()).to_string());
         return;
     }
-    if button == 5 {
+    if button == SETTINGS.len() {
         reload();
         return;
     }
     if g.player.is_none() {
         return;
     }
-    match button {
-        6 => g.cycle_camera(),
-        7 => dance(g, 1),
-        8 => dance(g, 2),
-        9 => dance(g, 0),
+    match button - SETTINGS.len() {
+        1 => g.cycle_camera(),
+        2 => dance(g, 1),
+        3 => dance(g, 2),
+        4 => dance(g, 0),
         _ => {}
     }
 }
@@ -437,6 +445,34 @@ pub fn camera(g: &Game<'_>, dist: &mut f32) {
 pub fn fov(g: &Game<'_>, degrees: &mut f32) {
     if !g.camera_type.is_first_person() && g.native_on(ID) && !g.scoping() && *degrees >= 40. {
         STATE.with(|s| *degrees = (*degrees + s.borrow().fov).clamp(30., 150.));
+    }
+}
+// Camera-space shoulder shift; only a small range is offered to limit clipping.
+fn desired_camera_offset(yaw: f32, side: f64, height: f64) -> [f64; 3] {
+    let yaw = f64::from(yaw).to_radians();
+    [side * yaw.cos(), height, side * yaw.sin()]
+}
+
+// Conservative collision check: if a sample crosses any non-air block, keep
+// vanilla's clipped camera. This may reject a shift next to transparent blocks.
+fn clear_offset(start: [f64; 3], offset: [f64; 3], mut blocked: impl FnMut([i32; 3]) -> bool) -> bool {
+    (1..=8).all(|step| {
+        let t = f64::from(step) / 8.0;
+        let at = std::array::from_fn(|i| (start[i] + offset[i] * t).floor() as i32);
+        !blocked(at)
+    })
+}
+
+pub fn camera_pose(g: &Game<'_>, position: &mut [f64; 3], yaw: f32) {
+    if !g.native_on(ID) || g.camera_type.is_first_person() || g.scoping() || g.spectator() || g.studio.flying() || !yaw.is_finite() || !position.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    let values = [-0.5, -0.25, 0.0, 0.25, 0.5];
+    let offset = desired_camera_offset(yaw, values[option(g, 5)], values[option(g, 6)]);
+    if offset == [0.0; 3] { return; }
+    let facts = g.res.facts();
+    if clear_offset(*position, offset, |[x, y, z]| !facts.is_air(g.world.block(x, y, z))) {
+        for i in 0..3 { position[i] += offset[i]; }
     }
 }
 fn detach(g: &mut Game<'_>) {
