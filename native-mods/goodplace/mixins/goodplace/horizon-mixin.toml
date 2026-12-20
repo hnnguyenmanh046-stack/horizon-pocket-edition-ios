@@ -1,6 +1,6 @@
 [mod]
 id = "goodplace"
-version = "0.3.1"
+version = "0.4.0"
 priority = 100
 
 # The commit it was tested on.
@@ -46,4 +46,14 @@ helper = "h_world.rs"
 bindings = [
   { name = "game", ty = "&crate::game::Game<'_>", value = "self" },
   { name = "draw", ty = "&mut horizon_client::world_geometry::WorldGeometry", value = "&mut *draw" },
+]
+
+# The cube models the pops draw with their real textures are baked with every resource load.
+[[injection]]
+id = "models"
+kind = "HEAD"
+target = "horizon_client::game::native_hooks::Game<'_>::native_standalone_models"
+helper = "models.rs"
+bindings = [
+  { name = "models", ty = "&mut Vec<String>", value = "&mut *models" },
 ]

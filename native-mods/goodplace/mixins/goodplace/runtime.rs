@@ -12,7 +12,7 @@
 
 pub const ID: &str = "goodplace";
 pub const NAME: &str = "Good Place";
-pub const VERSION: &str = "0.3.1";
+pub const VERSION: &str = "0.4.0";
 pub const DESCRIPTION: &str =
     "Placed blocks pop in. Animations are JSON files in goodplace/placement_animations.";
 
@@ -578,6 +578,75 @@ pub fn pose_with(m: &Motion, age: f64, v: [f64; 3], cover: bool) -> [f64; 3] {
     [p[0] + 0.5, p[1] + 0.5, p[2] + 0.5]
 }
 
+
+/// The block models the pop draws with their real textures: plain cubes whose model file
+/// is named like the block. Registered with the game when resources load (a model the pack
+/// lacks is only a log line); any other block pops as a flat colour copy.
+pub const MODELS: &[&str] = &[
+    "stone", "granite", "polished_granite", "diorite", "polished_diorite", "andesite",
+    "polished_andesite", "deepslate", "cobbled_deepslate", "polished_deepslate",
+    "deepslate_bricks", "deepslate_tiles", "calcite", "tuff", "dripstone_block", "dirt",
+    "coarse_dirt", "rooted_dirt", "mud", "cobblestone", "mossy_cobblestone", "stone_bricks",
+    "mossy_stone_bricks", "cracked_stone_bricks", "chiseled_stone_bricks", "smooth_stone",
+    "bricks", "mud_bricks", "sandstone", "cut_sandstone", "smooth_sandstone", "red_sandstone",
+    "cut_red_sandstone", "sand", "red_sand", "gravel", "clay", "snow_block", "packed_ice",
+    "blue_ice", "obsidian", "crying_obsidian", "bedrock", "netherrack", "nether_bricks",
+    "red_nether_bricks", "blackstone", "polished_blackstone", "polished_blackstone_bricks",
+    "soul_sand", "soul_soil", "glowstone", "sea_lantern", "magma_block", "end_stone",
+    "end_stone_bricks", "purpur_block", "prismarine", "prismarine_bricks", "dark_prismarine",
+    "terracotta", "oak_planks", "spruce_planks", "birch_planks", "jungle_planks",
+    "acacia_planks", "dark_oak_planks", "mangrove_planks", "cherry_planks", "bamboo_planks",
+    "crimson_planks", "warped_planks", "coal_ore", "iron_ore", "gold_ore", "copper_ore",
+    "diamond_ore", "emerald_ore", "lapis_ore", "redstone_ore", "deepslate_coal_ore",
+    "deepslate_iron_ore", "deepslate_gold_ore", "deepslate_copper_ore", "deepslate_diamond_ore",
+    "deepslate_emerald_ore", "deepslate_lapis_ore", "deepslate_redstone_ore", "nether_gold_ore",
+    "nether_quartz_ore", "iron_block", "gold_block", "diamond_block", "emerald_block",
+    "lapis_block", "redstone_block", "coal_block", "copper_block", "netherite_block",
+    "raw_iron_block", "raw_gold_block", "raw_copper_block", "amethyst_block", "bookshelf",
+    "tnt", "crafting_table", "sponge", "wet_sponge", "moss_block", "bone_block", "shroomlight",
+    "nether_wart_block", "warped_wart_block", "quartz_block", "quartz_bricks", "smooth_quartz",
+    "white_wool", "orange_wool", "magenta_wool", "light_blue_wool", "yellow_wool", "lime_wool",
+    "pink_wool", "gray_wool", "light_gray_wool", "cyan_wool", "purple_wool", "blue_wool",
+    "brown_wool", "green_wool", "red_wool", "black_wool", "white_concrete", "orange_concrete",
+    "magenta_concrete", "light_blue_concrete", "yellow_concrete", "lime_concrete",
+    "pink_concrete", "gray_concrete", "light_gray_concrete", "cyan_concrete", "purple_concrete",
+    "blue_concrete", "brown_concrete", "green_concrete", "red_concrete", "black_concrete",
+    "white_terracotta", "orange_terracotta", "magenta_terracotta", "light_blue_terracotta",
+    "yellow_terracotta", "lime_terracotta", "pink_terracotta", "gray_terracotta",
+    "light_gray_terracotta", "cyan_terracotta", "purple_terracotta", "blue_terracotta",
+    "brown_terracotta", "green_terracotta", "red_terracotta", "black_terracotta",
+];
+
+/// The registered model file of a block name (`minecraft:stone`), when it has one.
+pub fn model_of(name: &str) -> Option<String> {
+    let short = name.strip_prefix("minecraft:")?;
+    MODELS.contains(&short).then(|| format!("minecraft:block/{short}"))
+}
+
+/// Adds the pop's block models to the list the game bakes with every resource load.
+pub fn register(models: &mut Vec<String>) {
+    models.extend(MODELS.iter().map(|n| format!("minecraft:block/{n}")));
+}
+
+/// The pop's pose of a block-sized model as the row-major 3x4 matrix the game's model
+/// instances take: the pose moves every point of the unit block, and it is affine.
+pub fn rows(m: &Motion, age: f64) -> [f32; 12] {
+    let t = pose(m, age, [0.0, 0.0, 0.0]);
+    let col = |v: [f64; 3]| {
+        let p = pose(m, age, v);
+        [p[0] - t[0], p[1] - t[1], p[2] - t[2]]
+    };
+    let (x, y, z) = (col([1.0, 0.0, 0.0]), col([0.0, 1.0, 0.0]), col([0.0, 0.0, 1.0]));
+    let mut out = [0.0_f32; 12];
+    for i in 0..3 {
+        out[i * 4] = x[i] as f32;
+        out[i * 4 + 1] = y[i] as f32;
+        out[i * 4 + 2] = z[i] as f32;
+        out[i * 4 + 3] = t[i] as f32;
+    }
+    out
+}
+
 /// The twelve edges of a box, by corner (bottom four, then top four).
 pub const EDGES: [(usize, usize); 12] = [
     (0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6),
@@ -849,10 +918,11 @@ mod live {
         game: &crate::game::Game<'_>,
         draw: &mut horizon_client::world_geometry::WorldGeometry,
     ) {
-        use mod_api::{WorldDepth, WorldQuad};
+        use mod_api::{LightCoords, ModelInstance, Overlay, WorldDepth, WorldQuad};
         if !game.native_on(ID) {
             return;
         }
+        let mut textured: Vec<(mod_api::ModelRef, ModelInstance)> = Vec::new();
         let room = (draw.usage().quad_capacity as usize).saturating_sub(draw.usage().quads as usize);
         let camera = draw.camera();
         let mut quads: Vec<WorldQuad> = Vec::new();
@@ -879,6 +949,23 @@ mod live {
                 if boxes.is_empty() {
                     boxes.push([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
                 }
+                // A plain cube with a baked model pops as the real, textured block.
+                if let Some(model) = model_of(&placed.name)
+                    .and_then(|id| mod_api::Identifier::parse(&id).ok())
+                    .and_then(|id| game.native_model(&id).ok())
+                {
+                    textured.push((
+                        model,
+                        ModelInstance::new(
+                            at,
+                            rows(&motion, age),
+                            0xFFFF_FFFF,
+                            LightCoords::FULL_BRIGHT,
+                            Overlay::NONE,
+                        ),
+                    ));
+                    continue;
+                }
                 let place = |c: [f64; 3]| {
                     let p = pose(&motion, age, c);
                     [at[0] + p[0], at[1] + p[1], at[2] + p[2]]
@@ -897,6 +984,9 @@ mod live {
                     }
                 }
             }
+        }
+        for (model, instance) in textured {
+            let _ = game.native_world_draw_model_instances(draw, model, &[instance]);
         }
         quads.truncate(room);
         if !quads.is_empty() {
@@ -921,6 +1011,35 @@ pub use live::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn models_are_named_and_the_matrix_matches_the_pose() {
+        assert_eq!(model_of("minecraft:stone").as_deref(), Some("minecraft:block/stone"));
+        assert_eq!(model_of("minecraft:oak_stairs"), None);
+        assert_eq!(model_of("stone"), None);
+        let mut v = Vec::new();
+        register(&mut v);
+        assert_eq!(v.len(), MODELS.len());
+        let mut seen = std::collections::HashSet::new();
+        assert!(MODELS.iter().all(|n| seen.insert(*n)), "a model listed twice");
+        for anim in built_in() {
+            let m = motion(&anim, [0.0, 2.0, 5.0], [0.5, 0.5, 0.5]);
+            for step in 0..=10 {
+                let age = f64::from(step) / 10.0 * m.duration;
+                let r = rows(&m, age);
+                for c in [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.3, 0.9, 0.5]] {
+                    let p = pose(&m, age, c);
+                    for i in 0..3 {
+                        let got = f64::from(r[i * 4]) * c[0]
+                            + f64::from(r[i * 4 + 1]) * c[1]
+                            + f64::from(r[i * 4 + 2]) * c[2]
+                            + f64::from(r[i * 4 + 3]);
+                        assert!((got - p[i]).abs() < 1e-4, "{got} vs {}", p[i]);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_filled_pop_never_grows_past_a_fifth_of_a_block() {

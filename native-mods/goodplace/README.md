@@ -1,17 +1,20 @@
-# Good Place 0.3.1
+# Good Place 0.4.0
 
 Placed blocks pop in, in the style of A Good Place (enjarai, MIT). The animation
 files are the same JSON files as that mod's resource packs.
 
 ## What you see
 
-A coloured copy of the block (in the block's own map colour, with flat shading)
-slides and turns into place for a few ticks over the block you just placed.
+The block you placed pops in as the real, textured block: it slides and turns into
+place for a few ticks, drawn over the block you just placed. Plain cubes (stone, dirt,
+planks, ores, wool, concrete, terracotta, metal blocks and more, about 170) have their
+model baked with the resources, so the pop shows their own texture. Any other block
+(stairs, slabs, plants, glass, grass...) pops as a flat colour copy, as in 0.3.1.
 Options > Mods > Good Place turns it off.
 
-Since 0.3.1 the copy grows at most 15% past the block, so it can never fill the
-screen (0.2.1 did when a start scale was small). The game's mods draw flat colours
-only, so it is not the textured block itself.
+The copy grows at most 15% past the block, so it can never fill the screen.
+It is lit at full brightness while it moves. Directions that need the real block moved
+(a restricted slide direction, sounds) are not done.
 
 ## The animation files
 
