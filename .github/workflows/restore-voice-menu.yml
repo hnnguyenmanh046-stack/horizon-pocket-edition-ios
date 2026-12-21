@@ -1,0 +1,86 @@
+name: Restore voice menu shortcut
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/restore-voice-menu.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: restore-voice-menu-bikini
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply fix and test routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/voice-menu.patch"
+          H4sIAAAAAAAC/81XbW/bNhD+7l9x9QdPqvUSp3HsKk3QoU23olsbLO6KYR8MWqJswhJpiFScrMl/35GSbElxszpdhxkwRFF3x3t5
+          njspYnEMrjtnCogfZkRR6S9Exv4S3A0TRrnyZRb6c5JSXyqSJYzPfU4Uu6LTUKQrorxMwuzRqh3GI3oN42h4MD6MPO84Ho2OjygM
+          Dg6Oj446rut+g1+dfr//Lb69fAnueDhyjqGvL4MB4A5LVwn8hIovfpiewecO6N8qn1mMgzkpCLRZG2IOpcVURFMZZpTyqVhRbvXS
+          XIGkSeyAfsSiAHpSZTa4ZzATIqms6p8W89oGCi27kLrr9PXF9334gA8lqAWFWc4S5aJLV4KFFFZkTmG9oNw8lAuS0chdiyyJSoEZ
+          CZeUR8AkkFA77RVWHw6sMDQ1JqYp5XkrPhsj6TcikVSVkVgyX9EsCC7NXRC8ybAskbRPWhqFcR0AHifWViVwV0Svw55gTJgSDFBI
+          CmLNoThCR6Md8vYrktUrfMdqfFgpJvgLXZ2zB6pi2Z2oTqTCpIsC0jf+hwui/JRdM17fQKSlhEcFg/bWKakziqLx4ThG6kSj4exw
+          0KTO/lYLzuyvZ8hiqOIMnmuixCX4tOC0FLR01hHtGiC1OgRBRSgHSsmCEg5khBfy2+QnVIHWglPoPdWLk+2zqzAIEkEiq3e7vDVS
+          XoVVqhSy3NISb187sLTtkwaBWFyd7amMpZYNp6fQvQpBA7tbR/JTdAoPV1lOa2hFfXNeSYqCRmjltvSjALKIY4qPrQY19K/h625e
+          1blxBzRBsLeM6OC28u8Fp3Wd0ssn9aParaVIzz3vGsblDQ+tmOD5bevtQHTtre5HdNTHRGKnVbl0zFqRZAkiM+uESUV5t23srhbt
+          dplRlWe82QRqpZOrhKnpesGw5a9IiAXwOL1WRTUvRUotLGnXhl4PrH3KZdfp3wDAZjclKly0MfTZEOPZ0BkMoX+kCfI9qXEv9zjY
+          qF3zscpemVX3q4Dv7ozbfRB07v6Ac/8ZbO6/BTR3iyy3nRu3hizdawxqdCIlZsY4VpWsvNoVF7+Q5pNHTYclvdlrMhTy5VSIjkfD
+          AzL2vMGYHs2i54+aCqXFvSZCqWNA7wxG0H/mHA4R8x2c1LBKyA32YAdfT5ROrW7IMBdAkjW5kYjCnCuJ07rBD7T4FdxAqYoXq4xK
+          SZEm+l1qw9scK7Q1SvkcCwpEYj1PNjTYq3/jfgPY4l7zbEO/IfElSm5gp9GPeGtzR6ejmmH6+u78j+mv5+8/Fnevz9/8+PGXidmp
+          eI9ulCnRXQ/1Nb+Ndbw11yfId104/M8EySIv50uO71FdLVF3oCyg1aBrk//6Du1oRmYWLuzv1gz+x5N3VxL+wzF819m1bAGt/Gow
+          b88ZTQnjmo0aAthCsO/QROC9EuaT4VJ/9lD43XwsvEIGbb4YBE9uvA3eH1uHXVNdk2CGLSFCFvy5DcPk5h3SPbjI5WIiJtjgt1S4
+          mEyaTMAN29ml/WnBJH6BbFU//fz28uL8t6Z6uYkm/gZiGNHoKw8AAA==
+          PATCH
+          if git apply --check "$RUNNER_TEMP/voice-menu.patch"; then
+            git apply "$RUNNER_TEMP/voice-menu.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/voice-menu.patch"; then
+            echo 'Already applied'
+          else
+            echo '::error::Source changed; patch cannot be applied safely.'
+            exit 1
+          fi
+          python3 - "$RUNNER_TEMP/voice-test.rs" <<'PYTEST'
+          import base64, gzip, sys
+          from pathlib import Path
+          decode=lambda s: gzip.decompress(base64.b64decode(s)).decode()
+          prefix=decode("H4sIAAAAAAAC/4VVXW+bMBR9z6/w+tCAxqr11aRI3ZJuVb+iJWk1TRNyzU2DAjbDJl1m5b/PNoQAYd0Tju855957ru3Abwk5QzQnEpCAZImIQBseU6ArIkNgLzEDf1AIHZURxmLLKMZE8jTWX3VpFwsR/wHvIY8gj9nLzh8ISWRM0d3kfoFRA3PRWGPM4NX56PqDrHhGlDMh0fUYnwqZX5zUFZz46BC+mXwPrWYJSoEVrfh4cnW5uJ03MZsjgel8XsUyKXvpDcQR++nr9Ww6+VbFX3v5b2FsC4v5ZN9Cf/3/Ahj2+Hp2+el2H496BY4w1mNtV4puYIsUmhZiNedzkqy9p1UsMsi9u0KCN44FeU4A7SxhyZDxOOQZMCfED5mMORvpseSBq4zJZ0uQdBWSKHLO6/ljPINfn4V0/R1qqpijo1WeOU9cVYfWsA2Noo4gU677IWjmUTOegjPcDN0mQ4N1H14lVjNm0uQP1D1nUMMlWUMoJM/B0chHoCOnxHnlxw3UBui7Hz9rRsJJZMuJtgxdMaddVpWk0QLlaUqYobSRJleFrmqyrqY8Qi8kBaQGVkFzCirRoznyPorTLCnXekxVAmBmKJEuRF9QrW+6Vpp1aFJfqpCzNmBJEqERu1aWLzrxaEgCZfY4swZ6Nq7dhujwmy+X0NrIErI10+0w7OHAhX0B7K5pALq79j5j25b9HWbYPicpydeQYzxdEaafhjGRZHQ6JMhxA1239aKsOAxqN6q8hMp4A+2WzfqsjNfW2NRh1U4PvIrUeEaMbu2mV0+1QWFdtJ5paM5lk7L/RHuB8iyo6CzWvTpuV6MyuKfEKtIlVEaUDR4u6mlaSPuUu00/bOz9xXlf5YLmAKzD7mu8MVwt5beO4L4okLLuou3Efy7qQeAtkb2W6vLMv8Vx9apzDox6fZ0a4M6rdADrm9UL3A12g79ttZb3PQcAAA==")
+          suffix=decode("H4sIAAAAAAAC/6WSTWuDMBjH736K1EFRCNJut4i3wa477TKGPOhjlJrEJbFQSr/7jC9VcCtbd9E8xvz+L+Th3aKxH6SQRKvWVpKnBzylIPM0U0J07yAkZ4/UaIloLeEJB4GMvXTPs5LM6hapKUFjPqxVUaAbCqgN0qaGU8dc/paqBiXbUVOJpsZpOqoqQzaw39yapg0zNmdMgD6gZuy1BGmVeAYLl9gj/YGsBOv8BtveG/WPPnVSYUzAGNQ2xc9NwKOFMt2vNmcjdBfGc1YNMuljxAu1qZWrYkYEytan2/HIFb8J+ulHI49Oa/o0CfFoLDBxOeL7Yz4N9Im2yvEb3KKYvcPNhfypjxt1LBTGOpT8t9eZ1HfIo/EWrrx/y72JvXhfsz52ETEDAAA=")
+          root=Path('native-mods/voicechat/mixins/voicechat')
+          Path(sys.argv[1]).write_text(prefix+(root/'key.rs').read_text()+(root/'command.rs').read_text()+suffix)
+          PYTEST
+          rustc --edition 2021 --test "$RUNNER_TEMP/voice-test.rs" -o "$RUNNER_TEMP/voice-test"
+          "$RUNNER_TEMP/voice-test"
+          git diff --check
+          git add crates/horizon-client/src/game/starling/native_compat.rs native-mods/voicechat/mixins/voicechat/key.rs native-mods/voicechat/mixins/voicechat/command.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Restore voice menu shortcut in shared worlds'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PYMODS'
+          from pathlib import Path
+          mods=sorted(p.name for p in Path('native-mods').iterdir() if p.is_dir() and (p/'mixins'/p.name/'horizon-mixin.toml').is_file())
+          if 'voicechat' not in mods: raise SystemExit('voicechat missing')
+          print(' '.join(mods))
+          PYMODS
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for the build and IPA.'
