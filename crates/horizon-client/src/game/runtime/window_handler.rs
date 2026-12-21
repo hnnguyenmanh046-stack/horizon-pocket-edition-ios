@@ -9,6 +9,11 @@ use super::*;
 pub(in crate::game) static RFPS_PUMP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+// Opt-in: bypass redraw-request scheduling, not iOS presentation.
+#[cfg(target_os = "ios")]
+pub(in crate::game) static RFPS_DIRECT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 #[cfg(target_os = "ios")]
 fn rfps_pump_due(now: Instant, last: &mut Option<Instant>) -> bool {
     const MIN_INTERVAL: Duration = Duration::from_micros(8_333);
@@ -355,10 +360,23 @@ impl Game<'_> {
             ));
             return;
         }
-        // One extra frame per idle pass, at most 120/s. Keep regular redraws and
-        // event handling intact. Never run in menus, background, split or scripts.
+        // Direct mode substitutes one explicit redraw per idle turn for the
+        // normal request_redraw. It is deliberately opt-in and only for focused
+        // live gameplay with VSync off and /rfps active. iOS may still block on
+        // drawable acquisition; this does not change physical refresh rate.
         #[cfg(target_os = "ios")]
-        if RFPS_PUMP.load(std::sync::atomic::Ordering::Relaxed)
+        let direct = RFPS_DIRECT.load(std::sync::atomic::Ordering::Relaxed)
+            && self.focused && !self.pause && self.screen == Screen::Playing
+            && self.title.is_none() && self.player.is_some() && !self.settings.vsync
+            && !self.options.offscreen && !self.options.paced_by_split
+            && self.options.frames.is_none() && !self.scripted_run()
+            && self.renderer.as_ref().is_some_and(|r| r.render_rate.active() && !r.detached);
+        #[cfg(not(target_os = "ios"))]
+        let direct = false;
+        // Keep the earlier, separately switchable rate-limited pump as a
+        // comparison, but never stack it with the direct experiment.
+        #[cfg(target_os = "ios")]
+        if !direct && RFPS_PUMP.load(std::sync::atomic::Ordering::Relaxed)
             && self.focused && !self.pause && self.screen == Screen::Playing
             && self.title.is_none() && self.player.is_some()
             && !self.options.offscreen && !self.options.paced_by_split
@@ -372,9 +390,7 @@ impl Game<'_> {
             );
         }
         if let Some(w) = &self.window {
-            if self.options.offscreen {
-                // Offscreen frames don't wait for the window to be drawn: an
-                // occluded window (a locked macOS session) gets no redraws.
+            if self.options.offscreen || direct {
                 let id = w.id();
                 self.handle_window_event(
                     event_loop,

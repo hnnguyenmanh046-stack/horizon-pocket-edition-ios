@@ -3342,6 +3342,20 @@ impl Game<'_> {
             #[cfg(target_os = "ios")]
             {
                 use std::sync::atomic::Ordering;
+                if matches!(arg, "direct on" | "direct off" | "direct status") {
+                    if arg == "direct on" {
+                        crate::game::window_handler::RFPS_DIRECT.store(true, Ordering::Relaxed);
+                    } else if arg == "direct off" {
+                        crate::game::window_handler::RFPS_DIRECT.store(false, Ordering::Relaxed);
+                    }
+                    let on = crate::game::window_handler::RFPS_DIRECT.load(Ordering::Relaxed);
+                    self.native_chat(if on {
+                        "Direct render: ON (experimental; /rfps active, VSync off; not screen Hz)"
+                    } else {
+                        "Direct render: OFF"
+                    });
+                    return true;
+                }
                 if matches!(arg, "pump on" | "pump off" | "pump status") {
                     if arg == "pump on" {
                         crate::game::window_handler::RFPS_PUMP.store(true, Ordering::Relaxed);
@@ -3358,6 +3372,7 @@ impl Game<'_> {
                 }
                 if arg == "off" {
                     crate::game::window_handler::RFPS_PUMP.store(false, Ordering::Relaxed);
+                    crate::game::window_handler::RFPS_DIRECT.store(false, Ordering::Relaxed);
                 }
             }
             if let Some(r) = self.renderer.as_mut() {
