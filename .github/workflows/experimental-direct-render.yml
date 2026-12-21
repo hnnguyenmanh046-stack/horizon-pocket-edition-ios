@@ -1,0 +1,89 @@
+name: Experimental direct iOS render
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/experimental-direct-render.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: experimental-direct-render-bikini
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply and test experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/direct.patch"
+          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
+          PATCH
+          if git apply --check "$RUNNER_TEMP/direct.patch"; then
+            git apply "$RUNNER_TEMP/direct.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/direct.patch"; then
+            echo 'Already applied'
+          else
+            echo '::error::Source changed; cannot safely apply the patch.'
+            exit 1
+          fi
+          python3 - <<'PYCHECK'
+          from pathlib import Path
+          s=Path('crates/horizon-client/src/game/runtime/window_handler.rs').read_text()
+          gate=s[s.index('let direct = RFPS_DIRECT'):s.index('#[cfg(not(target_os = "ios"))]')]
+          for item in ['self.focused', '!self.pause', '!self.settings.vsync', 'r.render_rate.active()', '!self.scripted_run()', '!self.options.paced_by_split']:
+              assert item in gate, item
+          assert 'if self.options.offscreen || direct' in s
+          c=Path('crates/horizon-client/src/game/native_hooks/shared.rs').read_text()
+          assert all(x in c for x in ['direct on', 'direct off', 'direct status', 'RFPS_DIRECT.store(false'])
+          print('Direct mode source guard checks passed (not an iOS build).')
+          PYCHECK
+          git diff --check
+          git add crates/horizon-client/src/game/runtime/window_handler.rs crates/horizon-client/src/game/native_hooks/shared.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Add opt-in direct iOS render experiment'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PYMODS'
+          from pathlib import Path
+          mods=sorted(p.name for p in Path('native-mods').iterdir() if p.is_dir() and (p/'mixins'/p.name/'horizon-mixin.toml').is_file())
+          print(' '.join(mods))
+          PYMODS
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for the build and IPA.'
