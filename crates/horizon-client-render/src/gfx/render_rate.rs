@@ -12,6 +12,7 @@ pub struct Rate {
     hud: bool,
     bench: bool,
     boost: bool,
+    fake_hz: Option<u32>,
     surface: &'static str,
     waits: f64,
     samples: u64,
@@ -65,6 +66,21 @@ impl Rate {
         self.active && self.hud
     }
     pub fn command(&mut self, arg: &str) -> String {
+        if let Some(value) = arg.strip_prefix("fakehz ") {
+            if value == "off" {
+                self.fake_hz = None;
+                self.next = None;
+                return "Fake Hz: off (using actual screen rate)".into();
+            }
+            return match value.parse::<u32>() {
+                Ok(n) if (24..=1000).contains(&n) => {
+                    self.fake_hz = Some(n);
+                    self.next = None;
+                    format!("Fake Hz: {n} (benchmark pacing only; not screen Hz)")
+                }
+                _ => "Usage: /rfps fakehz 24..1000 | off".into(),
+            };
+        }
         let cap = match arg {
             "off" => None,
             "unlimited" | "on" | "bench" | "boost" | "bench boost" => Some(0),
@@ -72,17 +88,19 @@ impl Rate {
                 self.hud = arg == "hud on";
                 return format!("Render FPS: {arg}");
             }
-            "status" => return self.line(),
+            "status" => return format!("{} | Fake Hz: {} (bench only)", self.line(), self.fake_hz.map_or("off".into(), |n| n.to_string())),
             n => match n.parse::<u32>() {
                 Ok(v) if (30..=800).contains(&v) => Some(v),
                 _ => {
-                    return "/rfps boost | unlimited | bench [boost] | 30..800 | status | hud on/off | off"
+                    return "/rfps boost | unlimited | bench [boost] | 30..800 | fakehz 24..1000/off | status | hud on/off | off"
                         .into()
                 }
             },
         };
+        let fake_hz = if cap.is_some() { self.fake_hz } else { None };
         *self = Self {
             limit: cap,
+            fake_hz,
             bench: arg.starts_with("bench"),
             boost: arg.ends_with("boost"),
             hud: true,
@@ -109,7 +127,10 @@ impl Rate {
         if !active {
             return;
         }
-        self.period = Duration::from_secs_f64(1. / if (24.0..=360.).contains(&hz) { hz } else { 60. });
+        // Experimental override changes the benchmark presentation schedule only.
+        // It does not change UIKit, the physical display or direct-mode pacing.
+        let hz = self.fake_hz.map(f64::from).unwrap_or(hz);
+        self.period = Duration::from_secs_f64(1. / if (24.0..=1000.).contains(&hz) { hz } else { 60. });
         let elapsed = now.saturating_duration_since(self.sample.unwrap_or(now));
         if elapsed >= Duration::from_secs(1) {
             let rate = |count: u64| (count as f64 / elapsed.as_secs_f64()).round() as u32;
@@ -159,6 +180,32 @@ impl Rate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fake_hz_is_optional_and_benchmark_only() {
+        let mut r = Rate::default();
+        let t = Instant::now();
+        assert!(r.command("fakehz 1000").contains("1000"));
+        r.command("bench boost");
+        r.begin(true, 60., t);
+        assert_eq!(r.period, Duration::from_millis(1));
+        r.presented(t);
+        assert!(r.spare(t + Duration::from_micros(500)));
+        assert!(!r.spare(t + Duration::from_millis(1)));
+        assert!(r.command("status").contains("Fake Hz: 1000"));
+        r.command("unlimited");
+        r.begin(true, 60., t);
+        r.presented(t);
+        assert!(!r.spare(t));
+        assert_eq!(r.delay(t), Duration::ZERO);
+        r.command("fakehz 1001");
+        assert_eq!(r.fake_hz, Some(1000));
+        r.command("fakehz off");
+        r.begin(true, 60., t);
+        assert_eq!(r.period, Duration::from_secs_f64(1. / 60.));
+        r.command("fakehz 120");
+        r.command("off");
+        assert_eq!(r.fake_hz, None);
+    }
     #[test]
     fn independent_rates() {
         let mut r = Rate::default();
