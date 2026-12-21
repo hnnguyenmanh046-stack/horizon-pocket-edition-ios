@@ -2,6 +2,36 @@
 //! and the idle step (`about_to_wait`).
 use super::*;
 
+// Optional iOS experiment: run one extra normal game frame from the event-loop
+// idle callback, without waiting for UIKit's next redraw request. It does not
+// change the display rate or bypass the platform's presentation limits.
+#[cfg(target_os = "ios")]
+pub(in crate::game) static RFPS_PUMP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "ios")]
+fn rfps_pump_due(now: Instant, last: &mut Option<Instant>) -> bool {
+    const MIN_INTERVAL: Duration = Duration::from_micros(8_333);
+    if last.is_some_and(|t| now.saturating_duration_since(t) < MIN_INTERVAL) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[cfg(target_os = "ios")]
+fn rfps_pump_ready() -> bool {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    LAST.with(|last| {
+        let mut value = last.get();
+        let due = rfps_pump_due(Instant::now(), &mut value);
+        last.set(value);
+        due
+    })
+}
+
 impl Game<'_> {
     /// A run that a person's stray key, click or mouse move would spoil: a screenshot sequence, a
     /// `HORIZON_TICK_SCRIPT` scenario or a `record-replay`. While one runs, the keyboard, mouse
@@ -324,6 +354,22 @@ impl Game<'_> {
                 Instant::now() + Duration::from_millis(100),
             ));
             return;
+        }
+        // One extra frame per idle pass, at most 120/s. Keep regular redraws and
+        // event handling intact. Never run in menus, background, split or scripts.
+        #[cfg(target_os = "ios")]
+        if RFPS_PUMP.load(std::sync::atomic::Ordering::Relaxed)
+            && self.focused && !self.pause && self.screen == Screen::Playing
+            && self.title.is_none() && self.player.is_some()
+            && !self.options.offscreen && !self.options.paced_by_split
+            && self.options.frames.is_none() && !self.scripted_run()
+            && self.renderer.as_ref().is_some_and(|r| r.render_rate.active())
+            && let Some(id) = self.window.as_ref().map(|w| w.id())
+            && rfps_pump_ready()
+        {
+            self.handle_window_event(
+                event_loop, id, WindowEvent::RedrawRequested, input_trace::InputOrigin::Game,
+            );
         }
         if let Some(w) = &self.window {
             if self.options.offscreen {

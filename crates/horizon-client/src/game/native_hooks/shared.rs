@@ -3339,6 +3339,27 @@ impl Game<'_> {
         }
         if cfg!(target_os = "ios") && command.split_whitespace().next() == Some("rfps") {
             let arg = command.trim_start().trim_start_matches("rfps").trim();
+            #[cfg(target_os = "ios")]
+            {
+                use std::sync::atomic::Ordering;
+                if matches!(arg, "pump on" | "pump off" | "pump status") {
+                    if arg == "pump on" {
+                        crate::game::window_handler::RFPS_PUMP.store(true, Ordering::Relaxed);
+                    } else if arg == "pump off" {
+                        crate::game::window_handler::RFPS_PUMP.store(false, Ordering::Relaxed);
+                    }
+                    let on = crate::game::window_handler::RFPS_PUMP.load(Ordering::Relaxed);
+                    self.native_chat(if on {
+                        "Render pump: ON (experimental; requires active /rfps)"
+                    } else {
+                        "Render pump: OFF"
+                    });
+                    return true;
+                }
+                if arg == "off" {
+                    crate::game::window_handler::RFPS_PUMP.store(false, Ordering::Relaxed);
+                }
+            }
             if let Some(r) = self.renderer.as_mut() {
                 let previous = r.render_rate.active();
                 let message = r.render_rate.command(arg);
