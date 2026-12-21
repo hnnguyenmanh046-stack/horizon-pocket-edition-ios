@@ -79,15 +79,19 @@ struct SubtleParticle { kind: u8 }
 impl ParticleProvider for SubtleParticle {
     fn tick(&self, p: &mut ModParticle) {
         if p.age == 1 {
-            p.lifetime = match self.kind { 0 => 20, 1 => 28, _ => 100 };
+            p.lifetime = match self.kind { 0 => 26, 1 => 28, _ => 100 };
         }
         let remaining = (p.lifetime - p.age).max(0) as f32;
         match self.kind {
             0 => { // Small drifting sprint/landing puff.
                 p.position[0] += p.velocity[0]; p.position[1] += p.velocity[1]; p.position[2] += p.velocity[2];
                 for v in &mut p.velocity { *v *= 0.90; }
-                p.size = 0.10 + p.age as f32 * 0.004;
-                p.rgba[3] = (remaining / 9.0).clamp(0.0, 1.0) * 0.8;
+                // A short, blocky puff: it expands quickly then eases out,
+                // and fades only near the end. size is a half-width in blocks.
+                let grow = (p.age as f32 / 20.0).clamp(0.0, 1.0);
+                let ease = 1.0 - (1.0 - grow) * (1.0 - grow);
+                p.size = 0.06 + 0.34 * ease;
+                p.rgba[3] = (remaining / 8.0).clamp(0.0, 1.0) * 0.88;
             }
             1 => { // A slow, twinkling item sparkle.
                 p.position[0] += p.velocity[0]; p.position[1] += p.velocity[1]; p.position[2] += p.velocity[2];

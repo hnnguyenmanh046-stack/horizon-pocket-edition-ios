@@ -210,12 +210,28 @@ fn pack() -> Result<Library, String> {
     }
     Err("Missing resourcepacks/Fluid-Foolish.zip".into())
 }
+// Single-shot transitions must follow the duration in the resource pack.
+fn transition_ticks(duration: Option<f32>, fallback: f32) -> f32 {
+    duration.filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| (v * 20.0).clamp(1.0, 40.0))
+        .unwrap_or(fallback)
+}
+
+// Once a jump starts, do not cut it short merely because downward velocity
+// passed a threshold. Landing and flight states still take precedence.
+fn keep_air_clip(name: &str, age: f32, start: f32, duration: f32) -> bool {
+    matches!(name, "jumping" | "hoprunning_left" | "hoprunning_right")
+        && age >= start && (age - start) < duration * 20.0
+}
+
 #[derive(Debug, Clone)]
 struct Layer {
     clip: Arc<Clip>,
     start: f32,
     rate: f32,
     once: bool,
+    // Elytra's small limb offsets layer over the vanilla gliding posture.
+    additive_base: bool,
 }
 impl Layer {
     fn apply(&self, age: f32, rest: &Body, out: &mut Body, weight: f32, add: bool, arms_free: bool) {
@@ -247,7 +263,7 @@ impl Layer {
                     let diff = base + delta - out[i][j + 3];
                     out[i][j + 3] += weight * diff.sin().atan2(diff.cos());
                 }
-                if !add && i != 0 {
+                if (!add || self.additive_base) && i != 0 {
                     out[i][j + 3] += weight * tilt[j].to_radians() * [-1., -1., 1.][j];
                 }
                 let offset = (root[j] + p.unwrap_or_default()[j]).clamp(-6., 6.) * [1., -1., 1.][j];
@@ -280,10 +296,10 @@ impl BodyPose for Motion {
         let fade = ((age - self.blend_at) / 4.).clamp(0., 1.);
         let mut before = *poses;
         if let Some(last) = &self.prev {
-            last.apply(age, rest, &mut before, self.gain, false, self.arms_free);
+            last.apply(age, rest, &mut before, self.gain, last.additive_base, self.arms_free);
         }
         self.main
-            .apply(age, rest, poses, self.gain, false, self.arms_free);
+            .apply(age, rest, poses, self.gain, self.main.additive_base, self.arms_free);
         if let Some(extra) = &self.overlay {
             extra.apply(age, rest, poses, self.gain, true, false);
         }
@@ -620,16 +636,20 @@ pub fn tick(g: &mut Game<'_>) {
             s.dance = 0;
         }
         if ground && s.ground == Some(false) && !water {
-            s.landing = age + 5.;
+            let duration = lib.get("jump-landing").map(|clip| clip.duration);
+            s.landing = age + transition_ticks(duration, 5.);
         }
         s.ground = Some(ground);
         let lead = age as i64 % 2 == 0;
         if !ground || sneak || water || flying || gliding || busy || s.dance != 0 {
             s.transition = None;
         } else if running && !s.sprint && forward > 0.02 {
-            s.transition = Some((if lead { "run_start_left" } else { "run_start_right" }, age + 10.));
+            let clip = if lead { "run_start_left" } else { "run_start_right" };
+            let duration = lib.get(clip).map(|c| c.duration);
+            s.transition = Some((clip, age + transition_ticks(duration, 10.)));
         } else if !running && s.sprint && speed < 0.13 {
-            s.transition = Some(("stop_running", age + 12.));
+            let duration = lib.get("stop_running").map(|c| c.duration);
+            s.transition = Some(("stop_running", age + transition_ticks(duration, 12.)));
         }
         if s.transition
             .is_some_and(|(n, end)| age >= end || (n == "stop_running" && speed > 0.13))
@@ -661,6 +681,10 @@ pub fn tick(g: &mut Game<'_>) {
             } else {
                 "crawling_forward"
             }
+        } else if !ground && s.current.as_ref().is_some_and(|c| {
+            keep_air_clip(s.name, age, c.start, c.clip.duration)
+        }) {
+            s.name
         } else if !ground && running && vy > -0.17 {
             if matches!(s.name, "hoprunning_left" | "hoprunning_right") {
                 s.name
@@ -726,6 +750,7 @@ pub fn tick(g: &mut Game<'_>) {
                 clip: clip.clone(),
                 start: age,
                 rate: 1.,
+                additive_base: name == "elytra_loop",
                 once: matches!(
                     name,
                     "run_start_left"
@@ -770,6 +795,7 @@ pub fn tick(g: &mut Game<'_>) {
             start: s.action_at,
             rate: 1.,
             once: false,
+            additive_base: false,
         });
         Some(Motion {
             blend_at: s.blend_at,
