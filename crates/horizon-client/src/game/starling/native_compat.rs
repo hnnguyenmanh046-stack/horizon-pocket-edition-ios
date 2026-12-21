@@ -857,6 +857,11 @@ impl Game<'_> {
     pub(in crate::game) fn native_mod_screen_open(&mut self, mod_id: &str) -> bool {
         self.mod_screen_open(mod_id)
     }
+    /// Opens the built-in voice page when the shared-world voice backend is active.
+    pub(in crate::game) fn native_shared_voice_menu_open(&mut self) {
+        self.set_screen(super::Screen::Friends);
+        self.voice_page_show();
+    }
     /// The mod whose own screen is open.
     pub(in crate::game) fn native_mod_screen(&self) -> Option<&str> {
         self.mod_screen()

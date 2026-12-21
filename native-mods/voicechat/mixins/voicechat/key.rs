@@ -3,15 +3,23 @@
 // playing, but letting go always counts.
 fn voicechat_key(game: &mut crate::game::Game<'_>, key: &str, pressed: bool) {
     use voicechat_engine as vc;
-    if game.shared_active() || game.voice_offered() || !game.native_on(vc::ID) {
+    if !game.native_on(vc::ID) {
         return;
     }
     let menu = game.native_mod_key(vc::ID, vc::KEY_MENU, vc::DEFAULT_MENU);
     if pressed && key == menu && menu != "key.keyboard.unknown" && game.native_playing() {
-        vc::menu_open(vc::key_char(key));
-        if !game.native_mod_screen_open(vc::ID) {
-            vc::menu_sync(false);
+        if game.shared_active() || game.voice_offered() {
+            game.native_shared_voice_menu_open();
+        } else {
+            vc::menu_open(vc::key_char(key));
+            if !game.native_mod_screen_open(vc::ID) {
+                vc::menu_sync(false);
+            }
         }
+        return;
+    }
+    // The remaining keybinds belong to the Simple Voice Chat backend only.
+    if game.shared_active() || game.voice_offered() {
         return;
     }
     let bound = [

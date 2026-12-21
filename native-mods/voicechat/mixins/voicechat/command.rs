@@ -8,6 +8,19 @@ fn voicechat_command(game: &mut crate::game::Game<'_>, command: &str, ran: &mut 
         let game = &*game;
         vc::load(&|k| game.native_setting(vc::ID, k));
     }
+    if command.trim() == "vc menu" {
+        *ran = true;
+        if game.shared_active() || game.voice_offered() {
+            game.native_shared_voice_menu_open();
+        } else {
+            vc::menu_open(None);
+            if !game.native_mod_screen_open(vc::ID) {
+                vc::menu_sync(false);
+                game.native_chat("Use /vc status, /vc talk or /vc listen");
+            }
+        }
+        return;
+    }
     if command.split_whitespace().next() == Some("vc") && (game.shared_active() || game.voice_offered()) {
         *ran = true;
         match command.trim() {
@@ -33,15 +46,6 @@ fn voicechat_command(game: &mut crate::game::Game<'_>, command: &str, ran: &mut 
             "Horizon Voice: listening. /vc talk to speak"
         };
         game.native_chat(line);
-        return;
-    }
-    if command.trim() == "vc menu" {
-        *ran = true;
-        vc::menu_open(None);
-        if !game.native_mod_screen_open(vc::ID) {
-            vc::menu_sync(false);
-            game.native_chat("Use /vc status, /vc talk or /vc listen");
-        }
         return;
     }
     let Some(lines) = vc::command(command) else {
