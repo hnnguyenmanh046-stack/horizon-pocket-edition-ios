@@ -1,0 +1,80 @@
+name: Experimental Fake Hz
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/experimental-fake-hz.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: experimental-fake-hz-bikini
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply experiment and test render rate
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/fake-hz.patch"
+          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
+          PATCH
+          if git apply --check "$RUNNER_TEMP/fake-hz.patch"; then
+            git apply "$RUNNER_TEMP/fake-hz.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/fake-hz.patch"; then
+            echo 'Already applied'
+          else
+            echo '::error::Render rate source changed; refusing to apply.'
+            exit 1
+          fi
+          rustc --edition 2021 --test crates/horizon-client-render/src/gfx/render_rate.rs -o "$RUNNER_TEMP/rate-test"
+          "$RUNNER_TEMP/rate-test"
+          git diff --check
+          git add crates/horizon-client-render/src/gfx/render_rate.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Add experimental fake Hz benchmark pacing'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PYMODS'
+          from pathlib import Path
+          mods=sorted(p.name for p in Path('native-mods').iterdir() if p.is_dir() and (p/'mixins'/p.name/'horizon-mixin.toml').is_file())
+          print(' '.join(mods))
+          PYMODS
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for the build and IPA.'

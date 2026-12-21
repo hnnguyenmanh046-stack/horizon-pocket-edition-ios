@@ -1,0 +1,90 @@
+name: Experimental render-loop pump
+on:
+  push:
+    branches: [bikini]
+    paths: [.github/workflows/experimental-render-pump.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: experimental-render-pump-bikini
+  cancel-in-progress: false
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bikini
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Apply and test experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 -d <<'PATCH' | gzip -d > "$RUNNER_TEMP/pump.patch"
+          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
+          PATCH
+          if git apply --check "$RUNNER_TEMP/pump.patch"; then
+            git apply "$RUNNER_TEMP/pump.patch"
+          elif git apply --reverse --check "$RUNNER_TEMP/pump.patch"; then
+            echo 'Already applied'
+          else
+            echo '::error::Source changed; cannot safely apply the patch.'
+            exit 1
+          fi
+          python3 - "$RUNNER_TEMP/pump-test.rs" <<'PYTEST'
+          from pathlib import Path
+          import sys
+          s=Path('crates/horizon-client/src/game/runtime/window_handler.rs').read_text()
+          f=s[s.index('fn rfps_pump_due('):s.index('#[cfg(target_os = "ios")]\nfn rfps_pump_ready')]
+          test='\n#[test] fn limits_extra_frames() { let t=Instant::now(); let mut last=None; assert!(rfps_pump_due(t,&mut last)); assert!(!rfps_pump_due(t+Duration::from_millis(5),&mut last)); assert!(rfps_pump_due(t+Duration::from_micros(8333),&mut last)); assert!(!rfps_pump_due(t,&mut last)); }\n'
+          Path(sys.argv[1]).write_text('use std::time::{Instant, Duration};\n'+f+test)
+          PYTEST
+          rustc --edition 2021 --test "$RUNNER_TEMP/pump-test.rs" -o "$RUNNER_TEMP/pump-test"
+          "$RUNNER_TEMP/pump-test"
+          git diff --check
+          git add crates/horizon-client/src/game/runtime/window_handler.rs crates/horizon-client/src/game/native_hooks/shared.rs
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email 'github-actions[bot]@users.noreply.github.com'
+            git commit -m 'Add opt-in experimental iOS render pump'
+            git push origin HEAD:refs/heads/bikini
+          fi
+      - name: Start iOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mods=$(python3 - <<'PYMODS'
+          from pathlib import Path
+          mods=sorted(p.name for p in Path('native-mods').iterdir() if p.is_dir() and (p/'mixins'/p.name/'horizon-mixin.toml').is_file())
+          print(' '.join(mods))
+          PYMODS
+          )
+          catalog='statuseffectbars@1.0.0,twinsession@1.0.0,sound_physics_remastered@1.0.0,betterdays@0.4.0,continuity@1.0.0,carryon@0.3.0'
+          gh workflow run ios.yml --ref bikini -f deliver=true -f "mods=$mods" -f "catalog_mods=$catalog" -f simulator=false
+          echo 'Check Actions > ios for the build and IPA.'
