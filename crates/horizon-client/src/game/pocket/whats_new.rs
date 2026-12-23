@@ -177,16 +177,8 @@ impl Game<'_> {
     /// The notes to show now: over the title's main page only, and not over the catalog or the
     /// options.
     fn whats_new_shown(&self) -> Option<&'static Notes> {
-        let on_title = self
-            .title
-            .as_ref()
-            .is_some_and(|t| matches!(t.mode, horizon_client::title::Mode::Main))
-            && !matches!(self.screen, super::Screen::Options | super::Screen::Win);
-        if !on_title || self.catalog_open() {
-            return None;
-        }
-        let card = card();
-        if card.open { card.notes } else { None }
+        // HRZ Bikini: suppress the first-run release-notes card and its touch interception.
+        None
     }
 
     pub(super) fn draw_whats_new(&self, batch: &mut HudBatch) {
@@ -468,9 +460,8 @@ impl Game<'_> {
     /// The title screen's "What's New" button: right above Catalog, the same size, for as long
     /// as this version has notes. x, y and width in GUI pixels.
     fn title_whats_new_layout(&self) -> Option<[f32; 3]> {
-        let [x, y, w] = self.title_catalog_layout()?;
-        let has_notes = card().notes.is_some();
-        has_notes.then_some([x, y - 24.0, w])
+        // HRZ Bikini: the release-notes entry is hidden too.
+        None
     }
 
     /// The title screen's "What's New" button, drawn as the menu draws its own.

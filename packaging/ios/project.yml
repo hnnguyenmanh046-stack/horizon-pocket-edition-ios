@@ -104,7 +104,7 @@ targets:
         INFOPLIST_FILE: GameInfo.plist
         GENERATE_INFOPLIST_FILE: NO
         # A separate app from Horizon's iOS app (dev.horizon.game): both install side by side.
-        PRODUCT_BUNDLE_IDENTIFIER: dev.horizon.pocketedition
+        PRODUCT_BUNDLE_IDENTIFIER: dev.hrzbikini
         PRODUCT_NAME: HorizonPE
         TARGETED_DEVICE_FAMILY: "1,2"
         # The name inside the bundle, so GameInfo.plist's CFBundleExecutable is true of this build.

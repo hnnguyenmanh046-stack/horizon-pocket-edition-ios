@@ -57,6 +57,8 @@ pub enum Kind {
     Slider(usize),
     Text(usize),
     Reset,
+    PageUp,
+    PageDown,
     Close,
     Help,
 }
@@ -74,6 +76,7 @@ pub struct Gui {
     /// How far each category's list is scrolled, in pixels.
     pub scroll: [f32; 7],
     pub results_scroll: f32,
+    pub panel_start: usize,
     /// The module whose settings panel is open.
     pub open: Option<usize>,
     pub search: String,
@@ -95,6 +98,7 @@ static GUI: Mutex<Gui> = Mutex::new(Gui {
     first: 0,
     scroll: [0.0; 7],
     results_scroll: 0.0,
+    panel_start: 0,
     open: None,
     search: String::new(),
     typing: false,
@@ -382,7 +386,7 @@ pub fn panel_rect(size: [f32; 2], module: usize) -> [f32; 4] {
     let w = (size[0] - 2.0 * PAD).min(210.0);
     let info = wrap(m::Module::ALL[module].info(), w).len() as f32 * LINE;
     let h = HEAD + ROW + info + settings.len() as f32 * SET_ROW + ROW + 3.0 * PAD;
-    let h = h.min((size[1] - 2.0 * PAD).max(HEAD + ROW));
+    let h = h.min((size[1] - TOP - 2.0 * PAD).max(HEAD + ROW));
     [(size[0] - w) / 2.0, ((size[1] - h) / 2.0).max(TOP + PAD), w, h]
 }
 
@@ -436,10 +440,13 @@ pub fn widgets(size: [f32; 2]) -> Vec<Widget> {
         add(&mut out, [x, y, pw, ph], Kind::Panel);
         add(&mut out, [x + pw - 14.0, y + 2.0, 12.0, 12.0], Kind::ClosePanel);
         let info = wrap(m::Module::ALL[module].info(), pw).len() as f32 * LINE;
-        let mut row = y + HEAD;
+        let mut row = y + HEAD + info;
         add(&mut out, [x, row, pw, ROW], Kind::Enable);
-        row += ROW + info;
-        for (j, setting) in settings.iter().enumerate() {
+        row += ROW;
+        let bottom = y + ph - ROW - PAD;
+        let visible = (((bottom - PAD - row) / SET_ROW).floor() as usize).max(1);
+        let start = g.panel_start.min(settings.len().saturating_sub(visible));
+        for (j, setting) in settings.iter().enumerate().skip(start).take(visible) {
             let kind = match setting.kind {
                 m::Kind::Toggle(_) => Kind::Toggle(j),
                 m::Kind::Choice { .. } => Kind::Choice(j),
@@ -449,9 +456,17 @@ pub fn widgets(size: [f32; 2]) -> Vec<Widget> {
             add(&mut out, [x + PAD, row, pw - 2.0 * PAD, SET_ROW], kind);
             row += SET_ROW;
         }
-        let half = (pw - 3.0 * PAD) / 2.0;
-        add(&mut out, [x + PAD, row + PAD, half, ROW], Kind::Reset);
-        add(&mut out, [x + 2.0 * PAD + half, row + PAD, half, ROW], Kind::Close);
+        if settings.len() > visible {
+            let bw = (pw - 5.0 * PAD) / 4.0;
+            add(&mut out, [x + PAD, bottom, bw, ROW], Kind::PageUp);
+            add(&mut out, [x + 2.0*PAD + bw, bottom, bw, ROW], Kind::PageDown);
+            add(&mut out, [x + 3.0*PAD + 2.0*bw, bottom, bw, ROW], Kind::Reset);
+            add(&mut out, [x + 4.0*PAD + 3.0*bw, bottom, bw, ROW], Kind::Close);
+        } else {
+            let half = (pw - 3.0 * PAD) / 2.0;
+            add(&mut out, [x + PAD, bottom, half, ROW], Kind::Reset);
+            add(&mut out, [x + 2.0 * PAD + half, bottom, half, ROW], Kind::Close);
+        }
     }
     out
 }
@@ -472,6 +487,8 @@ fn panel_widget(kind: Kind) -> bool {
             | Kind::Slider(_)
             | Kind::Text(_)
             | Kind::Reset
+            | Kind::PageUp
+            | Kind::PageDown
             | Kind::Close
     )
 }
@@ -504,6 +521,7 @@ pub fn press(store: &mut impl Store, size: [f32; 2], at: [f32; 2], button: i32) 
             Some(Kind::Module(index) | Kind::Gear(index)) if index < FULLBRIGHT => Some(index),
             _ => None,
         };
+        g.panel_start = 0;
         g.edit = None;
         g.drag = None;
         return;
@@ -544,6 +562,7 @@ pub fn press(store: &mut impl Store, size: [f32; 2], at: [f32; 2], button: i32) 
         Kind::Gear(index) if index < FULLBRIGHT => {
             let mut g = gui();
             g.open = Some(index);
+            g.panel_start = 0;
             g.edit = None;
             g.drag = None;
         }
@@ -586,6 +605,8 @@ pub fn press(store: &mut impl Store, size: [f32; 2], at: [f32; 2], button: i32) 
             g.edit = Some(j);
             g.typing_changed = true;
         }
+        Kind::PageUp => { let mut g = gui(); g.panel_start = g.panel_start.saturating_sub(1); g.edit = None; }
+        Kind::PageDown => { let mut g = gui(); g.panel_start = (g.panel_start + 1).min(settings.len().saturating_sub(1)); g.edit = None; }
         Kind::Reset => {
             for setting in settings {
                 store.set(setting.key, &m::default_of(setting));
@@ -626,6 +647,15 @@ pub fn drag(store: &mut impl Store, size: [f32; 2], at: [f32; 2]) {
 
 /// The wheel over the window under the pointer.
 pub fn wheel(size: [f32; 2], at: [f32; 2], amount: f32) {
+    let open = gui().open;
+    if let Some(module) = open {
+        if inside(panel_rect(size, module), at) {
+            let mut g = gui();
+            if amount > 0.0 { g.panel_start = g.panel_start.saturating_sub(1); }
+            else if amount < 0.0 { g.panel_start = (g.panel_start + 1).min(m::settings_of(m::Module::ALL[module]).len().saturating_sub(1)); }
+            return;
+        }
+    }
     let Some(category) = widgets(size).into_iter().find_map(|w| match w.kind {
         Kind::Window(category) if inside(w.rect, at) => Some(category),
         _ => None,
@@ -885,14 +915,15 @@ pub fn render(
                 canvas.text(&shown, [field[0] + 3.0, field[1] + (field[3] - 9.0) / 2.0], if value.is_empty() { DIM } else { TEXT }, false);
                 left(canvas, setting.label, widget.rect, TEXT);
             }
-            Kind::Reset | Kind::Close => {
+            Kind::Reset | Kind::PageUp | Kind::PageDown | Kind::Close => {
                 canvas.fill(widget.rect, FIELD);
                 canvas.fill([x, y, w, 1.0], OUTLINE);
                 canvas.fill([x, y + h - 1.0, w, 1.0], OUTLINE);
                 if over {
                     canvas.fill(widget.rect, HOVER);
                 }
-                centered(canvas, if widget.kind == Kind::Reset { "Reset" } else { "Close" }, widget.rect, TEXT);
+                let label = match widget.kind { Kind::Reset => "Reset", Kind::PageUp => "^", Kind::PageDown => "v", _ => "Close" };
+                centered(canvas, label, widget.rect, TEXT);
             }
         }
     }

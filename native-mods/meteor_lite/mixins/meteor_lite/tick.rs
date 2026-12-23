@@ -8,6 +8,8 @@ fn meteor_lite_tick(game: &mut crate::game::Game<'_>) {
     let up = game.keys.contains(&winit::keyboard::KeyCode::Space);
     m::sync(on, down, up, |key| m::read(game, key));
     m::per_tick(game);
+    m::player_detection(game);
+    m::block_notifier(game);
     if !on || game.screen != crate::game::Screen::Dead {
         return;
     }

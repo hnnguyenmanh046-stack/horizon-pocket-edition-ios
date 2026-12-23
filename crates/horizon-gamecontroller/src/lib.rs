@@ -1267,3 +1267,16 @@ mod tests {
         assert_eq!(housing_insets([0, 48, 0, 40], 0, 60), [0; 4]);
     }
 }
+
+/// Experimental iOS startup lobby; all calls must be on UIKit's main thread.
+#[cfg(target_os = "ios")]
+pub mod startup_lobby {
+    unsafe extern "C" {
+        fn hrz_lobby_show() -> bool;
+        fn hrz_lobby_take_play() -> bool;
+        fn hrz_lobby_hide();
+    }
+    pub fn show() -> bool { unsafe { hrz_lobby_show() } }
+    pub fn take_play() -> bool { unsafe { hrz_lobby_take_play() } }
+    pub fn hide() { unsafe { hrz_lobby_hide() } }
+}

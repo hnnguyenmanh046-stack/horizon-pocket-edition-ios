@@ -90,10 +90,22 @@ pub enum Module {
     CityEsp,
     HoleEsp,
     TunnelEsp,
+    BetterStorageEsp,
+    BeehiveEsp,
+    DripstoneEsp,
+    KelpEsp,
+    CobblestoneEsp,
+    PillagerEsp,
+    SkeletonHorseEsp,
+    PlayerDetection,
+    DrownedTridentEsp,
+    BlockNotifier,
+    TargetEsp,
+    TargetHud,
 }
 
 impl Module {
-    pub const ALL: [Module; 73] = [
+    pub const ALL: [Module; 85] = [
         Module::ActiveModules,
         Module::Fps,
         Module::Cps,
@@ -167,6 +179,18 @@ impl Module {
         Module::CityEsp,
         Module::HoleEsp,
         Module::TunnelEsp,
+        Module::BetterStorageEsp,
+        Module::BeehiveEsp,
+        Module::DripstoneEsp,
+        Module::KelpEsp,
+        Module::CobblestoneEsp,
+        Module::PillagerEsp,
+        Module::SkeletonHorseEsp,
+        Module::PlayerDetection,
+        Module::DrownedTridentEsp,
+        Module::BlockNotifier,
+        Module::TargetEsp,
+        Module::TargetHud,
     ];
     pub const fn key(self) -> &'static str {
         match self {
@@ -243,6 +267,18 @@ impl Module {
             Module::CityEsp => "city-esp",
             Module::HoleEsp => "hole-esp",
             Module::TunnelEsp => "tunnel-esp",
+            Module::BetterStorageEsp => "better-storage-esp",
+            Module::BeehiveEsp => "beehive-esp",
+            Module::DripstoneEsp => "dripstone-esp",
+            Module::KelpEsp => "kelp-esp",
+            Module::CobblestoneEsp => "cobblestone-esp",
+            Module::PillagerEsp => "pillager-esp",
+            Module::SkeletonHorseEsp => "skeleton-horse-esp",
+            Module::PlayerDetection => "player-detection",
+            Module::DrownedTridentEsp => "drowned-trident-esp",
+            Module::BlockNotifier => "block-notifier",
+            Module::TargetEsp => "target-esp",
+            Module::TargetHud => "target-hud",
         }
     }
     pub const fn label(self) -> &'static str {
@@ -320,6 +356,18 @@ impl Module {
             Module::CityEsp => "City ESP",
             Module::HoleEsp => "Hole ESP",
             Module::TunnelEsp => "Tunnel ESP",
+            Module::BetterStorageEsp => "Better Storage ESP",
+            Module::BeehiveEsp => "Beehive ESP",
+            Module::DripstoneEsp => "Dripstone ESP",
+            Module::KelpEsp => "Kelp ESP",
+            Module::CobblestoneEsp => "Cobblestone ESP",
+            Module::PillagerEsp => "Pillager ESP",
+            Module::SkeletonHorseEsp => "Skeleton Horse ESP",
+            Module::PlayerDetection => "Player Detection",
+            Module::DrownedTridentEsp => "Drowned Trident ESP",
+            Module::BlockNotifier => "Block Notifier",
+            Module::TargetEsp => "Target ESP",
+            Module::TargetHud => "Target HUD",
         }
     }
     /// The ClickGUI category: 0 Combat, 1 Player, 2 Movement, 3 Render, 4 World, 5 Misc, 6 HUD.
@@ -332,11 +380,11 @@ impl Module {
             Fly | Speed | NoFall | Noclip | Glide | Jetpack | Hover | LowGravity | FlyingBoat
             | Jesus | HighJump | AirJump | FastClimb | AntiVoid | Spider | Strafe => 2,
             Tracers | PlayerLines | Search | Waypoint | DeathPoint | MobEsp | CityEsp | HoleEsp | TunnelEsp => 3,
-            Timer => 4,
-            AntiAfk => 5,
+            Timer | BlockNotifier => 4,
+            AntiAfk | PlayerDetection => 5,
             ActiveModules | Fps | Cps | Coords | Direction | LookingAt | PitchHud
             | NetherCoords | ChunkHud | BlockUnder | SpeedHud | Odometer | Session | LowY
-            | Vitals | Frames | HandHud => 6,
+            | Vitals | Frames | HandHud | TargetHud => 6,
             _ => 3,
         }
     }
@@ -416,6 +464,18 @@ impl Module {
             Module::CityEsp => "Highlights obsidian near other players.",
             Module::HoleEsp => "Outlines enclosed two-block holes nearby.",
             Module::TunnelEsp => "Highlights enclosed one-wide passages nearby.",
+            Module::BetterStorageEsp => "Colored outlines of storage and utility blocks. Enable Tracers for lines.",
+            Module::BeehiveEsp => "Outlines bee nests and beehives.",
+            Module::DripstoneEsp => "Outlines dripstone and pointed dripstone.",
+            Module::KelpEsp => "Outlines kelp plants nearby.",
+            Module::CobblestoneEsp => "Outlines cobblestone and mossy cobblestone.",
+            Module::PillagerEsp => "Outlines nearby pillagers.",
+            Module::SkeletonHorseEsp => "Outlines nearby skeleton horses.",
+            Module::PlayerDetection => "Notifies when a remote player entity comes into view range.",
+            Module::DrownedTridentEsp => "Outlines drowned carrying a trident when equipment is known.",
+            Module::BlockNotifier => "Notifies when a matching loaded block enters scan range.",
+            Module::TargetEsp => "Highlights the nearest living target within range.",
+            Module::TargetHud => "Shows the nearest living target and health within range.",
         }
     }
     const fn default_on(self) -> bool {
@@ -522,8 +582,30 @@ pub const AFK_MODE: Setting = Setting::choice("afk-mode", "Mode", &["Jump", "Swi
 pub const SEARCH_KEY: &str = "search-block";
 pub const SEARCH_BLOCK: Setting = Setting::text(SEARCH_KEY, "Block");
 
+pub const STORAGE_CHEST: Setting = Setting::toggle("storage-chests", "Chests", true);
+pub const STORAGE_ENDER: Setting = Setting::toggle("storage-ender", "Ender Chests", true);
+pub const STORAGE_SHULKER: Setting = Setting::toggle("storage-shulker", "Shulker Boxes", true);
+pub const STORAGE_SPAWNER: Setting = Setting::toggle("storage-spawner", "Spawners", true);
+pub const STORAGE_FURNACE: Setting = Setting::toggle("storage-furnace", "Furnaces", true);
+pub const STORAGE_BARREL: Setting = Setting::toggle("storage-barrel", "Barrels", true);
+pub const STORAGE_ENCHANT: Setting = Setting::toggle("storage-enchant", "Enchanting Tables", true);
+pub const STORAGE_PISTON: Setting = Setting::toggle("storage-piston", "Pistons", true);
+pub const STORAGE_HOPPER: Setting = Setting::toggle("storage-hopper", "Hoppers", true);
+pub const STORAGE_COLOR_CHEST: Setting = Setting::text("storage-color-chests", "Chests color hex");
+pub const STORAGE_COLOR_ENDER: Setting = Setting::text("storage-color-ender", "Ender Chests color hex");
+pub const STORAGE_COLOR_SHULKER: Setting = Setting::text("storage-color-shulker", "Shulker Boxes color hex");
+pub const STORAGE_COLOR_SPAWNER: Setting = Setting::text("storage-color-spawner", "Spawners color hex");
+pub const STORAGE_COLOR_FURNACE: Setting = Setting::text("storage-color-furnace", "Furnaces color hex");
+pub const STORAGE_COLOR_BARREL: Setting = Setting::text("storage-color-barrel", "Barrels color hex");
+pub const STORAGE_COLOR_ENCHANT: Setting = Setting::text("storage-color-enchant", "Enchanting Tables color hex");
+pub const STORAGE_COLOR_PISTON: Setting = Setting::text("storage-color-piston", "Pistons color hex");
+pub const STORAGE_COLOR_HOPPER: Setting = Setting::text("storage-color-hopper", "Hoppers color hex");
+pub const STORAGE_ALPHA: Setting = Setting::number("storage-alpha", "Alpha", 0.0, 255.0, 1.0, 255.0);
+pub const STORAGE_TRACERS: Setting = Setting::toggle("storage-tracers", "Storage tracers", false);
+pub const STORAGE_SHAPE: Setting = Setting::choice("storage-shape", "Shape mode", &["Both", "Lines", "Sides"], 0);
+
 /// Every setting there is, in the order `/meteor list` could name them.
-pub const SETTINGS: [Setting; 18] = [
+pub const SETTINGS: [Setting; 39] = [
     FLY_SPEED,
     SPEED,
     ESP_RADIUS,
@@ -542,6 +624,27 @@ pub const SETTINGS: [Setting; 18] = [
     BOAT_SPEED,
     AFK_MODE,
     SEARCH_BLOCK,
+    STORAGE_CHEST,
+    STORAGE_ENDER,
+    STORAGE_SHULKER,
+    STORAGE_SPAWNER,
+    STORAGE_FURNACE,
+    STORAGE_BARREL,
+    STORAGE_ENCHANT,
+    STORAGE_PISTON,
+    STORAGE_HOPPER,
+    STORAGE_COLOR_CHEST,
+    STORAGE_COLOR_ENDER,
+    STORAGE_COLOR_SHULKER,
+    STORAGE_COLOR_SPAWNER,
+    STORAGE_COLOR_FURNACE,
+    STORAGE_COLOR_BARREL,
+    STORAGE_COLOR_ENCHANT,
+    STORAGE_COLOR_PISTON,
+    STORAGE_COLOR_HOPPER,
+    STORAGE_ALPHA,
+    STORAGE_TRACERS,
+    STORAGE_SHAPE,
 ];
 
 pub fn setting_by_key(key: &str) -> Option<&'static Setting> {
@@ -570,6 +673,28 @@ pub fn settings_of(module: Module) -> &'static [Setting] {
         Module::FlyingBoat => &[BOAT_SPEED],
         Module::AntiAfk => &[AFK_MODE],
         Module::Search => &[SEARCH_BLOCK],
+        Module::BlockNotifier => &[SEARCH_BLOCK, ESP_RADIUS],
+        Module::TargetEsp | Module::TargetHud => &[KA_RANGE],
+        Module::BetterStorageEsp => &[ESP_RADIUS, STORAGE_ALPHA, STORAGE_TRACERS, STORAGE_SHAPE,
+            STORAGE_CHEST,
+            STORAGE_ENDER,
+            STORAGE_SHULKER,
+            STORAGE_SPAWNER,
+            STORAGE_FURNACE,
+            STORAGE_BARREL,
+            STORAGE_ENCHANT,
+            STORAGE_PISTON,
+            STORAGE_HOPPER,
+            STORAGE_COLOR_CHEST,
+            STORAGE_COLOR_ENDER,
+            STORAGE_COLOR_SHULKER,
+            STORAGE_COLOR_SPAWNER,
+            STORAGE_COLOR_FURNACE,
+            STORAGE_COLOR_BARREL,
+            STORAGE_COLOR_ENCHANT,
+            STORAGE_COLOR_PISTON,
+            STORAGE_COLOR_HOPPER,
+        ],
         _ if module.key().ends_with("-esp") => &[ESP_RADIUS],
         _ => &[],
     }
@@ -981,6 +1106,108 @@ fn is_food(game: &crate::game::Game<'_>, item: &str) -> bool {
 /// Auto walk, Auto sprint, Auto mine, Auto jump and Auto sneak hold their keys as the mod;
 /// switching one off lets go. Auto attack swings, Auto eat eats, Anti AFK keeps you moving,
 /// KillAura attacks what is in reach. Death point remembers where the last death happened.
+/// Visible remote-player entity tracking. This is not a global server player list.
+static DETECTED_PLAYERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static DETECTION_CHECKED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Returns newly visible IDs and updates the snapshot. Pure for tests.
+pub fn newly_visible(previous: &mut Vec<u32>, visible: &[u32]) -> Vec<u32> {
+    let mut now = visible.to_vec();
+    now.sort_unstable();
+    now.dedup();
+    let new = now.iter().copied().filter(|id| !previous.contains(id)).collect();
+    *previous = now;
+    new
+}
+
+/// Loaded blocks reported to Block Notifier. Reset whenever the module is disabled.
+struct NotifiedBlocks {
+    last: Option<Instant>,
+    key: String,
+    points: std::collections::HashSet<[i32; 3]>,
+}
+static NOTIFIED_BLOCKS: Mutex<Option<NotifiedBlocks>> = Mutex::new(None);
+
+pub fn block_name_matches(name: &str, query: &str) -> bool {
+    !query.is_empty() && name.strip_prefix("minecraft:").unwrap_or(name).contains(query)
+}
+
+/// Bounded, throttled scan; this only knows chunks already loaded by the client.
+pub fn block_notifier(game: &mut crate::game::Game<'_>) {
+    let get = |key: &str| read(game, key);
+    if !game.native_on(ID) || game.screen != crate::game::Screen::Playing
+        || !is_on(Module::BlockNotifier, &get)
+    {
+        *NOTIFIED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+    let Some(player) = game.native_player() else { return };
+    let query = get(SEARCH_KEY).unwrap_or_default().trim().to_ascii_lowercase();
+    if query.is_empty() {
+        *NOTIFIED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+    let radius = (number(&get, "esp-radius", 24.0) as i32).clamp(4, 16);
+    let key = format!("{}|{}|{}", player.dimension, query, radius);
+    let mut slot = NOTIFIED_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    let snapshot = slot.get_or_insert_with(|| NotifiedBlocks { last: None, key: key.clone(), points: Default::default() });
+    if snapshot.key != key {
+        snapshot.key = key;
+        snapshot.last = None;
+        snapshot.points.clear();
+    }
+    if snapshot.last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) { return; }
+    snapshot.last = Some(Instant::now());
+    let center = [player.x.floor() as i32, player.y.floor() as i32, player.z.floor() as i32];
+    let facts = game.res.facts();
+    let mut seen = std::collections::HashSet::new();
+    let mut announce = Vec::new();
+    for x in center[0]-radius..=center[0]+radius {
+        for z in center[2]-radius..=center[2]+radius {
+            for y in (center[1]-8).max(-64)..=center[1]+8 {
+                let state = game.world.block(x, y, z);
+                if facts.is_air(state) { continue; }
+                let name = &facts.get(state).name;
+                if !block_name_matches(name, &query) { continue; }
+                let pos = [x,y,z];
+                seen.insert(pos);
+                if !snapshot.points.contains(&pos) && announce.len() < 4 {
+                    announce.push((name.to_string(), pos));
+                }
+            }
+        }
+    }
+    snapshot.points = seen;
+    drop(slot);
+    for (name, [x,y,z]) in announce {
+        game.native_chat(&format!("[Block Notifier] {} at {x} {y} {z}", name.strip_prefix("minecraft:").unwrap_or(&name)));
+    }
+}
+
+pub fn player_detection(game: &mut crate::game::Game<'_>) {
+    let enabled = game.native_on(ID) && game.screen == crate::game::Screen::Playing
+        && is_on(Module::PlayerDetection, |key| read(game, key));
+    if !enabled || game.native_player().is_none() || game.remote.is_none() {
+        DETECTED_PLAYERS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *DETECTION_CHECKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+    {
+        let mut checked = DETECTION_CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+        if checked.is_some_and(|time| time.elapsed() < Duration::from_secs(1)) { return; }
+        *checked = Some(Instant::now());
+    }
+    let mut players = game.remote_player_names();
+    players.sort_by_key(|(id, _)| *id);
+    let ids: Vec<u32> = players.iter().map(|(id, _)| *id).collect();
+    let arrivals = newly_visible(&mut DETECTED_PLAYERS.lock().unwrap_or_else(|e| e.into_inner()), &ids);
+    // Cap chat messages per scan on busy servers.
+    for (id, name) in players.iter().filter(|(id, _)| arrivals.contains(id)).take(8) {
+        let _ = id;
+        game.native_chat(&format!("[Player Detection] {name} is nearby"));
+    }
+}
+
 pub fn per_tick(game: &mut crate::game::Game<'_>) {
     use horizon_client::held::Source;
     use std::sync::atomic::Ordering::Relaxed;
@@ -1124,6 +1351,20 @@ fn aura_target(
     best
 }
 
+/// A simple visible HUD target: closest loaded living entity, not a server-wide target.
+pub fn nearest_target(game: &crate::game::Game<'_>) -> Option<(u32, f64)> {
+    let eye = game.eye_position()?;
+    let range = f64::from(number(&|key| read(game, key), "ka-range", 4.5));
+    aura_target(game, eye, range, true, true, true).map(|(id, _, distance)| (id, distance))
+}
+
+pub fn target_hud_line(game: &crate::game::Game<'_>) -> Option<String> {
+    let (id, distance) = nearest_target(game)?;
+    let mob = game.mobs.iter().find(|mob| mob.id == id)?;
+    let name = game.remote_player_name(id).unwrap_or_else(|| mob.kind.id.strip_prefix("minecraft:").unwrap_or(&mob.kind.id));
+    Some(format!("Target: {name} | HP {:.1} | {:.1}m", mob.health.max(0.0), distance))
+}
+
 /// KillAura: face the nearest target in reach and attack it when the weapon is ready. The hit
 /// goes to the target itself, so a block in the way never turns it into digging; Criticals hops
 /// first and strikes on the way down.
@@ -1212,10 +1453,56 @@ struct Seen {
     at: Instant,
     center: [i32; 3],
     sig: String,
-    found: Vec<([i32; 3], u32)>,
+    found: Vec<([i32; 3], u32, bool)>,
 }
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+
+/// Per-block choices for Better Storage ESP. Colors are RGB hex, alpha is shared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageConfig {
+    pub enabled: [bool; 9],
+    pub colors: [u32; 9],
+    pub alpha: u8,
+}
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self { enabled: [true; 9], colors: [0xFFAA33, 0xAA55FF, 0xFF66DD, 0xFF3030, 0xAAAAAA, 0xA07040, 0x33CCEE, 0x55FF55, 0xFFFFFF], alpha: 255 }
+    }
+}
+impl StorageConfig {
+    pub fn read(get: &impl Fn(&str) -> Option<String>) -> Self {
+        let mut cfg = Self::default();
+        let keys = ["chests", "ender", "shulker", "spawner", "furnace", "barrel", "enchant", "piston", "hopper"];
+        for (i, key) in keys.iter().enumerate() {
+            cfg.enabled[i] = flag(get, &format!("storage-{key}"), true);
+            if let Some(value) = get(&format!("storage-color-{key}")) {
+                let hex = value.trim().trim_start_matches('#').trim_start_matches("0x");
+                if hex.len() == 6 {
+                    if let Ok(rgb) = u32::from_str_radix(hex, 16) { cfg.colors[i] = rgb; }
+                }
+            }
+        }
+        cfg.alpha = number(get, "storage-alpha", 255.0) as u8;
+        cfg
+    }
+    pub fn color(&self, name: &str) -> Option<u32> {
+        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        // Selected from ten equivalent classifiers by a synthetic host benchmark.
+        // Device performance can differ; keep classification independent of colors.
+        let index = if name.ends_with("shulker_box") { 2 }
+            else if name == "hopper" { 8 }
+            else if name == "barrel" { 5 }
+            else if name == "ender_chest" { 1 }
+            else if name == "enchanting_table" { 6 }
+            else if matches!(name, "chest" | "trapped_chest") { 0 }
+            else if matches!(name, "spawner" | "trial_spawner") { 3 }
+            else if matches!(name, "piston" | "sticky_piston") { 7 }
+            else if matches!(name, "furnace" | "blast_furnace" | "smoker") { 4 }
+            else { return None };
+        self.enabled[index].then_some((u32::from(self.alpha) << 24) | self.colors[index])
+    }
+}
 
 /// What the ESP modules look for.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -1226,6 +1513,7 @@ pub struct Wanted {
     pub lava: bool,
     pub groups: Vec<Module>,
     pub search: Option<String>,
+    pub storage: StorageConfig,
 }
 
 impl Wanted {
@@ -1247,7 +1535,7 @@ impl Wanted {
             self.search.as_deref().unwrap_or(""),
             radius,
             self.groups.iter().map(|m| m.key()).collect::<Vec<_>>().join(",")
-        )
+        ) + &format!("|{:?}", self.storage)
     }
     /// The outline colour of a block, if one of the modules wants it.
     pub fn color(&self, name: &str) -> Option<u32> {
@@ -1277,6 +1565,10 @@ impl Wanted {
             }
         }
         for module in &self.groups {
+            if *module == Module::BetterStorageEsp {
+                if let Some(c) = self.storage.color(name) { return Some(c); }
+                continue;
+            }
             if let Some(c) = group_color(*module, name) {
                 return Some(c);
             }
@@ -1295,6 +1587,7 @@ impl Wanted {
 
 pub fn wanted(get: impl Fn(&str) -> Option<String>) -> Wanted {
     Wanted {
+        storage: StorageConfig::read(&get),
         ores: is_on(Module::OreEsp, &get),
         chests: is_on(Module::ChestEsp, &get),
         spawners: is_on(Module::SpawnerEsp, &get),
@@ -1307,7 +1600,7 @@ pub fn wanted(get: impl Fn(&str) -> Option<String>) -> Wanted {
     }
 }
 
-pub const GROUPS: [Module; 14] = [
+pub const GROUPS: [Module; 19] = [
     Module::PortalEsp,
     Module::TechEsp,
     Module::TrapEsp,
@@ -1322,11 +1615,34 @@ pub const GROUPS: [Module; 14] = [
     Module::DungeonEsp,
     Module::FortressEsp,
     Module::TreasureEsp,
+    Module::BetterStorageEsp,
+    Module::BeehiveEsp,
+    Module::DripstoneEsp,
+    Module::KelpEsp,
+    Module::CobblestoneEsp,
 ];
 
 /// The outline colour a block of the named ESP group gets (`name` has no namespace).
 pub fn group_color(module: Module, name: &str) -> Option<u32> {
+    if module == Module::BetterStorageEsp {
+        return Some(match name {
+            "chest" | "trapped_chest" => 0xFFFF_AA33,
+            "ender_chest" => 0xFFAA_55FF,
+            n if n.ends_with("shulker_box") => 0xFFFF_66DD,
+            "spawner" | "trial_spawner" => 0xFFFF_3030,
+            "furnace" | "blast_furnace" | "smoker" => 0xFFAA_AAAA,
+            "barrel" => 0xFFA0_7040,
+            "enchanting_table" => 0xFF33_CCEE,
+            "piston" | "sticky_piston" => 0xFF55_FF55,
+            "hopper" => 0xFFFF_FFFF,
+            _ => return None,
+        });
+    }
     let hit = match module {
+        Module::BeehiveEsp => matches!(name, "bee_nest" | "beehive"),
+        Module::DripstoneEsp => matches!(name, "dripstone_block" | "pointed_dripstone"),
+        Module::KelpEsp => matches!(name, "kelp" | "kelp_plant"),
+        Module::CobblestoneEsp => matches!(name, "cobblestone" | "mossy_cobblestone"),
         Module::PortalEsp => {
             matches!(
                 name,
@@ -1380,6 +1696,10 @@ pub fn group_color(module: Module, name: &str) -> Option<u32> {
         _ => false,
     };
     hit.then(|| match module {
+        Module::BeehiveEsp => 0xFFFF_CC33,
+        Module::DripstoneEsp => 0xFFDD_AA88,
+        Module::KelpEsp => 0xFF44_CC66,
+        Module::CobblestoneEsp => 0xFFAA_AAAA,
         Module::PortalEsp => 0xFFAA_55FF,
         Module::TechEsp => 0xFFFF_7777,
         Module::TrapEsp => 0xFFFF_9900,
@@ -1443,8 +1763,19 @@ pub fn box_edges(lo: [f64; 3], hi: [f64; 3]) -> [([f64; 3], [f64; 3]); 12] {
     ]
 }
 
+/// Entity filters are independent: enabling one does not draw every mob.
+pub fn entity_esp_matches(kind: &str, all: bool, pillagers: bool, skeleton_horses: bool) -> bool {
+    all || (pillagers && kind == "pillager") || (skeleton_horses && kind == "skeleton_horse")
+}
+
+/// Equipment may be absent until the server sends an equipment update.
+pub fn drowned_with_trident(kind: &str, main: Option<&str>, off: Option<&str>) -> bool {
+    let trident = |id: Option<&str>| id.is_some_and(|id| id == "minecraft:trident" || id == "trident");
+    kind == "drowned" && (trident(main) || trident(off))
+}
+
 pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geometry::WorldGeometry) {
-    use mod_api::{WorldDepth, WorldLine};
+    use mod_api::{WorldDepth, WorldLine, WorldQuad};
     if !game.native_on(ID) {
         return;
     }
@@ -1475,7 +1806,25 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
             .collect();
         let _ = draw.lines(&lines);
     }
-    if is_on(Module::MobEsp, &get) {
+    if is_on(Module::TargetEsp, &get) {
+        if let Some((id, _)) = nearest_target(game) {
+            if let Some(mob) = game.mobs.iter().find(|mob| mob.id == id) {
+                let used = draw.usage();
+                if used.line_capacity.saturating_sub(used.lines) >= 12 {
+                    let bounds = mob.bounds();
+                    let (lo, hi) = (bounds.min_position(), bounds.max_position());
+                    let edges: Vec<_> = box_edges([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]).into_iter()
+                        .map(|(a,b)| WorldLine::new(a, b, 0xFFFF_55DD, 2.0, WorldDepth::ThroughWalls)).collect();
+                    let _ = draw.lines(&edges);
+                }
+            }
+        }
+    }
+    let mob_esp = is_on(Module::MobEsp, &get);
+    let pillager_esp = is_on(Module::PillagerEsp, &get);
+    let skeleton_horse_esp = is_on(Module::SkeletonHorseEsp, &get);
+    let drowned_esp = is_on(Module::DrownedTridentEsp, &get);
+    if mob_esp || pillager_esp || skeleton_horse_esp || drowned_esp {
         let cam = draw.camera();
         let used = draw.usage();
         let room = used.line_capacity.saturating_sub(used.lines) as usize;
@@ -1488,6 +1837,11 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
             if mob.removed || mob.invisible || mob.death_time > 0 {
                 continue;
             }
+            let kind = mob.kind.id.strip_prefix("minecraft:").unwrap_or(&mob.kind.id);
+            let trident_drowned = drowned_esp && drowned_with_trident(kind, mob.extra.main_hand_id(), mob.extra.off_hand_id());
+            if !entity_esp_matches(kind, mob_esp, pillager_esp, skeleton_horse_esp) && !trident_drowned {
+                continue;
+            }
             let bounds = mob.bounds();
             let (lo, hi) = (bounds.min_position(), bounds.max_position());
             let near = [
@@ -1498,7 +1852,6 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
             if distance(cam, near) > radius {
                 continue;
             }
-            let kind = mob.kind.id.strip_prefix("minecraft:").unwrap_or(&mob.kind.id);
             let color = if kind == "player" || game.remote_player_uuid(mob.id).is_some() {
                 0xFF67_E8F9
             } else if mob.kind.category == "monster" {
@@ -1519,6 +1872,8 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
     let radius = number(&get, "esp-radius", 24.0) as i32;
     let sig = want.key(radius);
     let tracers = is_on(Module::Tracers, &get);
+    let storage_tracers = is_on(Module::BetterStorageEsp, &get) && flag(&get, "storage-tracers", false);
+    let storage_shape = choice(&get, "storage-shape");
     let camera = draw.camera();
     let scan = want.any();
     let at = [
@@ -1549,13 +1904,15 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
                     if facts.is_air(state) {
                         continue;
                     }
-                    if let Some(c) = want.color(&facts.get(state).name) {
-                        found.push(([x, y, z], c));
+                    let name = &facts.get(state).name;
+                    if let Some(c) = want.color(name) {
+                        let storage = want.groups.contains(&Module::BetterStorageEsp) && want.storage.color(name).is_some();
+                        found.push(([x, y, z], c, storage));
                     }
                 }
             }
         }
-        found.sort_by_key(|(p, _)| {
+        found.sort_by_key(|(p, _, _)| {
             let d = [p[0] - at[0], p[1] - at[1], p[2] - at[2]];
             d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
         });
@@ -1590,9 +1947,14 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
         (2, 6),
         (3, 7),
     ];
-    for (n, (p, color)) in found.iter().enumerate() {
-        if lines.len() + 13 > room {
-            break;
+    let quad_room = usage.quad_capacity.saturating_sub(usage.quads) as usize;
+    let mut faces: Vec<WorldQuad> = Vec::new();
+    for (n, (p, color, storage)) in found.iter().enumerate() {
+        let draw_lines = !*storage || storage_shape != 2;
+        let draw_tracer = (tracers || (*storage && storage_tracers)) && n < 40;
+        let needed_lines = if draw_lines { 12 } else { 0 } + usize::from(draw_tracer);
+        if lines.len() + needed_lines > room {
+            continue;
         }
         let (x0, y0, z0) = (f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
         let (x1, y1, z1) = (x0 + 1.0, y0 + 1.0, z0 + 1.0);
@@ -1606,11 +1968,18 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
             [x1, y1, z1],
             [x0, y1, z1],
         ];
-        for (a, b) in EDGES {
-            lines.push(WorldLine::new(c[a], c[b], *color, 2.0, WorldDepth::ThroughWalls));
+        if draw_lines {
+            for (a, b) in EDGES {
+                lines.push(WorldLine::new(c[a], c[b], *color, 2.0, WorldDepth::ThroughWalls));
+            }
+        }
+        if *storage && storage_shape != 1 && faces.len() + 6 <= quad_room {
+            for [a, b, d, e] in [[0,1,2,3],[4,7,6,5],[0,4,5,1],[3,2,6,7],[0,3,7,4],[1,5,6,2]] {
+                faces.push(WorldQuad::new([c[a], c[b], c[d], c[e]], *color, WorldDepth::ThroughWalls));
+            }
         }
         // A tracer to the nearest forty.
-        if tracers && n < 40 {
+        if draw_tracer {
             let from = [camera[0], camera[1] - 0.25, camera[2]];
             let to = [x0 + 0.5, y0 + 0.5, z0 + 0.5];
             lines.push(WorldLine::new(from, to, *color, 1.5, WorldDepth::ThroughWalls));
@@ -1638,6 +2007,7 @@ pub fn esp(game: &crate::game::Game<'_>, draw: &mut horizon_client::world_geomet
             WorldDepth::ThroughWalls,
         ));
     }
+    let _ = draw.quads(&faces);
     let _ = draw.lines(&lines);
 }
 

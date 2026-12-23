@@ -556,6 +556,13 @@ pub(super) fn start_game<'a>(
         game.settings.inactivity_fps_limit = "minimized".into();
         game.options.no_pause = true;
     }
+    // iOS automatic internal-FPS experiment: keep this startup override in memory.
+    // It cannot raise the hardware refresh rate and can increase heat/power use.
+    #[cfg(target_os = "ios")]
+    {
+        game.settings.vsync = false;
+        game.settings.max_fps = 260;
+    }
     game.apply_settings();
     // Benchmarks measure the game alone.
     if game.options.benchmark.is_none() {

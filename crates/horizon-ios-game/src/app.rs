@@ -182,6 +182,8 @@ pub fn main() {
         private,
         game: None,
         started: false,
+        lobby_window: None,
+        lobby_visible: false,
         closing: false,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
@@ -197,6 +199,8 @@ struct App {
     game: Option<Box<dyn ApplicationHandler>>,
     /// The first start happened (at the first `resumed`).
     started: bool,
+    lobby_window: Option<winit::window::Window>,
+    lobby_visible: bool,
     /// The game ended to start again, which takes a new process: the app closes once the
     /// notice that says so is answered.
     closing: bool,
@@ -333,8 +337,10 @@ impl ApplicationHandler for App {
             if let Some(rate) = horizon_gamecontroller::request_high_frame_rate() {
                 log::info!("Horizon: asked iOS for {rate} frames a second");
             }
-            self.start_game(event_loop);
-            self.after_callback(event_loop);
+            match event_loop.create_window(winit::window::Window::default_attributes().with_title("hrzbikini")) {
+                Ok(window) => { self.lobby_window = Some(window); }
+                Err(error) => { eprintln!("Horizon: could not create lobby window: {error}"); event_loop.exit(); }
+            }
             return;
         }
         self.with_game(event_loop, |game| game.resumed(event_loop));
@@ -366,6 +372,21 @@ impl ApplicationHandler for App {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                 std::time::Instant::now() + std::time::Duration::from_millis(100),
             ));
+            return;
+        }
+        if self.lobby_window.is_some() {
+            if !self.lobby_visible { self.lobby_visible = horizon_gamecontroller::startup_lobby::show(); }
+            if self.lobby_visible && horizon_gamecontroller::startup_lobby::take_play() {
+                horizon_gamecontroller::startup_lobby::hide();
+                self.lobby_window.take();
+                self.lobby_visible = false;
+                self.start_game(event_loop);
+                self.after_callback(event_loop);
+            } else {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    std::time::Instant::now() + std::time::Duration::from_millis(100),
+                ));
+            }
             return;
         }
         self.with_game(event_loop, |game| game.about_to_wait(event_loop));

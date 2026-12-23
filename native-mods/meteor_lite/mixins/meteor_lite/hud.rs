@@ -19,6 +19,11 @@ fn meteor_lite_hud(
     if is(m::Module::Fps) {
         left.push(format!("FPS: {}", game.native_frame_rate().0));
     }
+    if is(m::Module::TargetHud) {
+        if let Some(line) = m::target_hud_line(game) {
+            left.push(line);
+        }
+    }
     if is(m::Module::Vitals) {
         if let Some(p) = &game.player {
             left.push(format!(

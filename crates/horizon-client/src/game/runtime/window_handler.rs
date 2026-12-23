@@ -12,7 +12,7 @@ pub(in crate::game) static RFPS_PUMP: std::sync::atomic::AtomicBool =
 // Opt-in: bypass redraw-request scheduling, not iOS presentation.
 #[cfg(target_os = "ios")]
 pub(in crate::game) static RFPS_DIRECT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+    std::sync::atomic::AtomicBool::new(true);
 
 #[cfg(target_os = "ios")]
 fn rfps_pump_due(now: Instant, last: &mut Option<Instant>) -> bool {
@@ -334,10 +334,9 @@ impl Game<'_> {
             self.poll_update_offer();
             self.poll_native_builds();
         }
-        // iOS: no offer of a folder (the Files app shows the game's).
+        // iOS: suppress app update offers; native mod build polling stays active.
         #[cfg(target_os = "ios")]
         {
-            self.poll_update_offer();
             self.poll_native_builds();
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
