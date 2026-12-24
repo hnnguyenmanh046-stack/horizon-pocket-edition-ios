@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <stdatomic.h>
 #import <stdbool.h>
+#import <string.h>
 #import "hrz_lobby_art.h"
 
 extern char *hrz_content_list(const char *kind);
@@ -66,11 +67,15 @@ static UIImage *hrz_art(void) {
 @property(nonatomic, strong) UIView *videoShade;
 @property(nonatomic) NSUInteger videoGeneration;
 @property(nonatomic) BOOL importingVideo;
+@property(nonatomic) BOOL importingJar;
+@property(nonatomic, strong) UIDocumentPickerViewController *jarPicker;
 - (void)selectTab:(UIButton *)sender;
 - (void)playGame:(UIButton *)sender;
 - (void)reloadContent;
 - (void)changeSwitch:(HRZSwitch *)sender;
 - (void)chooseVideo:(UIButton *)sender;
+- (void)chooseJar:(UIButton *)sender;
+- (void)importJarURL:(NSURL *)source;
 - (void)removeVideo:(UIButton *)sender;
 - (void)loadVideo;
 - (void)stopVideo;
@@ -140,11 +145,33 @@ static UIImage *hrz_art(void) {
     NSString *kind = kinds[self.selected];
     NSDictionary *result = content_reply(hrz_content_list(kind.UTF8String));
     BOOL loaded = [result[@"ok"] boolValue];
-    if (!loaded && self.selected != 5) { self.listMessage.text = result[@"error"] ?: @"Không tải được danh sách"; [self setNeedsLayout]; return; }
+    if (!loaded && self.selected != 5 && self.selected != 1) { self.listMessage.text = result[@"error"] ?: @"Không tải được danh sách"; [self setNeedsLayout]; return; }
     NSArray *items = loaded && [result[@"data"] isKindOfClass:NSArray.class] ? result[@"data"] : @[];
     NSArray *emptyMessages = @[@"", @"Không có mod tích hợp trong app.", @"Chưa có pack. Thêm vào resourcepacks bằng Files.", @"Chưa có shader. Thêm vào shaderpacks bằng Files.", @"Chưa có nội dung cài đặt.", @"Không có cài đặt.", @"Chưa có skin PNG. Thêm vào skins bằng Files."];
     self.listMessage.text = items.count ? (self.selected == 6 ? @"Skin chỉ thay trong game; không tự tải lên tài khoản." : @"Đã cài trong máy. Thay đổi có hiệu lực khi nhấn Play.") : emptyMessages[self.selected];
     if (!loaded) self.listMessage.text = result[@"error"] ?: @"Không tải được cài đặt game.";
+    if (self.selected == 1) {
+        UIButton *import = action(@"＋  Thêm JAR từ Tệp (chưa chạy được)");
+        import.tag = 103; import.backgroundColor = rgb(.19,.14,.27);
+        import.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        import.contentEdgeInsets = UIEdgeInsetsMake(0,12,0,4);
+        [import addTarget:self action:@selector(chooseJar:) forControlEvents:UIControlEventTouchUpInside];
+        [self.contentList addSubview:import]; [self.rows addObject:import];
+        self.listMessage.text = loaded ? @"JAR chỉ được lưu; chưa có Fabric/Java trong game." : @"Không tải được mod HRZ. JAR chỉ được lưu, chưa chạy.";
+        NSURL *support = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+        NSURL *dir = [support URLByAppendingPathComponent:@"HRZ/PendingJavaMods" isDirectory:YES];
+        NSArray<NSURL *> *files = [[NSFileManager defaultManager] contentsOfDirectoryAtURL:dir includingPropertiesForKeys:nil options:NSDirectoryEnumerationSkipsHiddenFiles error:nil] ?: @[];
+        for (NSURL *url in [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) { return [a.lastPathComponent compare:b.lastPathComponent]; }]) {
+            if (![url.pathExtension.lowercaseString isEqualToString:@"jar"]) continue;
+            NSString *filename = url.lastPathComponent;
+            NSRange marker = [filename rangeOfString:@"--"];
+            NSString *display = marker.location == NSNotFound ? filename : [filename substringFromIndex:marker.location + marker.length];
+            UILabel *label = text([NSString stringWithFormat:@"JAR lưu tạm: %@ (chưa chạy)", display], 13, UIFontWeightRegular, UIColor.whiteColor);
+            label.tag = 103; label.backgroundColor = rgb(.115,.09,.16); label.layer.cornerRadius = 12; label.clipsToBounds = YES;
+            label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            [self.contentList addSubview:label]; [self.rows addObject:label];
+        }
+    }
     if (self.selected == 5) {
         for (NSArray *entry in @[@[@"Chọn video nền", NSStringFromSelector(@selector(chooseVideo:))], @[@"Xóa video nền", NSStringFromSelector(@selector(removeVideo:))]]) {
             UIButton *row = action(entry[0]); row.tag = 103; row.backgroundColor = rgb(.19,.14,.27); row.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
@@ -222,9 +249,74 @@ static UIImage *hrz_art(void) {
     picker.delegate = self; picker.allowsMultipleSelection = NO;
     [presenter presentViewController:picker animated:YES completion:nil];
 }
-- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { (void)controller; }
+- (void)chooseJar:(UIButton *)sender {
+    (void)sender;
+    if (self.importingJar) { self.listMessage.text = @"Đang lưu JAR, vui lòng đợi."; return; }
+    UIViewController *presenter = self.window.rootViewController;
+    while (presenter.presentedViewController) presenter = presenter.presentedViewController;
+    if (!presenter) { self.listMessage.text = @"Không mở được Tệp."; return; }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
+#pragma clang diagnostic pop
+    picker.delegate = self; picker.allowsMultipleSelection = NO; self.jarPicker = picker;
+    [presenter presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller { if (controller == self.jarPicker) self.jarPicker = nil; }
+- (void)importJarURL:(NSURL *)source {
+    if (self.importingJar) return;
+    if (![source.pathExtension.lowercaseString isEqualToString:@"jar"]) { self.listMessage.text = @"Chỉ chọn file .jar."; return; }
+    self.importingJar = YES; self.listMessage.text = @"Đang lưu JAR; chưa chạy mod…";
+    NSURL *support = [[[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask] firstObject];
+    NSURL *directory = [support URLByAppendingPathComponent:@"HRZ/PendingJavaMods" isDirectory:YES];
+    NSString *base = source.lastPathComponent.stringByDeletingPathExtension;
+    if (base.length > 80) base = [base substringToIndex:80];
+    if (!base.length) base = @"mod";
+    NSURL *destination = [directory URLByAppendingPathComponent:[NSString stringWithFormat:@"%@--%@.jar", NSUUID.UUID.UUIDString, base]];
+    BOOL scoped = [source startAccessingSecurityScopedResource];
+    __weak HRZLobbyView *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileManager *fm = NSFileManager.defaultManager; NSError *error = nil;
+        [fm createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error];
+        if (!error) {
+            NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+            __block NSError *copyError = nil; __block BOOL copied = NO;
+            [coordinator coordinateReadingItemAtURL:source options:NSFileCoordinatorReadingWithoutChanges error:&error byAccessor:^(NSURL *readURL) {
+                NSNumber *size = nil;
+                if (![readURL getResourceValue:&size forKey:NSURLFileSizeKey error:&copyError] || !size || size.unsignedLongLongValue > 64ULL*1024*1024 || size.unsignedLongLongValue < 4) {
+                    if (!copyError) copyError = [NSError errorWithDomain:@"HRZJar" code:1 userInfo:@{NSLocalizedDescriptionKey:@"JAR không đọc được hoặc vượt 64 MB."}]; return;
+                }
+                NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:readURL error:&copyError];
+                NSData *header = [handle readDataOfLength:4]; [handle closeFile];
+                const unsigned char expected[] = {0x50,0x4b,0x03,0x04};
+                if (!handle || header.length != 4 || memcmp(header.bytes, expected, 4) != 0) {
+                    if (!copyError) copyError = [NSError errorWithDomain:@"HRZJar" code:2 userInfo:@{NSLocalizedDescriptionKey:@"File không có định dạng ZIP/JAR."}]; return;
+                }
+                copied = [fm copyItemAtURL:readURL toURL:destination error:&copyError];
+            }];
+            if (!error) error = copyError;
+            if (!error && !copied) error = [NSError errorWithDomain:@"HRZJar" code:3 userInfo:@{NSLocalizedDescriptionKey:@"Không lưu được JAR."}];
+            NSNumber *size = nil;
+            if (!error && (![destination getResourceValue:&size forKey:NSURLFileSizeKey error:&error] || !size || size.unsignedLongLongValue > 64ULL*1024*1024)) {
+                if (!error) error = [NSError errorWithDomain:@"HRZJar" code:1 userInfo:@{NSLocalizedDescriptionKey:@"JAR vượt 64 MB."}];
+            }
+        }
+        if (scoped) [source stopAccessingSecurityScopedResource];
+        if (error) [fm removeItemAtURL:destination error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            HRZLobbyView *view = weakSelf; if (!view) return;
+            view.importingJar = NO;
+            if (view.selected == 1) {
+                [view reloadContent];
+                view.listMessage.text = error ? error.localizedDescription : @"Đã lưu JAR. Mod chưa chạy được trên HRZ.";
+            }
+        });
+    });
+}
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    (void)controller; NSURL *source = urls.firstObject; if (!source || self.importingVideo) return;
+    NSURL *source = urls.firstObject;
+    if (controller == self.jarPicker) { self.jarPicker = nil; if (source) [self importJarURL:source]; return; }
+    if (!source || self.importingVideo) return;
     self.importingVideo = YES; NSUInteger generation = ++self.videoGeneration;
     self.listMessage.text = @"Đang nhập video…";
     NSURL *directory = [self videoDirectory];
