@@ -1,5 +1,8 @@
 name: HRZ Java 25 iOS smoke test
 on:
+  push:
+    branches:
+      - bikini
   workflow_dispatch:
 permissions:
   contents: read
