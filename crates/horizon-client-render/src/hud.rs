@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt;
 use model_reducing::reducible_model_sprites;
 
 mod animate;
+mod bleed;
 pub mod cit_glint;
 mod gui_sprite;
 mod menu_pictures;
@@ -321,8 +322,7 @@ fn decode_webp(data: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
         image_webp::WebPDecoder::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
     check_fetched_size(u64::from(width), u64::from(height))?;
-    // Four bytes a pixel whether or not the image carries alpha: the caller
-    // always wants RGBA.
+    // Four bytes a pixel whether or not the image carries alpha: the caller always wants RGBA.
     let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
     if decoder.has_alpha() {
         decoder.read_image(&mut rgba).map_err(|e| e.to_string())?;
@@ -442,8 +442,7 @@ fn within_budget(source: &ResourceSource, files: &[&String], budget: u64) -> Has
         .map(|p| (*p).clone())
         .collect()
 }
-/// A PNG's width and height from its first 24 bytes (`IHDR`), before any
-/// pixel buffer is made.
+/// A PNG's width and height from its first 24 bytes (`IHDR`), before any pixel buffer is made.
 pub fn png_bytes_size(data: &[u8]) -> Option<(u32, u32)> {
     let header = data.get(..24)?;
     if header[..8] != *b"\x89PNG\r\n\x1a\n" || header[12..16] != *b"IHDR" {
@@ -2040,6 +2039,9 @@ impl HudAtlas {
         // The menus' atlas too: the touch layout editor works before a world.
         let touch = builtin_touch_sprites(&images);
         images.extend(touch);
+        // Raised's own screens (`raised_screen`): the mod's textures, but a pack's.
+        let raised = crate::raised_screen::builtin_sprites(&images);
+        images.extend(raised);
         images.extend(android_utility_sprites(&images));
         // The title screen's "JAVA EDITION" banner reads "RUST EDITION".
         if let Some(edition) = images
@@ -2070,8 +2072,7 @@ impl HudAtlas {
                 images.push((format!("horizon/jei/{name}"), width, height, rgba));
             }
             Self::slots(&mut images, crate::trims::slot_size(root), mod_image);
-            // MissingTextureAtlasSprite.generateMissingImage: 16x16, magenta
-            // and black quarters.
+            // MissingTextureAtlasSprite.generateMissingImage: 16x16, magenta and black quarters.
             let missing = (0..256)
                 .flat_map(|i| match (i / 16 < 8) ^ (i % 16 < 8) {
                     true => [248, 0, 248, 255],
@@ -2258,8 +2259,7 @@ impl HudAtlas {
             white,
         })
     }
-    /// `misc/<name>.png` on its own, or a transparent texel if the resource
-    /// pack lacks it.
+    /// `misc/<name>.png` on its own, or a transparent texel if the resource pack lacks it.
     fn glint_texture(
         root: &ResourceSource,
         defaults: &ResourceSource,
@@ -2282,8 +2282,7 @@ pub struct HudVertex {
     pub uv: [f32; 2],
     pub color: u32,
     pub depth: f32,
-    /// The `GLINT_TEXTURING` UV into the repeating glint texture, unused
-    /// unless `uv.x >= 2`.
+    /// The `GLINT_TEXTURING` UV into the repeating glint texture, unused unless `uv.x >= 2`.
     pub glint_uv: [f32; 2],
     /// 1 for the GUI's text (`RenderPipelines.GUI_TEXT`), which a resource
     /// pack's text shader draws when it has one.
@@ -2367,6 +2366,8 @@ pub struct HudBatch {
     pub game_time: f32,
     /// Screen's first vertex: the preceding HUD is part of its blurred background.
     pub blur_at: u32,
+    /// How far the frame reaches past this area on the left, top, right and bottom (`bled`).
+    pub bleed: [f32; 4],
     /// Player object profiles encountered while painting text this frame.
     pub inline_profiles: Vec<std::sync::Arc<serde_json::Value>>,
 }
@@ -2449,6 +2450,7 @@ impl HudBatch {
             glint_colour: 0,
             game_time: 0.0,
             blur_at: 0,
+            bleed: [0.0; 4],
             inline_profiles: Vec::new(),
         }
     }
@@ -2642,6 +2644,7 @@ impl HudBatch {
         }
     }
     pub fn rect_uv(&mut self, x: f32, y: f32, w: f32, h: f32, r: Rect, color: u32) {
+        let [x, y, w, h] = self.bled([x, y, w, h]);
         self.quad(
             [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
             [[r.u0, r.v0], [r.u1, r.v0], [r.u1, r.v1], [r.u0, r.v1]],
@@ -2675,18 +2678,18 @@ impl HudBatch {
             self.rect_uv(x, y, w, r.h as f32, r, u32::MAX);
         }
     }
-    /// Clip the quads drawn since `start` to `[x0, x1) x [y0, y1)` (the
-    /// GUI scissor): axis-aligned quads are cut with their UVs, others (item
-    /// triangles) are clipped as polygons.
-    /// Scale the vertices pushed since `start` about `(cx, cy)` (a GUI pose
-    /// matrix of translate, scale, translate back).
+    /// Scale the vertices pushed since `start` about `(cx, cy)` (a pose of translate, scale, back).
     pub fn scale_since(&mut self, start: usize, cx: f32, cy: f32, sx: f32, sy: f32) {
         for v in &mut self.vertices[start..] {
             v.pos[0] = cx + (v.pos[0] - cx) * sx;
             v.pos[1] = cy + (v.pos[1] - cy) * sy;
         }
     }
+    /// Clip the quads drawn since `start` to `[x0, x1) x [y0, y1)` (the GUI scissor): upright
+    /// quads are cut with their UVs, others (item triangles) are clipped as polygons.
     pub fn clip_since(&mut self, start: usize, x0: f32, y0: f32, x1: f32, y1: f32) {
+        let [x0, y0, w, h] = self.bled([x0, y0, x1 - x0, y1 - y0]);
+        let (x1, y1) = (x0 + w, y0 + h);
         let quads: Vec<[HudVertex; 6]> = self.vertices[start..].as_chunks::<6>().0.to_vec();
         self.vertices.truncate(start);
         // Where each source quad now begins, to move the blend ranges (foil
@@ -2808,6 +2811,7 @@ impl HudBatch {
     ) {
         let r = atlas.white;
         let uv = [(r.u0 + r.u1) / 2.0, (r.v0 + r.v1) / 2.0];
+        let [x, y, w, h] = self.bled([x, y, w, h]);
         let p = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
         let c = [top, top, bottom, bottom];
         for i in [0, 1, 2, 0, 2, 3] {
@@ -3456,8 +3460,7 @@ impl HudRenderer {
             "fs_main",
             Some(true),
         );
-        // BlendFunction.INVERT: ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR,
-        // ONE, ZERO.
+        // BlendFunction.INVERT: ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, ONE, ZERO.
         let invert_pipeline = create(
             "HUD crosshair",
             wgpu::BlendState {
@@ -5225,6 +5228,48 @@ texture=wide",
         assert_eq!(atlas.sprites["starling:gui/sprites/touch/pause"].w, 32);
         let _ = fs::remove_dir_all(root);
     }
+    /// Horizon PE: the same downloaded controls with a server's pack loaded (the game's files and
+    /// the pack merged into one list by `packs::resources`, as on joining a server that sends
+    /// one): still in the atlas, not left to their stand-in art (the owner's report on CubeCraft,
+    /// 2026-12-02), and the pack's own textures beside them.
+    #[test]
+    fn downloaded_controls_stay_in_the_atlas_with_a_server_pack_loaded() {
+        let temp =
+            std::env::temp_dir().join(format!("horizon-control-pack-{}", std::process::id()));
+        let (root, pack_dir) = (temp.join("game"), temp.join("pack"));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("horizon-resources.json"), b"{}").unwrap();
+        write_png(&root, "gui/sprites/widget/button", 200, 20);
+        horizon_core::prepared_files::write(&root).unwrap();
+        write_png(&root, "gui/bedrock/gui", 256, 256);
+        write_png(&root, "gui/bedrock/ui/attack", 32, 32);
+        let utilities = root.join("assets/starling/textures/gui/sprites/touch");
+        fs::create_dir_all(&utilities).unwrap();
+        fs::copy(
+            root.join("assets/minecraft/textures/gui/bedrock/ui/attack.png"),
+            utilities.join("pause.png"),
+        )
+        .unwrap();
+        // The server's pack: textures of its own, none of the controls'.
+        write_png(&pack_dir, "gui/pause_screen", 512, 256);
+        fs::write(
+            pack_dir.join("pack.mcmeta"),
+            br#"{"pack":{"pack_format":99,"description":"a server's"}}"#,
+        )
+        .unwrap();
+        let pack = crate::packs::Pack::mod_layer(
+            "server".into(),
+            crate::packs::Source::Dir(pack_dir.clone()),
+        );
+        let merged =
+            crate::packs::resources(ResourceSource::directory(root.clone()), &[pack]).unwrap();
+        let atlas = HudAtlas::build(&merged).unwrap();
+        assert_eq!(atlas.sprites["gui/bedrock/gui"].w, 256);
+        assert_eq!(atlas.sprites["gui/bedrock/ui/attack"].h, 32);
+        assert_eq!(atlas.sprites["starling:gui/sprites/touch/pause"].w, 32);
+        assert_eq!(atlas.sprites["gui/pause_screen"].w, 512);
+        let _ = fs::remove_dir_all(temp);
+    }
     #[test]
     fn a_pack_texture_keeps_the_default_textures_gui_size() {
         let temp = std::env::temp_dir().join(format!("horizon-gui-size-{}", std::process::id()));
@@ -6054,6 +6099,7 @@ texture=wide",
                 glint_colour: 0,
                 game_time: 0.0,
                 blur_at: 0,
+                bleed: [0.0; 4],
                 inline_profiles: Vec::new(),
             };
             for (image_width, image_height) in [(195, 136), (176, 166), (176, 222)] {

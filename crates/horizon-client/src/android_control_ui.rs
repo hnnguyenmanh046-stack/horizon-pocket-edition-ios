@@ -13,6 +13,8 @@ use std::{
 };
 use winit::{event::TouchPhase, keyboard::KeyCode};
 
+mod presets;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PresetDialogState {
     pub is_copy: bool,
@@ -26,6 +28,9 @@ pub struct TouchUi {
     /// GUI-space offset below the title screen account button; zero in game.
     pub utility_offset_y: f32,
     pub hub_visible: bool,
+    /// Horizon PE: where the player put the "H" and "..." buttons (`Control::MenuButtons`), set
+    /// each frame by the game: what they draw and touch is carried by it.
+    pub menu_xform: crate::android_controls::MenuXform,
     /// Horizon PE: a hotbar slot's width as it is drawn now, in millimetres, for the Buttons
     /// tab's "Hotbar Size" (0: the game's own size). None where no hotbar is drawn (the title).
     pub hotbar_slot_mm: Option<f32>,
@@ -50,6 +55,10 @@ pub struct TouchUi {
     pub preset_delete_armed: Option<String>,
     pub cached_presets: Vec<crate::android_controls::PresetMeta>,
     pub cached_presets_style: Option<crate::android_controls::ControlStyle>,
+    /// The files in the Controls folder that are in no list, and why.
+    pub skipped_presets: Vec<crate::android_controls::read::Skipped>,
+    /// The page of the presets list that is open (`presets::Place`).
+    pub presets_page: usize,
     slider_gesture: Option<(u64, [f32; 2], InGameMenuAction)>,
     pub sensitivity_dragging: bool,
     /// The pointer-size slider of the Aiming tab is being dragged.
@@ -90,6 +99,9 @@ pub struct TouchUi {
     latched_modifiers: std::collections::HashSet<KeyCode>,
     relative: Option<RelativeTouch>,
     relative_click: Option<bool>,
+    /// Horizon PE: the second finger beside the virtual mouse's own, and where it last was
+    /// down the screen (`relative_scroll`).
+    relative_second: Option<(u64, f32)>,
     pub keyboard: Option<Keyboard>,
     gesture: Option<(u64, [f32; 2], [f32; 2], bool)>,
     pointer_drag: Option<u64>,
@@ -111,6 +123,7 @@ impl Default for TouchUi {
         Self {
             utility_offset_y: 0.,
             hub_visible: true,
+            menu_xform: Default::default(),
             pause_in_background: true,
             expanded: false,
             floating_menu: false,
@@ -126,6 +139,8 @@ impl Default for TouchUi {
             preset_delete_armed: None,
             cached_presets: Vec::new(),
             cached_presets_style: None,
+            skipped_presets: Vec::new(),
+            presets_page: 0,
             slider_gesture: None,
             sensitivity_dragging: false,
             pointer_size_dragging: false,
@@ -154,6 +169,7 @@ impl Default for TouchUi {
             latched_modifiers: std::collections::HashSet::new(),
             relative: None,
             relative_click: None,
+            relative_second: None,
             keyboard: None,
             gesture: None,
             pointer_drag: None,
@@ -169,10 +185,13 @@ impl Default for TouchUi {
 
 /// Horizon PE: where the Buttons tab's "Hotbar Size" card starts: right under the button
 /// scale's card, the two sizes together, and under them the row that puts both back
-/// ([`RESET_SIZES_Y`]). The tab's rows stand two steps lower for them.
+/// ([`RESET_SIZES_Y`]), then the hotbar magnifier's switch ([`HOTBAR_MAGNIFIER_Y`]). The tab's
+/// rows stand three steps lower for them.
 const HOTBAR_SIZE_Y: f32 = 72.0;
 /// Horizon PE: where the Buttons tab's "Reset Sizes" row starts.
 const RESET_SIZES_Y: f32 = 126.0;
+/// Horizon PE: where the Buttons tab's "Hotbar Magnifier" row starts, under "Reset Sizes".
+const HOTBAR_MAGNIFIER_Y: f32 = 180.0;
 
 /// Horizon PE: the slot width (millimetres) the "Hotbar Size" slider means with a finger at `x`,
 /// its card starting at `cx` and `cw` wide.
@@ -233,6 +252,8 @@ pub enum InGameMenuAction {
     SetHotbarSize(f32),
     /// Horizon PE: the buttons and the hotbar back at the sizes they come with.
     ResetSizes,
+    /// Horizon PE: the hotbar's magnifier on or off (`Settings::hotbar_magnifier`).
+    ToggleHotbarMagnifier,
     TriggerKey(KeyCode),
     OpenKeyboard,
     /// Kill the game process now (no save, no shutdown sequence).
@@ -750,6 +771,8 @@ impl TouchUi {
     pub fn refresh_presets_cache(&mut self, style: crate::android_controls::ControlStyle) {
         self.cached_presets =
             crate::android_controls::Settings::list_presets(std::path::Path::new("."), style);
+        self.skipped_presets =
+            crate::android_controls::Settings::skipped_presets(std::path::Path::new("."), style);
         self.cached_presets_style = Some(style);
     }
     pub fn ensure_presets_cache(&mut self, style: crate::android_controls::ControlStyle) {
@@ -881,6 +904,7 @@ impl TouchUi {
         self.slider_pending = None;
         self.relative = None;
         self.relative_click = None;
+        self.relative_second = None;
         self.slider_gesture = None;
         self.sensitivity_dragging = false;
         self.pointer_size_dragging = false;
@@ -892,6 +916,39 @@ impl TouchUi {
     pub fn cancel_relative(&mut self) {
         self.relative = None;
         self.relative_click = None;
+        self.relative_second = None;
+    }
+    /// Horizon PE: a second finger beside the virtual mouse's own. Two fingers moved together
+    /// scroll what the pointer is on, as on a trackpad: the pointer stays where it is while
+    /// both are down, and lifting either clicks nothing. How far `id` moved down the screen
+    /// since its last event, when it is that second finger; None when it is the pointer's own
+    /// finger, or no finger holds the pointer.
+    pub fn relative_scroll(&mut self, id: u64, point: [f32; 2], phase: TouchPhase) -> Option<f32> {
+        let owner = self.relative.as_ref()?.id;
+        if id == owner {
+            return None;
+        }
+        match phase {
+            TouchPhase::Started => {
+                self.relative_second = Some((id, point[1]));
+                Some(0.0)
+            }
+            TouchPhase::Moved => {
+                let (second, last) = self.relative_second.as_mut()?;
+                if *second != id {
+                    return Some(0.0);
+                }
+                let moved = point[1] - *last;
+                *last = point[1];
+                Some(moved)
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if self.relative_second.is_some_and(|(second, _)| second == id) {
+                    self.relative_second = None;
+                }
+                Some(0.0)
+            }
+        }
     }
     pub fn owns_relative(&self, id: u64) -> bool {
         self.relative.as_ref().is_some_and(|t| t.id == id)
@@ -924,6 +981,8 @@ impl TouchUi {
             1.0
         };
         if phase == TouchPhase::Started && self.relative.is_none() {
+            // Horizon PE: a new pointer finger has no second finger beside it yet.
+            self.relative_second = None;
             self.relative = Some(RelativeTouch {
                 id,
                 origin: point,
@@ -934,9 +993,22 @@ impl TouchUi {
                 right_sent: false,
             });
         }
+        let scrolling = self.relative_second.is_some();
         let Some(touch) = self.relative.as_mut().filter(|t| t.id == id) else {
             return cursor;
         };
+        // Horizon PE: while a second finger scrolls (`relative_scroll`) the pointer stays, and
+        // this touch is no click any more.
+        if scrolling {
+            touch.dragged = true;
+            touch.last = point;
+            touch.cursor = cursor;
+            if phase == TouchPhase::Ended {
+                self.relative = None;
+                self.relative_second = None;
+            }
+            return cursor;
+        }
         if (touch.cursor[0] - cursor[0]).abs() > 1.0 || (touch.cursor[1] - cursor[1]).abs() > 1.0 {
             touch.cursor = cursor;
         }
@@ -1052,6 +1124,13 @@ impl TouchUi {
             Gesture::None
         }
     }
+    /// Horizon PE: where the "H" and "..." buttons stand at the factory, side by side at the top
+    /// left (x, y, width, height in GUI pixels of the area they are drawn in); the "..." alone where
+    /// the hub's own button is off.
+    pub fn legacy_cluster(&self) -> [f32; 4] {
+        let width = if self.hub_visible { 69.0 } else { 33.0 };
+        [3.0, 3.0 + self.utility_offset_y, width, 20.0]
+    }
     pub fn action(&self, w: f32, h: f32, p: [f32; 2], menu: bool) -> Option<Action> {
         let right = w - if self.virtual_mouse_available {
             115.
@@ -1091,6 +1170,18 @@ impl TouchUi {
                 return Some(Action::Key(KeyCode::Escape));
             }
         }
+        // Horizon PE: the "..." button and what it opens are where the player put them
+        // (`MenuXform`): a touch is asked of them as of where they were drawn first, and none is
+        // in play when they are not shown there.
+        let p = if self.goy_mode {
+            p
+        } else {
+            if !menu && !self.menu_xform.shown {
+                return None;
+            }
+            let [cx, cy, cw, ch] = self.legacy_cluster();
+            self.menu_xform.unmoved(p, [cx + cw / 2.0, cy + ch / 2.0])
+        };
         let p = [
             p[0] + if self.hub_visible { 0. } else { 36. },
             p[1] - self.utility_offset_y,
@@ -1170,6 +1261,19 @@ impl TouchUi {
                 b.fill(a, x, y, w, h, rgba(245, 245, 245, bar));
             }
         }
+        // Horizon PE: from here, the "..." button and what it opens, carried to where the player
+        // put them (`MenuXform`).
+        if !menu && !self.menu_xform.shown {
+            return;
+        }
+        let start = b.vertices.len();
+        self.draw_utility(b, a);
+        let [cx, cy, cw, ch] = self.legacy_cluster();
+        self.menu_xform
+            .apply(b, start, [cx + cw / 2.0, cy + ch / 2.0]);
+    }
+    /// The "..." button and, opened, the keys under it, where the factory has them.
+    fn draw_utility(&self, b: &mut HudBatch, a: &HudAtlas) {
         if !self.expanded {
             if !self.goy_mode && crate::android_controls::current_hud_opacity_scale() > 0.01 {
                 button(
@@ -1865,7 +1969,7 @@ pub fn draw_goy_hud(
                 || (!custom.third_key.is_empty() && tok == custom.third_key)
         });
         let is_vmouse_on = custom.key == "mouse.virtual.toggle" && virtual_mouse;
-        let held = is_active_token && !p.toggleable;
+        let held = (is_active_token && !p.toggleable) || tc.once_pressed_custom(i);
         let toggled = (is_active_token && p.toggleable) || is_vmouse_on;
 
         let raw_fill = if held {
@@ -1924,12 +2028,13 @@ impl TouchUi {
     /// What a tap on the hub can change: the floating menu, its tab, the presets list and dialog,
     /// the keyboard. The hub answers a finger on an empty part of it with `Close` as well, and
     /// the game clicks only when this changed or another action came.
-    pub fn hub_state(&self) -> (bool, bool, u8, bool, bool, bool, bool) {
+    pub fn hub_state(&self) -> (bool, bool, u8, bool, usize, bool, bool, bool) {
         (
             self.expanded,
             self.floating_menu,
             self.hub_tab,
             self.presets_modal_open,
+            self.presets_page,
             self.preset_dialog.is_some(),
             self.keyboard.is_some(),
             self.preset_delete_armed.is_some(),
@@ -2009,12 +2114,18 @@ impl TouchUi {
                 bh,
             )
         } else {
-            (
-                3.0 * gui_unit,
-                (3.0 + self.utility_offset_y) * gui_unit,
-                33.0 * gui_unit,
-                20.0 * gui_unit,
-            )
+            // Horizon PE: where the player put the "H" (`MenuXform`), or nowhere while the buttons
+            // are not shown (the hub open still has its button to close it by).
+            let [cx, cy, cw, ch] = self.legacy_cluster();
+            let [x, y, w, h] = self.menu_xform.moved_rect(
+                [3.0, 3.0 + self.utility_offset_y, 33.0, 20.0],
+                [cx + cw / 2.0, cy + ch / 2.0],
+            );
+            if self.menu_xform.shown || self.floating_menu {
+                (x * gui_unit, y * gui_unit, w * gui_unit, h * gui_unit)
+            } else {
+                (-1.0e4, -1.0e4, 0.0, 0.0)
+            }
         };
         let btn_rect = [btn_x, btn_y, btn_w, btn_h];
 
@@ -2497,59 +2608,7 @@ impl TouchUi {
             if phase != TouchPhase::Started {
                 return Some(InGameMenuAction::Close);
             }
-            self.ensure_presets_cache(settings.control_style);
-            let mdw = (w - 24.0).clamp(320.0, 520.0);
-            let mdh = (h - 18.0).clamp(248.0, 360.0);
-            let mdx = (w - mdw) * 0.5;
-            let mdy = (h - mdh) * 0.5;
-            // A delete waits for its second tap only until the next tap elsewhere.
-            let armed = self.preset_delete_armed.take();
-            if !inside([mdx, mdy, mdw, mdh]) || inside([mdx + mdw - 78.0, mdy + 10.0, 64.0, 28.0]) {
-                self.presets_modal_open = false;
-                return Some(InGameMenuAction::Close);
-            }
-            let list_y = mdy + 48.0;
-            let row_h = 46.0;
-            let max_rows = ((mdh - 60.0) / (row_h + 6.0)).floor().max(1.0) as usize;
-            let presets = self.cached_presets.clone();
-            for (idx, preset) in presets.iter().take(max_rows).enumerate() {
-                let ry = list_y + idx as f32 * (row_h + 6.0);
-                let row_r = [mdx + 14.0, ry, mdw - 28.0, row_h];
-                let copy_r = [row_r[0] + row_r[2] - 68.0, ry + 8.0, 60.0, 30.0];
-                let edit_r = [row_r[0] + row_r[2] - 104.0, ry + 8.0, 30.0, 30.0];
-                let delete_r = [row_r[0] + row_r[2] - 140.0, ry + 8.0, 30.0, 30.0];
-                if !preset.is_default && inside(delete_r) {
-                    if armed.as_deref() == Some(preset.id.as_str()) {
-                        return Some(InGameMenuAction::DeletePreset(preset.id.clone()));
-                    }
-                    self.preset_delete_armed = Some(preset.id.clone());
-                    return Some(InGameMenuAction::Close);
-                }
-                if inside(copy_r) {
-                    self.preset_dialog = Some(PresetDialogState {
-                        is_copy: true,
-                        target_id: preset.id.clone(),
-                        name_input: format!("{} Copy", preset.name),
-                        desc_input: preset.description.clone(),
-                        editing_desc: false,
-                    });
-                    return Some(InGameMenuAction::Close);
-                }
-                if !preset.is_default && inside(edit_r) {
-                    self.preset_dialog = Some(PresetDialogState {
-                        is_copy: false,
-                        target_id: preset.id.clone(),
-                        name_input: preset.name.clone(),
-                        desc_input: preset.description.clone(),
-                        editing_desc: false,
-                    });
-                    return Some(InGameMenuAction::Close);
-                }
-                if inside(row_r) {
-                    return Some(InGameMenuAction::SelectPreset(preset.id.clone()));
-                }
-            }
-            return Some(InGameMenuAction::Close);
+            return Some(self.press_presets((w, h), p, settings));
         }
 
         // 3. Main Horizon Control Hub Dialog
@@ -2815,6 +2874,7 @@ impl TouchUi {
                 if inside([cx + half_w + 10.0, act_y, half_w, 44.0]) {
                     self.refresh_presets_cache(settings.control_style);
                     self.presets_modal_open = true;
+                    self.presets_page = 0;
                     return Some(InGameMenuAction::Close);
                 }
 
@@ -2899,14 +2959,17 @@ impl TouchUi {
                     let size = hotbar_size_at(p[0], cx, cw);
                     return Some(InGameMenuAction::SetHotbarSize(size));
                 }
-                if inside([cx, body_y + 342., cw, 46.]) {
+                if inside([cx, body_y + 396., cw, 46.]) {
                     return Some(InGameMenuAction::ToggleOffhandButton);
                 }
-                if inside([cx, body_y + 396., cw, 46.]) {
+                if inside([cx, body_y + 450., cw, 46.]) {
                     return Some(InGameMenuAction::ToggleShieldButton);
                 }
                 if inside([cx, body_y + RESET_SIZES_Y, cw, 46.]) {
                     return Some(InGameMenuAction::ResetSizes);
+                }
+                if inside([cx, body_y + HOTBAR_MAGNIFIER_Y, cw, 46.]) {
+                    return Some(InGameMenuAction::ToggleHotbarMagnifier);
                 }
                 // Tab 3: Buttons & Layout Options
                 let row_h = 46.0;
@@ -2918,13 +2981,13 @@ impl TouchUi {
                     let t = ((p[0] - sl_x) / sl_w).clamp(0.0, 1.0);
                     return Some(InGameMenuAction::SetButtonScale(0.50 + t * 1.50));
                 }
-                if inside([cx, body_y + 18.0 + step * 3.0, cw, row_h]) {
+                if inside([cx, body_y + 18.0 + step * 4.0, cw, row_h]) {
                     return Some(InGameMenuAction::ToggleLeftHanded);
                 }
-                if inside([cx, body_y + 18.0 + step * 4.0, cw, row_h]) {
+                if inside([cx, body_y + 18.0 + step * 5.0, cw, row_h]) {
                     return Some(InGameMenuAction::ToggleSprintMode);
                 }
-                if inside([cx, body_y + 18.0 + step * 5.0, cw, row_h]) {
+                if inside([cx, body_y + 18.0 + step * 6.0, cw, row_h]) {
                     return Some(InGameMenuAction::ToggleInventoryControls);
                 }
             }
@@ -3030,8 +3093,9 @@ impl TouchUi {
             hud_scale.clamp(0.0, 1.0)
         };
 
-        if bubble_alpha > 0.001 {
+        if bubble_alpha > 0.001 && (self.floating_menu || self.menu_xform.shown) {
             let gui_unit = ui.batch.scale / ui.density;
+            let bubble_start = ui.batch.vertices.len();
             let (bx, by, bw, bh) = if settings.control_style == ControlStyle::Mcpe {
                 (
                     3.0 * gui_unit,
@@ -3106,6 +3170,12 @@ impl TouchUi {
                         bubble_alpha,
                     ),
                 );
+            }
+            // Horizon PE: the "H" where the player put it (`MenuXform`).
+            if settings.control_style == ControlStyle::Mcpe {
+                let [cx, cy, cw, ch] = self.legacy_cluster();
+                self.menu_xform
+                    .apply(&mut *ui.batch, bubble_start, [cx + cw / 2.0, cy + ch / 2.0]);
             }
         }
 
@@ -3235,8 +3305,8 @@ impl TouchUi {
             0 => 502.0,
             1 => 430.0,
             2 => 470.0,
-            // Horizon PE: with the hotbar size slider's card among the rows.
-            3 => 458.0,
+            // Horizon PE: with the hotbar size slider's card and the magnifier's row among the rows.
+            3 => 512.0,
             _ => 340.0,
         };
         let max_scroll = (content_height - body_h).max(0.0);
@@ -4010,7 +4080,15 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 342.,
+                    body_y + HOTBAR_MAGNIFIER_Y,
+                    "Hotbar Magnifier",
+                    "Show the picked slot bigger above the hotbar",
+                    Some(settings.hotbar_magnifier),
+                    None,
+                );
+                draw_toggle_row(
+                    &mut ui,
+                    body_y + 396.,
                     "Offhand Button",
                     "Show the swap-hands button",
                     Some(settings.offhand_button),
@@ -4018,7 +4096,7 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 396.,
+                    body_y + 450.,
                     "Separate Shield Button",
                     "Off uses crouching to raise the shield",
                     Some(settings.shield_button),
@@ -4088,7 +4166,7 @@ impl TouchUi {
                 ui.border(sc_thumb_x - 7.0, sc_sl_y - 4.0, 14.0, 14.0, 7.0, text_c);
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 18.0 + step * 3.0,
+                    body_y + 18.0 + step * 4.0,
                     "Left-Handed Layout",
                     "Mirror movement and action buttons horizontally",
                     Some(settings.left_handed),
@@ -4096,7 +4174,7 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 18.0 + step * 4.0,
+                    body_y + 18.0 + step * 5.0,
                     "Toggle Sprint",
                     "Latch sprint on tap instead of holding",
                     Some(settings.sprint_toggle || settings.toggle_sprint),
@@ -4104,7 +4182,7 @@ impl TouchUi {
                 );
                 draw_toggle_row(
                     &mut ui,
-                    body_y + 18.0 + step * 5.0,
+                    body_y + 18.0 + step * 6.0,
                     "Inventory Walk Controls",
                     "Keep movement controls active while inventory is open",
                     Some(settings.inventory_controls),
@@ -4272,170 +4350,9 @@ impl TouchUi {
             ui.rounded(track_x, thumb_y, 3.0, thumb_h, 1.5, accent_hi);
         }
 
-        // Preset Management Sub-Modal (when self.presets_modal_open == true)
+        // The list of control layouts (presets.rs).
         if self.presets_modal_open {
-            ui.fill(0.0, 0.0, w, h, rgba(5, 4, 12, 195));
-            let mdw = (w - 24.0).clamp(320.0, 520.0);
-            let mdh = (h - 18.0).clamp(248.0, 360.0);
-            let mdx = (w - mdw) * 0.5;
-            let mdy = (h - mdh) * 0.5;
-            ui.rounded(mdx, mdy, mdw, mdh, 18.0, surface_bg);
-            ui.stroke_rounded(mdx, mdy, mdw, mdh, 18.0, 1.5, accent);
-            ui.text(
-                Face::SemiBold,
-                13.0,
-                mdx + 16.0,
-                mdy + 10.0,
-                text_c,
-                &format!("{} — Control Presets", settings.control_style.label()),
-            );
-            ui.text(
-                Face::Regular,
-                9.2,
-                mdx + 16.0,
-                mdy + 27.0,
-                muted_c,
-                &format!(
-                    "Independent presets stored in controls/{}/",
-                    settings.control_style.storage_subdir()
-                ),
-            );
-            let back_r = [mdx + mdw - 78.0, mdy + 10.0, 64.0, 28.0];
-            ui.rounded(back_r[0], back_r[1], back_r[2], back_r[3], 9.0, card_bg);
-            ui.border(back_r[0], back_r[1], back_r[2], back_r[3], 9.0, border_c);
-            ui.centered_fit(Face::SemiBold, 10.5, back_r, text_c, "Back");
-
-            let list_y = mdy + 48.0;
-            let row_h = 46.0;
-            let max_rows = ((mdh - 60.0) / (row_h + 6.0)).floor().max(1.0) as usize;
-            let fallback_presets;
-            let presets_slice = if self.cached_presets_style == Some(settings.control_style)
-                && !self.cached_presets.is_empty()
-            {
-                &self.cached_presets
-            } else {
-                fallback_presets = crate::android_controls::Settings::list_presets(
-                    std::path::Path::new("."),
-                    settings.control_style,
-                );
-                &fallback_presets
-            };
-            for (idx, preset) in presets_slice.iter().take(max_rows).enumerate() {
-                let ry = list_y + idx as f32 * (row_h + 6.0);
-                let row_r = [mdx + 14.0, ry, mdw - 28.0, row_h];
-                let sel = settings.preset_id.eq_ignore_ascii_case(&preset.id);
-                ui.rounded(
-                    row_r[0],
-                    row_r[1],
-                    row_r[2],
-                    row_r[3],
-                    11.0,
-                    if sel { card_sel } else { card_bg },
-                );
-                ui.stroke_rounded(
-                    row_r[0],
-                    row_r[1],
-                    row_r[2],
-                    row_r[3],
-                    11.0,
-                    if sel { 1.6 } else { 1.0 },
-                    if sel { accent } else { border_c },
-                );
-                let rx = row_r[0] + 12.0;
-                let rcy = ry + 16.0;
-                ui.stroke_rounded(
-                    rx,
-                    rcy,
-                    14.0,
-                    14.0,
-                    7.0,
-                    1.5,
-                    if sel { accent_hi } else { muted_c },
-                );
-                if sel {
-                    ui.rounded(rx + 3.5, rcy + 3.5, 7.0, 7.0, 3.5, accent_hi);
-                }
-                let title = if preset.is_default {
-                    format!("{} (Protected Default)", preset.name)
-                } else {
-                    preset.name.clone()
-                };
-                ui.text(
-                    Face::SemiBold,
-                    11.0,
-                    row_r[0] + 34.0,
-                    ry + 6.0,
-                    text_c,
-                    &title,
-                );
-                ui.text(
-                    Face::Regular,
-                    9.0,
-                    row_r[0] + 34.0,
-                    ry + 24.0,
-                    muted_c,
-                    &preset.description,
-                );
-
-                if !preset.is_default {
-                    let edit_r = [row_r[0] + row_r[2] - 104.0, ry + 8.0, 30.0, 30.0];
-                    ui.rounded(edit_r[0], edit_r[1], edit_r[2], edit_r[3], 8.0, surface_bg);
-                    ui.border(edit_r[0], edit_r[1], edit_r[2], edit_r[3], 8.0, border_c);
-                    ui.icon(
-                        Icon::Pencil,
-                        edit_r[0] + 7.0,
-                        edit_r[1] + 7.0,
-                        16.0,
-                        accent_hi,
-                    );
-                    // Delete: a first tap turns it red, a second one deletes.
-                    let armed = self.preset_delete_armed.as_deref() == Some(preset.id.as_str());
-                    let delete_r = [row_r[0] + row_r[2] - 140.0, ry + 8.0, 30.0, 30.0];
-                    let danger = rgba(230, 72, 72, 255);
-                    ui.rounded(
-                        delete_r[0],
-                        delete_r[1],
-                        delete_r[2],
-                        delete_r[3],
-                        8.0,
-                        if armed { danger } else { surface_bg },
-                    );
-                    ui.border(
-                        delete_r[0],
-                        delete_r[1],
-                        delete_r[2],
-                        delete_r[3],
-                        8.0,
-                        if armed { danger } else { border_c },
-                    );
-                    ui.icon(
-                        Icon::Trash,
-                        delete_r[0] + 7.0,
-                        delete_r[1] + 7.0,
-                        16.0,
-                        if armed { text_c } else { danger },
-                    );
-                }
-
-                let copy_r = [row_r[0] + row_r[2] - 68.0, ry + 8.0, 60.0, 30.0];
-                ui.rounded(copy_r[0], copy_r[1], copy_r[2], copy_r[3], 8.0, card_sel);
-                ui.border(copy_r[0], copy_r[1], copy_r[2], copy_r[3], 8.0, accent);
-                ui.icon(
-                    Icon::Copy,
-                    copy_r[0] + 7.0,
-                    copy_r[1] + 8.0,
-                    14.0,
-                    accent_hi,
-                );
-                ui.text(
-                    Face::SemiBold,
-                    9.8,
-                    copy_r[0] + 24.0,
-                    copy_r[1] + 7.0,
-                    text_c,
-                    "Copy",
-                );
-            }
+            self.draw_presets(&mut ui, settings);
         }
 
         // Copy / Edit Preset Name & Description Dialog
@@ -4544,6 +4461,23 @@ impl TouchUi {
 
         ui.finish();
     }
+}
+
+/// Horizon PE: whether the layout editor shows built-in control `c` and lets it be picked: one
+/// of what this app has (`TouchControls::in_app`: voice chat, a zoom or waypoint mod built in),
+/// shown, or hidden while the editor shows hidden ones. GoyControl's style has its joystick only.
+fn hud_editor_lists(
+    tc: &crate::android_controls::TouchControls,
+    ed: &crate::android_controls::Editor,
+    c: crate::android_controls::Control,
+) -> bool {
+    use crate::android_controls::{Control, ControlStyle};
+    if tc.settings.control_style == ControlStyle::GoyControl && c != Control::Move {
+        return false;
+    }
+    // Horizon PE: the menu buttons are listed whenever the editor is (they are no control of a
+    // play: `visible` says so while the editor's touch handler holds the editor out of `tc`).
+    tc.in_app(c) && (tc.visible(c) || ed.show_hidden || c == Control::MenuButtons)
 }
 
 fn push_undo_snapshot(
@@ -4959,13 +4893,10 @@ pub fn draw_hud_editor(
     // 3. Draw Built-in Controls (MCPE Style or GoyControl Joystick)
     let mut selected_rect_and_title: Option<([f32; 4], String)> = None;
     for c in Control::ALL {
-        if tc.settings.control_style == ControlStyle::GoyControl && c != Control::Move {
+        if !hud_editor_lists(tc, ed, c) {
             continue;
         }
         let vis = tc.visible(c);
-        if !vis && !ed.show_hidden {
-            continue;
-        }
         let p = tc.placement(c);
         let [nx, ny, nw, nh] = p.rect(tc.aspect());
         let [rx, ry, rw, rh] = [nx * w, ny * h, nw * w, nh * h];
@@ -6472,15 +6403,7 @@ pub fn draw_hud_editor(
                             p.passthrough,
                             false,
                         ),
-                        (
-                            if p.toggleable {
-                                "Mode: Toggle"
-                            } else {
-                                "Mode: Hold"
-                            },
-                            p.toggleable,
-                            false,
-                        ),
+                        (p.press_mode().label(), p.toggleable || p.is_single(), false),
                         (
                             if p.swipeable {
                                 "Swipe: ON"
@@ -7254,11 +7177,18 @@ pub fn touch_hud_editor(
                         } else if let Some(c) = ed.selected {
                             let slot = tc.settings.slot(c);
                             let pl = &mut tc.settings.layouts[mode_idx][slot];
+                            let before = pl.center;
                             let [_, _, rw, rh] = pl.rect(aspect);
                             pl.center = [
                                 center[0].clamp(rw * 0.5, (1.0 - rw * 0.5).max(rw * 0.5)),
                                 center[1].clamp(rh * 0.5, (1.0 - rh * 0.5).max(rh * 0.5)),
                             ];
+                            // Horizon PE: the button in the D-pad's middle goes with the D-pad.
+                            if c == Control::Move
+                                && tc.settings.mode == crate::android_controls::Mode::Dpad
+                            {
+                                tc.settings.follow_dpad(before);
+                            }
                         }
                         if ended {
                             ed.active_drag = None;
@@ -8153,9 +8083,7 @@ pub fn touch_hud_editor(
                                 0 => mutate_placement(tc, &ed, &|pl| {
                                     pl.passthrough = !pl.passthrough
                                 }),
-                                1 => {
-                                    mutate_placement(tc, &ed, &|pl| pl.toggleable = !pl.toggleable)
-                                }
+                                1 => mutate_placement(tc, &ed, &|pl| pl.cycle_press_mode()),
                                 2 => mutate_placement(tc, &ed, &|pl| pl.swipeable = !pl.swipeable),
                                 _ => {
                                     if let Some(idx) = ed.selected_custom {
@@ -8364,7 +8292,15 @@ pub fn touch_hud_editor(
                         }
                         3 => {
                             // + Add Button (supported in BOTH MCPE and GoyControl modes!)
-                            if tc.settings.custom_buttons.len() < 32 {
+                            if tc.settings.custom_buttons.len()
+                                >= crate::android_controls::layout::MAX_CUSTOM_BUTTONS
+                            {
+                                ed.status_msg = Some(format!(
+                                    "Button limit reached ({}).",
+                                    crate::android_controls::layout::MAX_CUSTOM_BUTTONS
+                                ));
+                                tc.clicked = true;
+                            } else {
                                 push_undo_snapshot(&mut ed, &tc.settings);
                                 let idx = tc.settings.custom_buttons.len();
                                 let is_goy = tc.settings.control_style == ControlStyle::GoyControl;
@@ -8467,11 +8403,7 @@ pub fn touch_hud_editor(
         }
 
         for &c in Control::ALL.iter().rev() {
-            if tc.settings.control_style == ControlStyle::GoyControl && c != Control::Move {
-                continue;
-            }
-            let vis = tc.visible(c);
-            if !vis && !ed.show_hidden {
+            if !hud_editor_lists(tc, &ed, c) {
                 continue;
             }
             let pl = tc.placement(c);
@@ -8586,7 +8518,10 @@ mod tests {
             ),
             Some(InGameMenuAction::Close)
         );
-        assert_eq!(settings.virtual_mouse_sensitivity, 1.);
+        assert_eq!(
+            settings.virtual_mouse_sensitivity,
+            crate::android_controls::Settings::default().virtual_mouse_sensitivity
+        );
         // A deliberate horizontal drag still adjusts the slider.
         ui.hub_scroll = 0.;
         ui.floating_menu_touch(
@@ -8610,6 +8545,102 @@ mod tests {
         );
     }
 
+    /// Horizon PE: the layout editor shows and picks only the controls of what the app has: the
+    /// zoom and waypoint buttons where a zoom or waypoint mod is built in, the microphone where
+    /// there is voice chat; hidden ones shown or not.
+    #[test]
+    fn the_layout_editor_has_only_the_controls_of_what_the_app_has() {
+        use crate::android_controls::{Control, ControlStyle, TouchControls};
+        let mut tc = TouchControls::default();
+        tc.viewport(2532, 1170);
+        tc.open_editor();
+        let lists = |tc: &TouchControls, c| hud_editor_lists(tc, tc.editor.as_ref().unwrap(), c);
+        assert!(tc.editor.as_ref().unwrap().show_hidden);
+        let extra = [
+            Control::Voice,
+            Control::Zoom,
+            Control::Waypoints,
+            Control::AddWaypoint,
+        ];
+        for c in extra {
+            assert!(!lists(&tc, c), "{c:?}");
+        }
+        assert!(lists(&tc, Control::Jump) && lists(&tc, Control::Perspective));
+        // Built in: listed, a mod on or off (hidden ones are shown to be placed).
+        tc.zoom_in_app = true;
+        tc.waypoints_in_app = true;
+        for c in [Control::Zoom, Control::Waypoints, Control::AddWaypoint] {
+            assert!(lists(&tc, c), "{c:?}");
+        }
+        assert!(!lists(&tc, Control::Voice));
+        tc.voice_in_app = true;
+        assert!(lists(&tc, Control::Voice));
+        // Without hidden ones shown: those the player hid are not listed.
+        tc.editor.as_mut().unwrap().show_hidden = false;
+        tc.settings.button_visibility[Control::Zoom as usize] = 2;
+        assert!(!lists(&tc, Control::Zoom) && lists(&tc, Control::Waypoints));
+        // GoyControl's style: its joystick only.
+        tc.editor.as_mut().unwrap().show_hidden = true;
+        tc.settings.control_style = ControlStyle::GoyControl;
+        assert!(lists(&tc, Control::Move) && !lists(&tc, Control::Jump));
+    }
+
+    /// Horizon PE: each of the Buttons tab's rows is hit where it is drawn: the Hotbar
+    /// Magnifier's under Reset Sizes, and the rows under it a step lower for it.
+    #[test]
+    fn the_buttons_tab_rows_are_hit_under_the_hotbar_magnifier() {
+        let atlas = HudAtlas::boot();
+        let mut batch = HudBatch::new(
+            [1280, 720],
+            crate::hud::GuiScale {
+                requested: 0,
+                unicode: false,
+            },
+        );
+        let (w, h, density, scale) = {
+            let ui = crate::android_control_theme::Ui::mobile(&atlas, &mut batch, (0., 0.));
+            (ui.w, ui.h, ui.density, ui.batch.scale)
+        };
+        let (_, _, _, _, _, cx, cw, top, _) = hub_metrics(w, h);
+        let point = |x: f32, y: f32| [x * density / scale, y * density / scale];
+        let mut settings = crate::android_controls::Settings::default();
+        assert!(
+            settings.hotbar_magnifier,
+            "on unless the player turns it off"
+        );
+        let rows = [
+            (RESET_SIZES_Y, InGameMenuAction::ResetSizes),
+            (HOTBAR_MAGNIFIER_Y, InGameMenuAction::ToggleHotbarMagnifier),
+            (18. + 54. * 4., InGameMenuAction::ToggleLeftHanded),
+            (18. + 54. * 5., InGameMenuAction::ToggleSprintMode),
+            (18. + 54. * 6., InGameMenuAction::ToggleInventoryControls),
+            (396., InGameMenuAction::ToggleOffhandButton),
+            (450., InGameMenuAction::ToggleShieldButton),
+        ];
+        for (id, (row_y, action)) in rows.into_iter().enumerate() {
+            let mut ui = TouchUi {
+                floating_menu: true,
+                hub_tab: 3,
+                ..Default::default()
+            };
+            // The row scrolled to where the content pane shows it.
+            ui.hub_scroll = (row_y - 100.).max(0.);
+            let p = point(cx + cw / 2., top + row_y - ui.hub_scroll + 23.);
+            let id = id as u64 + 1;
+            ui.floating_menu_touch(
+                &mut batch,
+                &atlas,
+                id,
+                TouchPhase::Started,
+                p,
+                &mut settings,
+            );
+            let ended =
+                ui.floating_menu_touch(&mut batch, &atlas, id, TouchPhase::Ended, p, &mut settings);
+            assert_eq!(ended, Some(action), "the row at {row_y}");
+        }
+    }
+
     /// Starling: the hub's Launcher sits in its header between the title's line and the controls'
     /// badge, or not at all when the hub is too narrow for it.
     #[test]
@@ -8627,6 +8658,41 @@ mod tests {
         assert!(r[0] >= dx + HUB_TITLE_END && r[0] < dx + HUB_LINE_END);
         // The narrowest (352): none.
         assert!(hub_launcher_button(dx, 20.0, 352.0).is_none());
+    }
+
+    /// Horizon PE: the "..." button, moved by the player in the editor (`MenuXform`), is hit where
+    /// it is drawn now and no longer where the factory had it; hidden in play it is hit nowhere,
+    /// and on a screen it is hit as the player set them to show there.
+    #[test]
+    fn the_more_button_is_hit_where_the_player_put_it() {
+        let mut ui = TouchUi::default();
+        let (w, h) = (640.0, 288.0);
+        // The factory's: 39 to 72 across, 3 to 23 down.
+        assert!(matches!(
+            ui.action(w, h, [50.0, 10.0], false),
+            Some(Action::More)
+        ));
+        ui.menu_xform = crate::android_controls::MenuXform {
+            shift: [100.0, 50.0],
+            ..Default::default()
+        };
+        assert!(matches!(
+            ui.action(w, h, [150.0, 60.0], false),
+            Some(Action::More)
+        ));
+        assert!(ui.action(w, h, [50.0, 10.0], false).is_none());
+        // Not shown in play: none there; on a screen: there.
+        ui.menu_xform.shown = false;
+        assert!(ui.action(w, h, [150.0, 60.0], false).is_none());
+        assert!(matches!(
+            ui.action(w, h, [150.0, 60.0], true),
+            Some(Action::More)
+        ));
+        // Its factory place and the cluster the game tells the controls of.
+        ui.utility_offset_y = 24.0;
+        assert_eq!(ui.legacy_cluster(), [3.0, 27.0, 69.0, 20.0]);
+        ui.hub_visible = false;
+        assert_eq!(ui.legacy_cluster(), [3.0, 27.0, 33.0, 20.0]);
     }
 
     /// The hub's "..." and its "H" button drawn between a camera cutout's strips (as
@@ -9092,6 +9158,36 @@ mod tests {
         assert_eq!(p, [120.0, 70.0]);
         ui.relative_touch(1, [310.0, 195.0], TouchPhase::Ended, p, size, 2.0, true);
         assert_eq!(ui.relative_click(true), None);
+    }
+    #[test]
+    fn virtual_mouse_scrolls_with_a_second_finger_and_the_pointer_stays() {
+        use TouchPhase::{Ended, Moved, Started};
+        let mut ui = TouchUi::default();
+        let cursor = [100.0, 80.0];
+        let size = [400.0, 240.0];
+        let pointer = |ui: &mut TouchUi, y: f32, phase| {
+            ui.relative_touch(1, [300.0, y], phase, cursor, size, 1.0, true)
+        };
+        let second = |ui: &mut TouchUi, y: f32, phase| ui.relative_scroll(2, [340.0, y], phase);
+        // One finger is the pointer's: it scrolls nothing, and moves the pointer.
+        assert_eq!(ui.relative_scroll(1, [300.0, 200.0], Started), None);
+        pointer(&mut ui, 200.0, Started);
+        assert_eq!(ui.relative_scroll(1, [300.0, 205.0], Moved), None);
+        assert_eq!(pointer(&mut ui, 205.0, Moved), [100.0, 85.0]);
+        // A second finger lands and both move down 30: that scrolls 30, and the pointer stays.
+        assert_eq!(second(&mut ui, 200.0, Started), Some(0.0));
+        assert_eq!(pointer(&mut ui, 235.0, Moved), cursor);
+        assert_eq!(second(&mut ui, 230.0, Moved), Some(30.0));
+        assert_eq!(second(&mut ui, 220.0, Moved), Some(-10.0));
+        // Lifting either finger clicks nothing.
+        assert_eq!(second(&mut ui, 220.0, Ended), Some(0.0));
+        pointer(&mut ui, 235.0, Ended);
+        assert_eq!(ui.relative_click(true), None);
+        // The next finger alone is the pointer's again, and a tap of it clicks.
+        assert_eq!(ui.relative_scroll(3, [300.0, 200.0], Started), None);
+        ui.relative_touch(3, [300.0, 200.0], Started, cursor, size, 1.0, true);
+        ui.relative_touch(3, [300.0, 200.0], Ended, cursor, size, 1.0, true);
+        assert_eq!(ui.relative_click(true), Some(false));
     }
     #[test]
     fn virtual_mouse_tap_hold_cancel_and_click_preference() {

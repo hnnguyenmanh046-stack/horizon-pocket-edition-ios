@@ -13,6 +13,7 @@ use horizon_client::{boss_overlay, hud_layout, hud_overlays};
 /// scissors back into the full frame after drawing it.
 pub(super) struct HudArea {
     full: [f32; 2],
+    bleed: [f32; 4],
     origin: [f32; 2],
     first_vertex: usize,
     first_blend: usize,
@@ -22,18 +23,28 @@ impl HudArea {
     pub(super) fn begin(batch: &mut HudBatch, [left, top, right, bottom]: [f32; 4]) -> Self {
         let area = Self {
             full: [batch.width, batch.height],
+            bleed: batch.bleed,
             origin: [left, top],
             first_vertex: batch.vertices.len(),
             first_blend: batch.blends.len(),
         };
         batch.width -= left + right;
         batch.height -= top + bottom;
+        batch.bleed = [0.0; 4];
+        area
+    }
+
+    /// A menu's area: its backgrounds go on to the frame's edges (`HudBatch::bled`).
+    pub(super) fn begin_menu(batch: &mut HudBatch, insets: [f32; 4]) -> Self {
+        let area = Self::begin(batch, insets);
+        batch.bleed = insets;
         area
     }
 
     pub(super) fn finish(self, batch: &mut HudBatch) {
         let [x, y] = self.origin;
         [batch.width, batch.height] = self.full;
+        batch.bleed = self.bleed;
         if self.origin == [0.0; 2] {
             return;
         }
@@ -105,6 +116,38 @@ pub(super) fn hotbar_lift(zoom: f32) -> f32 {
     22.0 * (zoom - 1.0)
 }
 
+/// Horizon PE: how far the notch or the Dynamic Island reaches into `batch`'s view from its left,
+/// top, right and bottom, in GUI pixels: none with "Avoid camera cutout" off.
+fn housing(batch: &HudBatch, settings: &horizon_client::settings::Settings) -> [f32; 4] {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    if settings.touch.avoid_cutout {
+        return crate::android::safe_insets().map(|px| px as f32 / batch.scale.max(1.0));
+    }
+    let _ = (batch, settings);
+    [0.0; 4]
+}
+
+/// A menu's margins in the frame `batch`: the player's own, and the camera housing's. `editing`:
+/// the sliders of the player's are open, and the page they are on stays where it is.
+pub(super) fn menu_margins(
+    batch: &HudBatch,
+    settings: &horizon_client::settings::Settings,
+    editing: bool,
+) -> [f32; 4] {
+    use horizon_client::android_display::{
+        DisplayOption as D, clear_of_housing, interface_safe_zone,
+    };
+    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+    let margins = if editing || !phone {
+        [0; 2]
+    } else {
+        [D::InterfaceHorizontal, D::InterfaceVertical].map(|option| option.value(settings))
+    };
+    let size = [batch.width, batch.height];
+    let zone = interface_safe_zone(size, margins);
+    clear_of_housing(size, zone, housing(batch, settings))
+}
+
 impl Game<'_> {
     /// Horizon PE: how many times its size the hotbar is drawn (`TouchControls::fit_big_hotbar`).
     pub(super) fn hotbar_zoom(&self) -> f32 {
@@ -119,11 +162,12 @@ impl Game<'_> {
     }
 
     /// Horizon PE: while a finger slides along the hotbar it covers the slot it is on: the slot
-    /// is shown again above it, twice the hotbar's size, with the item in it.
+    /// is shown again above it, twice the hotbar's size, with the item in it. Not with the
+    /// player's "Hotbar magnifier" off (`Settings::hotbar_magnifier`).
     pub(super) fn draw_hotbar_pick(&self, batch: &mut HudBatch, zoom: f32, lift: f32) {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            if !self.mobile.hotbar.active() {
+            if !self.mobile.hotbar.active() || !self.mobile.controls.settings.hotbar_magnifier {
                 return;
             }
             let area = HudZoom::begin(batch, zoom * 2.0, lift);
@@ -167,7 +211,7 @@ impl Game<'_> {
 
     pub(super) fn interface_area(&self, batch: &mut HudBatch) -> HudArea {
         let insets = self.interface_insets(batch);
-        HudArea::begin(batch, insets)
+        HudArea::begin_menu(batch, insets)
     }
 
     pub(super) fn draw_interface_overlays(&mut self, batch: &mut HudBatch) {
@@ -203,24 +247,10 @@ impl Game<'_> {
         {
             // Keep the editor in place while its sliders preview the menu bounds.
             let editing = self.screen == Screen::Options && self.ui.options.display_open();
-            return self.menu_margins(batch, editing);
+            return menu_margins(batch, &self.settings, editing);
         }
         let _ = batch;
         [0.0; 4]
-    }
-
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn menu_margins(&self, batch: &HudBatch, editing: bool) -> [f32; 4] {
-        use horizon_client::android_display::{DisplayOption as D, interface_safe_zone};
-        let margins = if editing {
-            [0; 2]
-        } else {
-            [
-                D::InterfaceHorizontal.value(&self.settings),
-                D::InterfaceVertical.value(&self.settings),
-            ]
-        };
-        interface_safe_zone([batch.width, batch.height], margins)
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -278,7 +308,7 @@ impl Game<'_> {
     }
 
     pub(super) fn draw_performance_overlays(&mut self, batch: &mut HudBatch) {
-        let hud = self.hud_safe_insets(batch);
+        let hud = self.text_safe_insets(batch);
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.title.is_some() || self.screen != Screen::Playing {
             // The compact counter sits below Back in the utility buttons' layout.
@@ -374,6 +404,17 @@ impl Game<'_> {
         }
     }
 
+    /// The HUD's margins for lines of text along the edges, F3 and the frame graph: clear of the
+    /// notch or the Dynamic Island too (issue 47), where the HUD itself stays in the middle.
+    pub(super) fn text_safe_insets(&self, batch: &HudBatch) -> [f32; 4] {
+        let zone = self.hud_safe_insets(batch);
+        horizon_client::android_display::beside_housing(
+            [batch.width, batch.height],
+            zone,
+            housing(batch, &self.settings),
+        )
+    }
+
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn draw_safe_zone(
         &self,
@@ -384,7 +425,7 @@ impl Game<'_> {
         let (margins, color) = match zone {
             SafeZone::Hud => (self.hud_safe_insets(batch), 0xffffffff),
             SafeZone::Interface => (
-                self.menu_margins(batch, false),
+                menu_margins(batch, &self.settings, false),
                 horizon_client::hud::rgba(188, 171, 255, 255),
             ),
             SafeZone::Buttons => (
@@ -453,15 +494,18 @@ impl Game<'_> {
                 .map(|b| (hud_layout::width(font, &b.name.resolve_legacy()) + 1) / 2)
                 .fold(hud_overlays::BOSS_BAR_WIDTH / 2, i32::max);
             let bottom = hud_overlays::boss_bars_bottom(hi, bars.len());
-            room.add(
-                Keep::BossBars,
-                [
-                    (wi / 2 - half) as f32,
-                    0.0,
-                    (2 * half) as f32,
-                    bottom as f32,
-                ],
-            );
+            // Horizon PE: where Raised has put the boss bars, and how big it draws them. Hidden,
+            // they keep nothing out, except where Raised's editor shows them dimmed.
+            let look = self.raised_look(horizon_client::raised::BOSSBAR);
+            if !look.hidden || self.raised_recording() {
+                let shift = self
+                    .raised_shift(horizon_client::raised::BOSSBAR)
+                    .map(|v| v as f32);
+                room.add(
+                    Keep::BossBars,
+                    boss_keep(wi, half, bottom, shift, look.factor()),
+                );
+            }
         }
         room
     }
@@ -472,10 +516,13 @@ impl Game<'_> {
     pub(super) fn keep_status_rows(&mut self, draws: &[hud_layout::GuiDraw], w: i32, h: i32) {
         if let Some(top) = hud_layout::draws_top(draws).filter(|top| *top < h) {
             let half = hud_overlays::HOTBAR_HALF_WIDTH;
+            // Horizon PE: the rows stand where Raised has put the hotbar's layer.
+            let [dx, dy] = self.raised_shift(horizon_client::raised::HOTBAR);
+            let top = (top + dy).max(0);
             self.ui.room.add(
                 Keep::StatusRows,
                 [
-                    (w / 2 - half) as f32,
+                    (w / 2 - half + dx) as f32,
                     top as f32,
                     (2 * half) as f32,
                     (h - top) as f32,
@@ -496,10 +543,17 @@ impl Game<'_> {
     /// They go on timing out meanwhile, as under F1.
     pub(super) fn draw_every_toast(&mut self, batch: &mut HudBatch, hidden: bool) {
         let hidden = hidden || self.overlay_holds_view();
-        self.draw_toasts(batch, hidden);
-        self.draw_tutorial_toasts(batch, hidden);
-        self.draw_pack_toasts(batch, hidden);
-        self.draw_music_toast(batch, hidden);
+        self.draw_toast_stack(batch, hidden);
+    }
+
+    /// The toasts, all kinds, where Raised puts them (its "toasts" layer).
+    pub(in crate::game) fn draw_toast_stack(&mut self, batch: &mut HudBatch, hidden: bool) {
+        self.raised_layer(horizon_client::raised::TOASTS, batch, |g, batch| {
+            g.draw_toasts(batch, hidden);
+            g.draw_tutorial_toasts(batch, hidden);
+            g.draw_pack_toasts(batch, hidden);
+            g.draw_music_toast(batch, hidden);
+        });
     }
 
     /// The hands drawn in first person this frame: none while an overlay holds the view, as the
@@ -509,6 +563,91 @@ impl Game<'_> {
             [false; 2]
         } else {
             self.hands_to_render()
+        }
+    }
+}
+
+/// The keep-out of the boss bars in a view `wi` GUI px wide: `half` the width of the widest bar or
+/// name, `bottom` the lowest edge of the bars (from the view's top). Raised draws them `factor`
+/// times their size about the middle of their top edge (where the first name's top is), and moves
+/// them by `shift`. At a factor of one, as the game lays them out.
+fn boss_keep(wi: i32, half: i32, bottom: i32, shift: [f32; 2], factor: f32) -> [f32; 4] {
+    let [dx, dy] = shift;
+    // The first bar's name sits 9 px above the bar.
+    let top = (hud_overlays::BOSS_BAR_TOP - 9) as f32;
+    let half = half as f32 * factor;
+    let bottom = top + (bottom as f32 - top) * factor;
+    [
+        (wi / 2) as f32 - half + dx,
+        dy.max(0.0),
+        2.0 * half,
+        // Moved down, the bars' height is the same from `y`; moved up, what is left of them below
+        // the view's top.
+        (bottom + dy.min(0.0)).max(0.0),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How the keep-out was made before the bars could be drawn at another size.
+    fn boss_keep_before(wi: i32, half: i32, bottom: i32, [dx, dy]: [f32; 2]) -> [f32; 4] {
+        [
+            (wi / 2 - half) as f32 + dx,
+            dy.max(0.0),
+            (2 * half) as f32,
+            (bottom as f32 + dy.min(0.0)).max(0.0),
+        ]
+    }
+
+    #[test]
+    fn the_boss_bars_keep_out_is_as_it_was_at_full_size() {
+        for wi in [320, 427, 569, 852, 1001] {
+            for half in [91, 100, 143, 260] {
+                for bottom in [17, 36, 55] {
+                    for shift in [[0.0, 0.0], [12.0, 7.0], [-30.0, -20.0], [-1000.0, -1000.0]] {
+                        assert_eq!(
+                            boss_keep(wi, half, bottom, shift, 1.0),
+                            boss_keep_before(wi, half, bottom, shift),
+                            "{wi} {half} {bottom} {shift:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_boss_bars_keep_out_is_as_big_as_they_are_drawn_about_the_middle_of_their_top() {
+        let full = boss_keep(427, 91, 17, [0.0, 0.0], 1.0);
+        assert_eq!(full, [122.0, 0.0, 182.0, 17.0]);
+        // Half the size: half as wide, round the middle of the view; the bottom comes up toward
+        // the top of the name (3 px down), not the screen's top.
+        let half = boss_keep(427, 91, 17, [0.0, 0.0], 0.5);
+        assert_eq!(half, [167.5, 0.0, 91.0, 10.0]);
+        assert!(
+            (half[0] + half[2] / 2.0 - 213.0).abs() < 1e-3,
+            "still centred"
+        );
+        // One and a half times: wider and lower, and the moves are not sized.
+        let big = boss_keep(427, 91, 17, [0.0, 0.0], 1.5);
+        assert_eq!(big, [76.5, 0.0, 273.0, 24.0]);
+        let moved = boss_keep(427, 91, 17, [10.0, 6.0], 0.5);
+        assert_eq!([moved[0] - 10.0, moved[1] - 6.0], [half[0], half[1]]);
+        assert_eq!(moved[2], half[2]);
+        // Moved up past the top, what is left of the bars' height is below it.
+        let up = boss_keep(427, 91, 17, [0.0, -6.0], 0.5);
+        assert_eq!((up[1], up[3]), (0.0, 4.0));
+        // Never a negative size, however far up.
+        assert_eq!(boss_keep(427, 91, 17, [0.0, -500.0], 0.3)[3], 0.0);
+        // Smaller keeps out less, at every step of the scale.
+        let mut last = f32::MAX;
+        for scale in (30..=150).rev().step_by(10) {
+            let keep = boss_keep(427, 91, 36, [0.0, 0.0], scale as f32 / 100.0);
+            assert!(keep[2] < last, "{scale}");
+            last = keep[2];
+            assert!(keep[2] > 0.0 && keep[3] > 0.0, "{scale}");
         }
     }
 }

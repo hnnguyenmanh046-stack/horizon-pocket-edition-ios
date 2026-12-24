@@ -163,6 +163,45 @@ bundles (Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen), both under
 (`LICENSE.txt` and `c_src/mimalloc/v3/LICENSE` in that folder). It holds only the v3 sources. One
 change: `mi_popcount` in `include/mimalloc/bits.h` uses mimalloc's portable bit count on MSVC
 x86/x64 instead of the POPCNT instruction, which CPUs before Nehalem lack (#7264).
+## Opus (voice chat's codec)
+
+Voice chat codes voices with [Opus](https://opus-codec.org/), built from the sources bundled in the
+[opusic-sys](https://github.com/DoumanAsh/opusic-sys) crate through the
+[opus](https://github.com/SpaceManiac/opus-rs) crate (MIT or Apache-2.0). libopus is under the
+3-clause BSD licence:
+
+> Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry,
+> CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon
+>
+> Redistribution and use in source and binary forms, with or without modification, are permitted
+> provided that the following conditions are met:
+>
+> - Redistributions of source code must retain the above copyright notice, this list of conditions
+>   and the following disclaimer.
+> - Redistributions in binary form must reproduce the above copyright notice, this list of
+>   conditions and the following disclaimer in the documentation and/or other materials provided
+>   with the distribution.
+> - Neither the name of Internet Society, IETF or IETF Trust, nor the names of specific
+>   contributors, may be used to endorse or promote products derived from this software without
+>   specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+> IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+> FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+> CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+> DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+> IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
+> OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## RNNoise (voice chat's noise filter)
+
+The noise filter a player may turn on for their microphone is
+[nnnoiseless](https://github.com/jneem/nnnoiseless) by Joe Neeman, a port to Rust of Xiph's
+[RNNoise](https://gitlab.xiph.org/xiph/rnnoise) (Copyright 2017-2018 Mozilla, Copyright 2008-2011
+Octasic Inc., Copyright 2007-2009 Xiph.Org Foundation, Copyright 2003-2004 Mark Borgerding), under
+the same 3-clause BSD licence as Opus above.
+
 ## Create
 
 `crates/horizon-client/src/game/kinetic_machines.rs` ports
@@ -428,6 +467,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+## Raised
+
+The Raised page in Options (`crates/horizon-client-render/src/raised.rs`, `raised_screen.rs`,
+`game/interface/raised_hud.rs`) follows [Raised](https://github.com/yurisuika/Raised) by Yurisuika, which is under the
+GNU Lesser General Public License v3.0 or later: its groups of layers, their positions and offsets, the selection
+indicator setting, its screens (the groups, the editor, the settings and the Add, Rename and Remove windows, with
+their sizes, places and words), and its config file `raised.json`, so a file made for the mod works here. The code is
+Horizon PE's own Rust, written after reading the mod's source for what it does and what its file holds. None of the
+mod's Java is included, and it is not a translation of it. The mod's textures for those screens (its three window
+backgrounds, the arrows of its layer lists, the position glyphs, the layer icons and the square selection indicator, in
+`crates/horizon-client/assets/raised/`) are the mod's own PNG files, from its repository under the same license, and a
+resource pack's `raised:` textures of the same names are used instead when there is one. A resource pack's own
+`raised:hud/hotbar_selection` is used in place of the bundled square indicator, and it is what the indicator setting's
+Auto looks for.
+
 ## Just Enough Items
 
 The Recipes GUI sprites and settings icon under `crates/horizon-client-render/src/jei_recipes` are from
@@ -624,3 +678,14 @@ Copyright (c) 2026 Ludovic Marie and the Horizon contributors.
   load (`loading_frame_due` in `game/runtime/loading_screen.rs`), from its commit f5cf0231bc.
 - Shadow maps of at most 4096 on Android (`shadow_side_limit` in `gfx/pack_shadow.rs`), from
   `max_shadow` in its `gfx/pack_shadow.rs` and `gfx/native_shadow.rs`.
+
+## Native mods built into Horizon PE: Shared Worlds + Mods
+
+That edition's app contains fifteen native mods, compiled from the sources in `native-mods/`:
+AppleSkin (sillysoufi), Armor Status and Status Effect HUD (CayMac), BiomeCompass, Enchantment
+Hints, SmartF3 and TreeFall (d3grando), ContinuityHorizon (tariksabanuz), Coordinates HUD and Zoom
+(Horizon), Better Dynamic Lights (DeportedToHell), RightClickHarvest (Domanffe), ShulkerPeek
+(vstxx) and Waymap (Aron, after Nirokx's horizon-waypoints), all under the MIT licence; and Jade
+(Snownee; Horizon port by Joeypc6) under CC BY-NC-SA 4.0, which is why that edition is not for
+commercial use. `native-mods/README.md` has each one's version, source and licence, and what was
+changed in six of them.

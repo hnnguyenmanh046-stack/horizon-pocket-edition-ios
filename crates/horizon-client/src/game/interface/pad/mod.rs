@@ -728,6 +728,22 @@ impl Game<'_> {
                 }
                 Ok(())
             }
+            // The mods' keys (game/pocket/mod_keys.rs): Zoom's for as long as the button is
+            // held, Waymap's as a press.
+            Route::Zoom => {
+                self.mod_key_hold("pad", &super::mod_keys::ZOOM, down);
+                Ok(())
+            }
+            Route::Waypoints | Route::AddWaypoint => {
+                if down {
+                    self.mod_key_tap(if route == Route::Waypoints {
+                        &super::mod_keys::WAYPOINTS
+                    } else {
+                        &super::mod_keys::ADD_WAYPOINT
+                    });
+                }
+                Ok(())
+            }
             #[cfg(any(target_os = "android", target_os = "ios"))]
             Route::Sneak if self.touch_shown() && self.mobile.controls.vertical_movement => {
                 self.toggles.0[SNEAK].is_down = down;

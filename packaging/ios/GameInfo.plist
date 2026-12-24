@@ -48,7 +48,7 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>Horizon Pocket Edition is an iOS port of Horizon, based on Starling; all MIT licensed. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>A native mod built into this app asked to use the microphone.</string>
+	<string>Voice chat with the players of your shared world uses the microphone, only while you turn it on. A native mod built into this app may ask for it too.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<!-- With UIFileSharingEnabled, this is what lists Documents under "On My iPhone" in the Files app:
@@ -203,6 +203,15 @@
 	     description present before any motion API is touched. -->
 	<key>NSMotionUsageDescription</key>
 	<string>Horizon PE aims with the phone's gyroscope when the touch layout asks for it.</string>
+	<!-- The apps that install the game (crates/horizon-client/src/store_links.rs): iOS says whether one
+	     is on the phone only for the schemes named here. -->
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>sidestore</string>
+		<string>altstore</string>
+		<string>flarestore</string>
+		<string>livecontainer</string>
+	</array>
 	<!-- Without it an iPhone caps every app at 60 Hz; with it ProMotion follows the game's frames. -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
@@ -226,7 +235,10 @@
 		</dict>
 	</dict>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 	<key>UIDeviceFamily</key>
 	<array>
 		<integer>1</integer>

@@ -222,8 +222,7 @@ impl Game<'_> {
         self.set_screen(Screen::Options);
         self.options_from_title = from_title;
         let minecart_improvements = self.minecart_improvements();
-        // Restore fullbright when leaving another server.
-        self.hold_fullbright();
+        self.sync_fullbright();
         let ui = &mut self.ui.options;
         // The game puts the skin on (game/own_skin.rs).
         ui.skin_page = true;
@@ -294,6 +293,13 @@ impl Game<'_> {
             .renderer
             .as_ref()
             .map_or(Default::default(), |r| r.output());
+        // The phone's keyboard covers the screen's lower part: Raised's name window rises above it.
+        let covered = if batch.scale > 0.0 {
+            self.keyboard_height() as f32 / batch.scale
+        } else {
+            0.0
+        };
+        self.ui.options.set_keyboard_lift(covered);
         self.ui
             .options
             .draw_background(&self.settings, output, batch, &self.gui.atlas);
@@ -674,6 +680,7 @@ impl Game<'_> {
                 Event::NativeSetting(i, j) => self.native_setting_event(i, j),
                 Event::Credits => self.open_win_screen(false, super::win::Finish::Options),
                 Event::HudEditor => self.open_hud_editor(true),
+                Event::RaisedPlace => self.open_raised_place(),
                 // AccessibilityOptionsScreen's link button: ConfirmLinkScreen
                 // back to the options screen.
                 Event::AccessibilityHelp => {
@@ -795,7 +802,7 @@ impl Game<'_> {
         {
             self.settings.horizon.save(dir);
         }
-        self.hold_fullbright();
+        self.sync_fullbright();
         let s = &self.settings;
         if let Some(r) = self.renderer.as_mut() {
             r.gamma = s.gamma;
@@ -1008,17 +1015,60 @@ impl Game<'_> {
     /// something moved one of them: `window::display_paced_wait`). The wait is counted from
     /// when the display handed this frame its image. False when no image was handed over
     /// this frame (nothing drawn, or frame generation presents): the limiter paces it.
+    ///
+    /// Horizon PE: the screen is asked for the cap's own rate first (`prefer_display_rate`), and
+    /// the rate it then runs at is what a frame waits by: at the cap's rate, none.
     #[cfg(target_os = "ios")]
     fn display_paced(&mut self, limit: i32) -> bool {
-        let Some(acquired) = self.renderer.as_mut().and_then(|r| r.acquired_at.take()) else {
-            return false;
-        };
-        let refresh = self
+        use horizon_client::window::CapPacing;
+        use std::sync::{Mutex, PoisonError};
+        // Horizon PE: a cap of half the screen's highest rate is held the screen's way while
+        // frames fit it, the timer's once they miss it (`window::CapPacing`; kept between starts).
+        static PACING: Mutex<Option<CapPacing>> = Mutex::new(None);
+        let highest = self
             .window
             .as_ref()
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz())
             .map_or(60.0, |mhz| f64::from(mhz) / 1000.0);
+        // Not while it rests: the real frames are all there are (`gfx::Resting`).
+        let generated = (self.renderer.as_ref()).is_some_and(|r| r.frame_generation_runs());
+        let (counting, scene, pack) = self.cap_pacing_frame();
+        // What each cap and pack ended on, kept between starts (`CapPacing::learned`).
+        const CAP_PACING_FILE: &str = "horizon-cap-pacing.txt";
+        let mut kept = PACING.lock().unwrap_or_else(PoisonError::into_inner);
+        let pacing = kept.get_or_insert_with(|| {
+            let path = Self::game_dir().join(CAP_PACING_FILE);
+            CapPacing::from_learned(&std::fs::read_to_string(path).unwrap_or_default())
+        });
+        pacing.context(limit, pack, std::time::Instant::now());
+        Self::prefer_display_rate(pacing.rate(limit, generated, highest));
+        let Some(acquired) = self.renderer.as_mut().and_then(|r| r.acquired_at.take()) else {
+            return false;
+        };
+        if CapPacing::applies(limit, generated, highest)
+            && let Some(mode) = pacing.frame(acquired, counting, scene)
+        {
+            let rate = pacing.rate(limit, generated, highest);
+            log::info!(
+                "Horizon: a frame cap of {limit} is held {} now (the screen at {rate:.0} Hz)",
+                match mode {
+                    horizon_client::window::CapMode::Screen => "by the screen: frames fit it",
+                    horizon_client::window::CapMode::Timer =>
+                        "by a timer: frames missed the screen",
+                }
+            );
+            Self::prefer_display_rate(rate);
+            let path = Self::game_dir().join(CAP_PACING_FILE);
+            if let Err(e) = std::fs::write(&path, pacing.learned()) {
+                log::warn!("Horizon: {} is not written: {e}", path.display());
+            }
+        }
+        // The rate the screen runs at, as iOS's display link says: never taken below 60, which
+        // is what was asked at least.
+        let refresh = horizon_gamecontroller::display_frame_rate()
+            .filter(|rate| (59.0..=highest + 1.0).contains(rate))
+            .unwrap_or(highest);
         if let Some(wait) = horizon_client::window::display_paced_wait(limit, refresh) {
             let until = acquired + wait;
             // Short sleeps: a long one runs late by a share of its length.
@@ -1030,7 +1080,71 @@ impl Game<'_> {
                 std::thread::sleep(left.min(std::time::Duration::from_millis(1)));
             }
         }
+        pacing.started(std::time::Instant::now());
         true
+    }
+
+    /// Horizon PE: tells the player why frame generation rests, once each time it is turned on
+    /// (`gfx::Resting`): it looked broken, or was blamed for a slow game (issue 47).
+    pub(super) fn tell_frame_generation_rests(&mut self) {
+        use horizon_client::gfx::Resting;
+        let Some(why) = (self.renderer.as_mut()).and_then(|r| r.frame_generation_resting()) else {
+            return;
+        };
+        let words = lang::get(match why {
+            Resting::KeepsUp => {
+                "Frame Generation is waiting: the game already keeps up with your screen."
+            }
+            Resting::Slower => "Frame Generation is resting: it would make the game slower here.",
+        });
+        self.system_message(horizon_client::text::Text::literal(words));
+    }
+
+    /// Horizon PE: what `display_paced`'s frame cap pacing (`window::CapPacing`) is told of this
+    /// frame: a world in play (no screen over it, not paused, the app in front), the world and
+    /// dimension it is, and the shader pack drawing it (`""`: none). (Built everywhere, so every
+    /// build's lint reads it; iOS alone asks.)
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    fn cap_pacing_frame(&self) -> (bool, u64, &str) {
+        use std::hash::{Hash, Hasher};
+        let counting = self.screen == Screen::Playing
+            && self.title.is_none()
+            && !self.pause
+            && self.focused
+            && self.player.is_some();
+        let mut scene = std::collections::hash_map::DefaultHasher::new();
+        self.dim.id().hash(&mut scene);
+        self.save.root.hash(&mut scene);
+        self.remote
+            .as_ref()
+            .map(|r| r.session.address.as_str())
+            .hash(&mut scene);
+        let drawing = self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.shader_pack_kind().is_some());
+        // Borrowed: `CapPacing::context` keeps a copy only when the pack changes.
+        let pack = if drawing {
+            self.settings.horizon.shader_pack.as_str()
+        } else {
+            ""
+        };
+        (counting, scene.finish(), pack)
+    }
+
+    /// Horizon PE, iOS: asks the screen for `rate` (`window::CapPacing::rate`: the frame cap's,
+    /// twice it with frame generation, or the highest), when that changes; asked again each frame
+    /// until iOS takes it (its display link is made as the game starts).
+    #[cfg(target_os = "ios")]
+    fn prefer_display_rate(rate: f64) {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        let rate = rate as f32;
+        if ASKED.load(Ordering::Relaxed) != rate.to_bits()
+            && horizon_gamecontroller::prefer_frame_rate(rate)
+        {
+            ASKED.store(rate.to_bits(), Ordering::Relaxed);
+        }
     }
 
     pub(super) fn limit_frame(&mut self) {
@@ -1055,27 +1169,14 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
-    /// Fullbright as this window may draw it (`fullbright_held`): the renderer's flag and the
-    /// graphics screen's row. Each tick (`tick_frame_visuals`) and when settings apply, so
-    /// joining or leaving a server needs no call of its own.
-    pub(super) fn hold_fullbright(&mut self) {
-        let held = fullbright_held(
-            self.remote.as_ref().map(|_| self.integrated.is_some()),
-            self.replay.playing(),
-        );
-        self.settings.fullbright_held = held;
+    /// The renderer's Fullbright flag as the player's setting has it, wherever they play: Horizon
+    /// PE lets it light a multiplayer server's world too (Starling held it off there). Each tick
+    /// (`tick_frame_visuals`) and when settings apply.
+    pub(super) fn sync_fullbright(&mut self) {
         if let Some(r) = self.renderer.as_mut() {
-            r.fullbright = self.settings.extras.fullbright && !held;
+            r.fullbright = self.settings.extras.fullbright;
         }
     }
-}
-
-/// Fullbright is held off on another's server, where it would light what the server shows
-/// dark: a connection without this window's integrated server, as a multiplayer server
-/// or a LAN guest has. Single player, a LAN host and Replay Studio keep it.
-/// `connection`: none, or whether it plays on this window's integrated server.
-fn fullbright_held(connection: Option<bool>, studio: bool) -> bool {
-    connection == Some(false) && !studio
 }
 
 /// The named device can be a connected pad that has not driven the game yet.
@@ -1241,23 +1342,6 @@ mod resize_state_tests {
             gui_size: horizon_client::window::GuiSize::new([1280, 960], 100, false).size,
         };
         assert!(!larger_limit.differs_from(&mut last));
-    }
-}
-
-#[cfg(test)]
-mod fullbright_tests {
-    use super::fullbright_held;
-
-    #[test]
-    fn fullbright_is_held_only_on_another_servers_world() {
-        // The title screen, with no connection.
-        assert!(!fullbright_held(None, false));
-        // Single player and a LAN host play their own save; so does a splitscreen seat in P1's.
-        assert!(!fullbright_held(Some(true), false));
-        // A multiplayer server, or another player's world opened to LAN.
-        assert!(fullbright_held(Some(false), false));
-        // Replay Studio plays a recording, not a server.
-        assert!(!fullbright_held(Some(false), true));
     }
 }
 

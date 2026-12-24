@@ -82,6 +82,7 @@ impl Game<'_> {
                     .options
                     .open_data_packs(dir, selected, resources, additional);
             }
+            Action::SharedPlay { world } => self.shared_play(&world)?,
             Action::None => {}
         }
         Ok(())
@@ -318,6 +319,8 @@ impl Game<'_> {
     }
 
     pub(super) fn save_for_exit(&mut self) -> Result<()> {
+        // What was chosen for voice chat, if it changed a moment ago.
+        self.voice_save_now();
         // Native application termination can bypass CloseRequested. Finish any
         // save screen synchronously here, before the process can go away.
         while self.pending_save.is_some() {

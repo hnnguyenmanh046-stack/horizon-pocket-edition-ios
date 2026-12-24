@@ -38,10 +38,20 @@ impl Title {
                         self.allows_multiplayer,
                         4,
                     ),
+                    // Shared Worlds beside Minecraft Realms, each half the row, as a modded
+                    // game's title has Mods there.
                     b(
                         cx - 100.0,
                         y + 48.0,
-                        200.0,
+                        98.0,
+                        &lang::get_or("horizon.shared.title", "Shared Worlds"),
+                        self.allows_multiplayer,
+                        SHARED_WORLDS,
+                    ),
+                    b(
+                        cx + 2.0,
+                        y + 48.0,
+                        98.0,
                         &lang::get_or("menu.online", "Minecraft Realms"),
                         // TitleScreen.createNormalMenuOptions: Realms is off when
                         // multiplayer is.
@@ -623,6 +633,11 @@ impl Title {
             }
             Mode::Backup { .. } => Vec::new(),
             Mode::Account(screen) => screen
+                .buttons(w, h)
+                .into_iter()
+                .map(|(x, y, bw, label, enabled, id)| b(x, y, bw, &label, enabled, id))
+                .collect(),
+            Mode::Shared(screen) => screen
                 .buttons(w, h)
                 .into_iter()
                 .map(|(x, y, bw, label, enabled, id)| b(x, y, bw, &label, enabled, id))

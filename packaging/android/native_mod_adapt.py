@@ -187,6 +187,9 @@ CHANGED = (
     ),
     # A tooltip's display from the game's stack (the mod API's `for_stack` takes the API's).
     (r"\b(\w+::item_tooltip)::TooltipDisplay::for_stack\(", r"\1::tooltip_display("),
+    # Horizon PE: an item's use animation is core's (`horizon_world::consumable` only imports it
+    # now, privately: ViaHorizon's sword blocking).
+    (r"\bhorizon_world::consumable::UseAnimation\b", "horizon_core::use_animation::UseAnimation"),
 )
 # `Mob.extra`'s old item ids by name, as `Equipment` slots.
 EQUIPMENT_SLOTS = {
@@ -373,6 +376,8 @@ def adapt(text, source, modules):
 
     # A mob's extra parts gained a flag; a binding spells the type as its helper does (CHANGED).
     text = re.sub(r"(\[f32;\s*4\],\s*u32,\s*u32)\)\]", r"\1, bool)]", text)
+    # An item's use animation is core's (CHANGED), in a binding as in its helper.
+    text = re.sub(r"\bhorizon_world::consumable::UseAnimation\b", "horizon_core::use_animation::UseAnimation", text)
     # Treefall's helper takes the game by `&mut` now (CHANGED), and so does the target.
     text = re.sub(
         r'(helper = "speed\.rs"\s*bindings = \[\s*\{ name = "game", ty = ")&crate::game::Game',
@@ -528,6 +533,11 @@ def relocate(target, tree):
     else:
         here = lambda m: name in tree[m].functions
     if module in tree and here(module):
+        return target
+    # Horizon PE: a crate the tree has no module of (horizon_protocol: the tree walks CRATES) was
+    # not looked in, so a target there is not known to have moved: ViaHorizon's
+    # `horizon_protocol::connection::<Stream as Read>::read` went to the control socket's Stream.
+    if not any(m.split("::")[0] == module.split("::")[0] for m in tree):
         return target
     found = [m for m in tree if here(m)]
     if not found:
@@ -815,6 +825,17 @@ RETURNS_NOW = {
         (r"ControlFlow<Vec<Vertex>>", "ControlFlow<(Vec<Vertex>, Vec<(u32, i32)>)>"),
         (r"ControlFlow::Break\(Vec::new\(\)\)", "ControlFlow::Break((Vec::new(), Vec::new()))"),
     ),
+    # Horizon PE: a region boxed then, shared now (`Streaming::region`; ViaHorizon's older-version
+    # meshing): the boxed one it builds is shared as it is returned.
+    # The type is written as the function writes it (`Option<Arc<Region>>`: horizon-mixins compares
+    # the helper's with it), and `Arc` is in scope where the helper is put, the function's body.
+    "region": (
+        (r"ControlFlow\s*<\s*Option\s*<\s*Box\s*<\s*Region\s*>\s*>\s*>", "ControlFlow<Option<Arc<Region>>>"),
+        (
+            r"ControlFlow::Break\(\s*(crate::vfp_render_compat::region\([^()]*\))\s*\)",
+            r"ControlFlow::Break(\1.map(Arc::from))",
+        ),
+    ),
 }
 
 
@@ -826,8 +847,11 @@ def returns_now(text, mod_dir):
         if not (target and helper and re.search(r"^\s*cancellable\s*=\s*true", block, re.M)):
             continue
         rules = RETURNS_NOW.get(target[1].rsplit("::", 1)[-1])
+        if not rules:
+            continue
         path = mod_dir / helper[1]
-        if not rules or not path.is_file():
+        if not path.is_file():
+            print(f"native_mod_adapt: {mod_dir.name}: {helper[1]}, the helper of {target[1]}, is not in the bundle")
             continue
         code = path.read_text(encoding="utf-8")
         new = code
@@ -836,7 +860,118 @@ def returns_now(text, mod_dir):
         if new != code:
             path.write_text(new, encoding="utf-8")
             print(f"native_mod_adapt: {mod_dir.name}/{helper[1]}: {target[1]} returns more now")
+        elif not any(re.search(replacement.split("(")[0], code) for _, replacement in rules):
+            # Said, not guessed at: horizon-mixins then names the mismatch, and this shows the code.
+            print(f"native_mod_adapt: {mod_dir.name}/{helper[1]}: {target[1]} returns another type now, "
+                  f"and no rule matched its helper:\n{code[:600]}")
     return text
+
+
+def drop_items(text, items):
+    """The file's top-level items whose first lines match a pattern of `items` (from the line's start,
+    over its first two lines) give way to that pattern's text, with the attributes and doc comments
+    above them. As rustfmt lays an item out: it ends at a line that is `}` or `};` at the line's start,
+    or on its first line when that ends with `;` or `}`."""
+    lines, out, i = text.split("\n"), [], 0
+    while i < len(lines):
+        head = "\n".join(lines[i : i + 2])
+        found = next((new for pattern, new in items if re.match(pattern, head)), None)
+        if found is None:
+            out.append(lines[i])
+            i += 1
+            continue
+        while out and re.match(r"\s*(?:#\[|///)", out[-1]):
+            out.pop()
+        if not lines[i].rstrip().endswith((";", "}")):
+            while i < len(lines) and not re.match(r"\};?\s*$", lines[i]):
+                i += 1
+        i += 1
+        if found:
+            out.append(found)
+    return "\n".join(out)
+
+
+# ViaHorizon's outgoing worker (its net::vfp_capture_session): a thread of its own that took the play
+# packets of a legacy connection off the game's thread, kept them in order and dropped them while the
+# connection was configuring, because sending held the game's thread while its translator worked. The
+# game does all of that itself now: `Session::send` hands every packet to the connection's own queue
+# (net/queued_writer.rs) and its writer thread sends them, through the mod's `ConnWriter::send` hook,
+# in order. The worker held the old writer (`ConnWriter`, inside that queue now), so it gives way to the
+# game's queue: `enqueue_legacy` leaves every packet to `Session::send`, and one thread less runs.
+GAME_QUEUES = (
+    (r"use horizon_protocol::connection::\{ConnWriter, Counters\};", "use horizon_protocol::connection::Counters;"),
+    (
+        r"use std::sync::\{\n    Arc, Mutex, Weak,\n    atomic::\{AtomicBool, AtomicUsize, Ordering\},\n    mpsc,\n\};",
+        "use std::sync::{Arc, Weak};",
+    ),
+)
+GAME_QUEUES_ITEMS = (
+    (r"fn diagnostic(?:_to)?\(", ""),
+    (r"const MAX_QUEUED_BYTES\b", ""),
+    (r"struct Outbox \{", ""),
+    (r"impl Outbox \{", ""),
+    (r"mod (?:outbox|diagnostic)_tests \{", ""),
+    (r"std::thread_local! \{\n\s*static OUTBOX\b", ""),
+    (
+        r"pub fn enqueue_legacy\(",
+        "/// Horizon PE (native_mod_adapt.py): the game queues every packet itself now, in order and off\n"
+        "/// its thread (net/queued_writer.rs): `Session::send` sends this one.\n"
+        "pub fn enqueue_legacy(\n"
+        "    _session: &super::Session,\n"
+        "    _packet: &horizon_protocol::packets::play::Serverbound,\n"
+        ") -> bool {\n"
+        "    false\n"
+        "}",
+    ),
+)
+
+
+def game_queues(text, path):
+    """ViaHorizon's outgoing worker given way to the game's own queue (GAME_QUEUES)."""
+    if not ("struct Outbox {" in text and "pub fn enqueue_legacy(" in text and "Option<ConnWriter>" in text):
+        return text
+    for old, new in GAME_QUEUES:
+        text = re.sub(old, new, text)
+    text = drop_items(text, GAME_QUEUES_ITEMS)
+    left = [word for word in ("Outbox", "OUTBOX", "ConnWriter", "mpsc", "diagnostic") if re.search(rf"\b{word}\b", text)]
+    if left:
+        # Said, not guessed at: the compiler then names what is left, and this shows where.
+        print(f"native_mod_adapt: {path.parent.name}/{path.name}: the outgoing worker is not all gone: {left}")
+    else:
+        print(f"native_mod_adapt: {path.parent.name}/{path.name}: the outgoing worker gives way to the game's queue")
+    return text
+
+
+# Horizon PE: ViaHorizon's reader of a pre-1.19.3 packet's boolean (release_codec.rs) refuses any
+# byte but 0 and 1. The Java game reads any byte but 0 as true (Netty's `readBoolean`), and a 1.8
+# server such as Hypixel sends others: the connection was lost at the first one ("Release
+# clientbound 47 to 107 packet UPDATE_MOB_EFFECT (0x1d): Invalid legacy boolean", the owner's
+# iPhone joining Hypixel on 1.8.9). Every legacy packet's boolean goes through it.
+STRICT_BOOLEAN = re.compile(
+    r"pub fn boolean\(r: &mut Reader<'_>\) -> Result<bool> \{\s*"
+    r"match r\.u8\(\)\? \{\s*0 => Ok\(false\),\s*1 => Ok\(true\),\s*"
+    r'_ => Err\(Error::new\("Invalid legacy boolean"\)\),\s*\}\s*\}'
+)
+
+
+def legacy_booleans(text, path):
+    """ViaHorizon's legacy boolean read as the Java game reads one (STRICT_BOOLEAN)."""
+    if "Invalid legacy boolean" not in text:
+        return text
+    nl = "\r\n" if "\r\n" in text else "\n"
+    java = nl.join((
+        "pub fn boolean(r: &mut Reader<'_>) -> Result<bool> {",
+        "    // Horizon PE: as the Java game reads one, any byte but 0 being true.",
+        "    Ok(r.u8()? != 0)",
+        "}",
+    ))
+    new, done = STRICT_BOOLEAN.subn(lambda _: java, text)
+    if done:
+        print(f"native_mod_adapt: {path.parent.name}/{path.name}: a legacy boolean is read as the Java game reads it")
+    else:
+        # Said, not guessed at: a ViaHorizon whose reader changed shows here.
+        print(f"native_mod_adapt: {path.parent.name}/{path.name}: its strict legacy boolean was not found as it was")
+    return new
 
 
 def main():
@@ -869,9 +1004,13 @@ def main():
         if new != old:
             manifest.write_text(new, encoding="utf-8")
             print(f"native_mod_adapt: {manifest.parent.name} pointed at where things went")
+    queued = (source / "crates/horizon-client/src/net/queued_writer.rs").is_file()
     for source_file in mods.glob("*/**/*.rs"):
         old = source_file.read_text(encoding="utf-8", errors="surrogateescape")
         new = code(old)
+        if queued:
+            new = game_queues(new, source_file)
+        new = legacy_booleans(new, source_file)
         if new != old:
             source_file.write_text(new, encoding="utf-8", errors="surrogateescape")
             print(f"native_mod_adapt: {source_file.parent.name}/{source_file.name} brought up to date")

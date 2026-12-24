@@ -89,6 +89,7 @@ mod entity_section_steps;
 mod item_use;
 mod queued_keys;
 mod remote_attributes;
+mod sprint_echo;
 mod tables;
 
 pub(super) use super::villager_client::builtin_registries;
@@ -598,6 +599,8 @@ pub(super) struct Remote {
     swap_presses: u32,
     last_input: u8,
     was_sprinting: bool,
+    /// The sprint commands sent that the server's own flags echo has not answered yet.
+    sprint_echo: sprint_echo::SprintEcho,
     /// The slot the server last heard (`MultiPlayerGameMode.carriedIndex`): a cell, so `send` can
     /// send a new one first (`ensureHasSentCarriedItem`).
     carried: std::cell::Cell<Option<usize>>,
@@ -909,6 +912,7 @@ impl Remote {
         self.steer_yaw = None;
         self.last_input = 0;
         self.was_sprinting = false;
+        self.sprint_echo.clear();
         self.carried.set(None);
         self.loaded_sent = false;
         self.predictions = Default::default();
@@ -1345,6 +1349,7 @@ impl Game<'_> {
             swap_presses: 0,
             last_input: 0,
             was_sprinting: false,
+            sprint_echo: Default::default(),
             carried: std::cell::Cell::new(None),
             was_shared_flags: 0,
             was_living_flags: 0,
@@ -1616,6 +1621,7 @@ impl Game<'_> {
             position_sender: Default::default(),
             last_input: 0,
             was_sprinting: false,
+            sprint_echo: Default::default(),
             was_shared_flags: 0,
             was_living_flags: 0,
             last_recorded_pose: None,
@@ -1784,7 +1790,11 @@ impl Game<'_> {
         // Single player's server thread saves the world before the title shows.
         let single_player = match self.integrated.take() {
             Some(server) => {
-                server.stop()?;
+                let stopped = server.stop();
+                // A shared world uploads its files as they are on closing: only if they were
+                // saved cleanly (a server that panicked may have left one half-written).
+                super::shared_worlds::world_stopped(stopped.is_ok());
+                stopped?;
                 true
             }
             None => false,
@@ -2542,6 +2552,18 @@ impl Game<'_> {
             .unwrap_or_default()
     }
     /// The names in the server's player list, sorted.
+    /// The players the server lists (UUID, name), in no order.
+    pub(super) fn remote_player_list(&self) -> Vec<(u128, String)> {
+        self.remote
+            .as_ref()
+            .map(|r| {
+                r.players
+                    .iter()
+                    .map(|(uuid, name)| (*uuid, name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     pub(super) fn remote_online_names(&self) -> Option<Vec<String>> {
         let r = self.remote.as_ref()?;
         let mut names: Vec<String> = r.players.values().cloned().collect();
@@ -2844,6 +2866,12 @@ impl Game<'_> {
                     if let Some((address, name, cookies)) = transfer {
                         self.leave_server(None)?;
                         self.connect_server_with_cookies(&address, &name, Some(cookies))?;
+                        return Ok(());
+                    }
+                    // A shared world's guest follows the world to its next host instead.
+                    if self.shared_connection_lost() {
+                        self.leave_server(None)?;
+                        self.shared_back_to_list();
                         return Ok(());
                     }
                     let retry = self.reconnect_after(&reason, key.as_deref(), from_server);
@@ -4068,6 +4096,7 @@ impl Game<'_> {
                     r.carried.set(Some(0));
                     // handleLogin makes a new ClientLevel: its predictions count from 0.
                     r.sequence = 0;
+                    r.sprint_echo.clear();
                     r.own_invisible = false;
                     r.own_on_fire = false;
                     r.online_mode = p.online_mode;
@@ -4189,6 +4218,8 @@ impl Game<'_> {
                     r.health = (20.0, 20, 5.0);
                     // handleRespawn: the new LocalPlayer is the camera.
                     r.camera = None;
+                    // The new player's sprint is its own: no earlier command is waiting.
+                    r.sprint_echo.clear();
                 }
                 self.capture(true);
                 if let Some((old_id, uuid)) = old_player {
@@ -4671,8 +4702,18 @@ impl Game<'_> {
                             // Invisibility effect's, or a plugin's that hides
                             // the real body under a pose (#3788).
                             (0, Value::Byte(flags)) => {
+                                // A start or stop of ours the server has not
+                                // answered yet is newer than this echo: the
+                                // sprint bit stays as sent, or the late echo
+                                // would undo it and flicker the sprint.
+                                let echoed_sprint = flags & 0x08 != 0;
+                                let sprint_current = self.remote.as_mut().is_none_or(|r| {
+                                    r.sprint_echo.accept(echoed_sprint, Instant::now())
+                                });
                                 if let Some(pl) = self.player.as_mut() {
-                                    pl.sprinting = flags & 0x08 != 0;
+                                    if sprint_current {
+                                        pl.sprinting = echoed_sprint;
+                                    }
                                     // Entity.DATA_SHARED_FLAGS_ID's fall-flying
                                     // bit (0x80, `Entity.setSharedFlag(7, ...)`):
                                     // `LivingEntity.updateFallFlying` clears the
@@ -7229,6 +7270,13 @@ impl Game<'_> {
         if self.player.is_none() {
             return Ok(());
         }
+        // Horizon PE: the Bridge button turns the view an eighth of a turn off the bridge: the
+        // keys turn back by as much, so the stick walks along the bridge as it did before
+        // (pulled back, on two keys: the game's faster diagonal crouch).
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let bridge_turn = self.bridge_turn();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let bridge_turn: Option<i32> = None;
         // The LevelLoadingScreen takes the input until the level is ready.
         let loading = self
             .remote
@@ -7248,6 +7296,12 @@ impl Game<'_> {
             analog: None,
         }
         .with_stick(stick.filter(|_| playing));
+        if let Some(eighths) = bridge_turn {
+            // By the keys' eight directions alone, as on a server: a stick's own angle a little
+            // off the bridge would walk them off its line.
+            keys = keys.turned(eighths);
+            keys.analog = None;
+        }
         // A server's anticheat simulates Java's keys: eight directions at full speed. A stick's
         // own angle and tilt (the touch stick's, a pad's) it refuses move after move
         // (PikaNetwork's game servers): there the stick presses the keys it points at, or
@@ -7262,7 +7316,8 @@ impl Game<'_> {
         {
             r.stick_used_at = Some(Instant::now());
         }
-        let steer = if mode == ServerStick::Free {
+        // Not while bridging: steering turns the body to the stick, off the bridge's eighth.
+        let steer = if mode == ServerStick::Free && bridge_turn.is_none() {
             self.stick_steer(stick.filter(|_| playing))
         } else {
             None
@@ -8454,6 +8509,7 @@ impl Game<'_> {
         let sprint = |r: &mut Remote, out: &mut Vec<S>| {
             if sprinting != r.was_sprinting {
                 r.was_sprinting = sprinting;
+                r.sprint_echo.sent(sprinting, Instant::now());
                 out.push(S::PlayerCommand(play::PlayerCommand {
                     id: r.entity_id,
                     action: if sprinting { 1 } else { 2 },

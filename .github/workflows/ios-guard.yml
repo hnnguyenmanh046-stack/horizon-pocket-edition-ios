@@ -71,9 +71,18 @@ jobs:
           node --test packaging/mod-builds-worker/worker.test.mjs
           python3 tools/mod_build_key.py --self-test
           python3 tools/ios_native_sdk.py --self-test
+          # Players' builds run this one first, from main: a change to ios.yml it was not read
+          # against stops them all.
+          python3 tools/ci/mod_builder.py --self-test
           python3 packaging/ios/native_stage_cfg.py --self-test
+          # The update lists SideStore, AltStore, FlareStore and LiveContainer read.
+          python3 tools/ios_sources.py --self-test check
+          # The rules that bring a mod's source up to this game (ViaHorizon's among them).
+          python3 -m unittest tests.test_native_mod_adapt
 
-  desktop:
+  # The desktop's checks, three jobs side by side (each on a Linux machine of its own, with its own
+  # cache): one after another in one job they took 28 minutes.
+  desktop-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -84,7 +93,7 @@ jobs:
           bash tools/ci/rustup_install.sh --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: guard-desktop
+          shared-key: guard-desktop-lint
           cache-on-failure: true
       # --keep-going: every crate that fails is reported in one run, not only the first. The iOS
       # crates are inert here, and must stay buildable.
@@ -93,6 +102,25 @@ jobs:
           cargo clippy --keep-going -p horizon-client -p horizon-gamecontroller --lib --bins -- -D warnings
           cargo clippy --keep-going -p horizon-ios-game --bins -- -D warnings
           cargo clippy --keep-going -p horizon-ios-prepare --all-targets -- -D warnings
+          cargo clippy --keep-going -p horizon-friends -p horizon-relay -p horizon-voice --all-targets -- -D warnings
+
+  desktop-gpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and the ALSA and udev headers the client links against
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libvulkan1 mesa-vulkan-drivers
+          bash tools/ci/rustup_install.sh --profile minimal --component clippy
+      # What this job builds (horizon-client-render's tests) desktop-tests builds too: it reads that
+      # job's cache and keeps none of its own, so the three jobs keep two caches, not three, within
+      # GitHub's 10 GB for the repository (full: older caches are dropped, and a job without its
+      # cache builds everything again).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: guard-desktop-tests
+          save-if: false
       # A shader pack's blocks (waving leaves): the compact layout of terrain keeps each quad's
       # source block, read back through a pack's own vertex stage on the runner's software GPU
       # (Mesa's, installed above). Without an adapter these fail: nothing passes unrun.
@@ -101,26 +129,147 @@ jobs:
           HORIZON_REQUIRE_GPU: 1
         run: |
           cargo test -p horizon-client-render --lib -- --include-ignored compact_records terrain_source_arena_gpu
+      # Frame generation finds the same motion in a phone's smaller passes as in the full ones, and
+      # HDR keeps the world's light behind a see-through button (issue 47).
+      - name: Test frame generation and the HDR picture, on a software GPU
+        env:
+          HORIZON_REQUIRE_GPU: 1
+        run: |
+          cargo test -p horizon-client-render --lib -- --include-ignored frame_gen:: the_world_keeps_its_light_through_a_see_through_hud
+
+  desktop-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and the ALSA and udev headers the client links against
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev libvulkan1 mesa-vulkan-drivers
+          bash tools/ci/rustup_install.sh --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: guard-desktop-tests
+          cache-on-failure: true
       # The iOS port's host-testable parts: the installer's pack/assemble round trip; and what the
       # iOS gates touch of Starling's render crate (sessions, the control system, the keypad).
       - name: Test the iOS port's host-side code
         run: |
           cargo test -p horizon-ios-prepare
           cargo test -p horizon-gamecontroller
+          # This edition's controller buttons (the mods', drop on B, no opener for the radial menu).
+          cargo test -p horizon-client-input --lib -- gamepad::
+          # The frame cap on an iPhone's screen: the screen asked for the cap's rate paces it.
+          cargo test -p horizon-client-input --lib -- display_pacing:: cap_pacing::
           # A phone's shader packs: terrain's depth pass and its two parts in one program
           # (Starling's fix after 0.9.0, which drew terrain without the pack).
           cargo test -p horizon-shaders --lib -- the_prepass_output_goes_past_the_varyings
-          cargo test -p horizon-client-render --lib -- auth:: android_controls keypad:: a_finger_scrolls_from_a_cycle_button_and_drags_a_slider an_ios_screen_reports_its_white_and_headroom hotbar_touch_is_generous_and_slides the_mods_pages_top_is_drawn_in_titled_parts the_native_game_page_says_which_game_runs the_compact_layout_is_kept_where_its_records_are_read
-          cargo test -p horizon-client-lib --lib -- ios_releases:: starling_releases:: preparer:: mod_builds:: catalog_page:: whats_new:: a_finger_scrolls_the_offers_both_ways the_fallback_index_parses
+          cargo test -p horizon-client-render --lib -- auth:: android_controls keypad:: a_finger_scrolls_from_a_cycle_button_and_drags_a_slider an_ios_screen_reports_its_white_and_headroom hotbar_touch_is_generous_and_slides the_mods_pages_top_is_drawn_in_titled_parts the_native_game_page_says_which_game_runs the_compact_layout_is_kept_where_its_records_are_read downloaded_controls_
+          # A server's pack loaded keeps the downloaded touch controls (read loose through the
+          # merged list of packs).
+          cargo test -p horizon-assets --lib -- a_loose_file_is_read_through_a_merged_list_as_from_its_folder
+          # Every older mod's file may be downloaded by the Catalog, from wherever its entry says.
+          cargo test -p starling-catalog --test catalog -- every_older_mod_file_the_ios_catalog_lists_may_be_downloaded a_shader_search_keeps
+          # Every older mod's file, its authors' fetched, through the Catalog's install check.
+          python3 tools/older_files.py "$RUNNER_TEMP/older-files"
+          HORIZON_OLDER_FILES="$RUNNER_TEMP/older-files" cargo test -p horizon-client-lib --lib -- ios_releases:: starling_releases:: preparer:: mod_builds:: catalog_page:: whats_new:: typed_text:: touch_mod_keys:: stick_tests:: old_mod_settings:: virtual_mouse_ a_finger_scrolls_the_offers_both_ways the_fallback_index_parses the_buttons_tab_rows_are_hit_under_the_hotbar_magnifier the_layout_editor_has_only_the_controls_of_what_the_app_has
+          # The older mods' patch generator: a function the Mods edition's own mods changed can be changed again.
+          cargo test -p horizon-mod-api-gen --lib -- patch::applied_returns::
+      # Shared worlds: the crate itself (shared-worlds.yml also runs it against an S3 server), the
+      # title's screens, the in-game screen, the list, the host's login identity, the save's write
+      # count, and the friends tunnel and router guesses.
+      - name: Test shared worlds
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p horizon-shared-worlds
+          cargo test -p horizon-friends
+          cargo test -p horizon-relay --test tunnel --test udp
+          cargo test -p horizon-client-lib --lib -- title:: shared_screen:: friends_screen:: shared_worlds:: lan::conn:: save::write_count::
+      # Voice chat: its crate (voice.yml also builds it for the phones), the host's relay, the
+      # client's link, the screens and the microphone button.
+      - name: Test voice chat
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p horizon-voice
+          cargo test -p horizon-client-lib --lib -- lan::voice:: voice_net:: voice_screen:: game::voice::
+      # The tests that ride with 1.1.5's fixes (sprint echo, packs and items, shader pack layers,
+      # the catalog's pinned versions and kept pages).
+      - name: Test 1.1.5's fixes
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test -p horizon-client-core --lib -- a_reload_with_other_mods_keeps_the_installed_table
+          cargo test -p horizon-items --lib -- a_drunk_potion_s_name_loads_as_the_potion
+          cargo test -p horizon-assets --lib -- only_lowercase_identifiers_name_a_model
+          cargo test -p starling-catalog --test list --test pins
+          cargo test -p horizon-client-render --lib -- the_sprint_button_lights_while_the_player_sprints a_phone_drops_the_computers_rows imported_packs_are_offered bedrock_inventory many_names_wait_for_a_few_threads far_tiles_go_plain a_tile_is_beyond_reach a_pack_is_marked a_pack_marker_turns a_model_file_with_a_bad_name raised:: raised_screen:: the_touch_page_says_overlays the_raised_page_is fullbright_row_is_always_listed
+          cargo test -p horizon-client-lib --lib -- sprint_echo:: a_finger_never_toggles contents_with_no_item_id a_drinking_witch a_passenger_refreshes_its_speed the_lists_the_app_carries the_plain_boot_screen a_texture_is_written_whole a_write_that_fails_leaves
+          # The game's own modules (the game crate's tests: nothing else of it ran in a guard before):
+          # sprint echo, the touch hold and toggle rules, Raised's sizes and its editor, the early title.
+          cargo test -p horizon-client --lib -- sprint_echo:: a_finger_never_toggles raised_hud:: raised_place:: hud_room:: early_title:: startup_clock:: the_title_is_drawn_early a_start_after_one_that_ended
+      # 1.1.6: what issues 43 and 47 asked for, and the catalog's shelves and search.
+      - name: Test 1.1.6's fixes
+        if: ${{ !cancelled() }}
+        run: |
+          # Each, whatever the other says: one run names everything that is wrong.
+          bad=0
+          cargo test -p horizon-client-render --lib -- frame_gen::guard bleed:: watch:: settings_shell:: shaders_switch what_ios_decides options_ui_graphics || bad=1
+          HORIZON_CATALOG_SHOTS="$RUNNER_TEMP/catalog" cargo test -p horizon-client-lib --lib -- universal_anger presets catalog_shelves:: catalog_view:: || bad=1
+          # 1.1.7: the update card, its pages drawn beside the catalog's, and the links it opens.
+          HORIZON_CATALOG_SHOTS="$RUNNER_TEMP/catalog" cargo test -p horizon-client-lib --lib -- store_links:: update_card || bad=1
+          exit $bad
+      # The catalog's screen as each iPhone and iPad shows it, to look at.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: catalog-screens
+          path: ${{ runner.temp }}/catalog
+          if-no-files-found: ignore
+          retention-days: 7
+      # Mobs live by the game's own tables, which this repository does not have: Mojang's files are
+      # fetched and prepared for these, and a test that still finds none fails.
+      - uses: actions/setup-java@v4
+        if: ${{ !cancelled() }}
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/cache@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: minecraft
+          key: world-upgrade-minecraft-${{ hashFiles('research-lock.json') }}
+      - name: Test Universal Anger with the game's own files
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 - "$PWD/minecraft" > server-jar.txt <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          import ios_prepare
+          import lab
+          print(ios_prepare.download_game(lab.pinned_version(), Path(sys.argv[1]).resolve()))
+          PY
+          export HORIZON_HOME="$RUNNER_TEMP/prepare/home" HORIZON_LAUNCHER_HOME="$RUNNER_TEMP/prepare/launcher"
+          export XDG_DATA_HOME="$RUNNER_TEMP/prepare/data" XDG_CONFIG_HOME="$RUNNER_TEMP/prepare/config"
+          cargo run --release -p horizon-prepare -- --root "$PWD" --prepare --complete \
+            --minecraft-dir "$PWD/minecraft" --server-jar "$(tail -n 1 server-jar.txt)" --java-home "$JAVA_HOME" \
+            --output "$RUNNER_TEMP/resources"
+          HORIZON_TEST_RESOURCES="$RUNNER_TEMP/resources" cargo test -p horizon-client-lib --lib -- universal_anger enderman_anger 2>&1 | tee anger.log
+          if grep "skipped: no vanilla data" anger.log; then exit 1; fi
 
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
+      # Tried three times: a download that broke off ("Premature EOF") failed the whole check once.
       - name: Install the NDK Starling's APK pins
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          for attempt in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "::warning::the NDK did not install (try $attempt of 3): again"
+            sleep $((attempt * 15))
+          done
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Install Rust for Android and cargo-ndk
         run: |

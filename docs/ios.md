@@ -18,11 +18,19 @@ What differs from Android, because iOS does not allow it or does it another way:
   the app carries instead of being prepared with Java.
 - **Your game folder** is the app's Documents: "Horizon PE" under On My iPhone in the Files app.
 - **Updates** come as a new IPA. When a newer release of the app's own edition is out, a card
-  over the title screen offers it (Update, Tomorrow, No): Update downloads the release's IPA,
-  checks it against the SHA-256 GitHub gives, and opens the share sheet on it for the sideloading
-  app, since iOS lets no app install another by itself. An app built in a fork, or with native
-  mods, is told how to update there instead. There is no separate recovery window before the
-  game starts.
+  over the title screen offers it (Update, Not now), and the title's Updates button opens the
+  same card any time. iOS lets no app install another by itself, so Update hands the release's
+  address to the app the player installs the game with, by that app's own link
+  (`crates/horizon-client/src/store_links.rs`): SideStore, AltStore or FlareStore. The first time
+  the card asks which. iOS says whether the app opened and nothing more, so the card stays, with
+  the link to open again and **Download the IPA**: that downloads the release's IPA, checks it against
+  the SHA-256 GitHub gives, and opens the share sheet on it. Inside LiveContainer, which takes no
+  release while the game runs, the card copies the address and says where to paste it. An app
+  built in a fork, or with catalog mods, is told how it is updated instead. There is no separate
+  recovery window before the game starts.
+- **The update lists** (`packaging/ios/sources`, one per edition) are sources in AltStore's format:
+  an app that has one shows new versions itself. `tools/ios_sources.py make` writes them from the
+  releases, and they are read from `main`, so a release is in them once that commit is there.
 
 ## Catalog mods
 
@@ -40,10 +48,12 @@ From 1.1.0 the game asks for that build itself. You need no GitHub account, no f
 2. Back on the Mods page, its top says which mods this app has, and that the ones turned on aren't
    all in it. Press **Build**.
 3. Keep playing. If someone already built the same mods for the same version of the game, the
-   build is ready at once. If not, GitHub builds it (about 30 to 60 minutes) and the game follows
-   it. When it is ready, or if it failed, a toast says so wherever you are, and the title screen
-   shows a line under the account button until you install or dismiss it; tapping it opens the
-   Mods page. If the app was closed when the build finished, it catches up the next time it starts.
+   build is ready at once. If not, GitHub builds it (about 5 minutes; when many players build at
+   once it waits its turn, and the Mods page says how many builds are ahead of it) and the game
+   follows it. When it is ready, or if it failed, a toast says so wherever you are, and the title
+   screen shows a line under the account button until you install or dismiss it; tapping it opens
+   the Mods page. If the app was closed when the build finished, it catches up the next time it
+   starts.
 4. Press **Install...**: the share sheet opens with the .ipa; pick **SideStore**, **AltStore**,
    **LiveContainer** or the app you sideload with (**Save to Files** keeps a copy instead). It
    installs over Horizon PE: the same app. Options > Mods lists the mods that are in it; each
@@ -71,10 +81,14 @@ the game and the mods picked, nothing else.
 **Which mods.** A build takes the catalog's native mods that use only the game's mod API. A mod
 that changes the game's own source (Horizon's older "mixin" format, and the newer mods with
 `[native.mixin]`, `[native.bridge]` or `[native.module]` in their manifest) is not built from the
-catalog, nor is one with a build script or a dependency that is not a public Rust crate. Of the
+catalog, nor is one with a build script or a dependency that is not a public Rust crate; the
+older-format mods a release lists in `packaging/ios/older-mods.json` are, the other way (below). Of the
 rest, the `catalog-mods-check` workflow compiles each against this version's mod API, and the
 catalog on the phone lists only the ones that compile, and the Mods page and the build service
-both refuse a mod that is not among them (`packaging/ios/catalog-buildable.json`). A content mod
+both refuse a mod that is not among them (`packaging/ios/catalog-buildable.json`). A mod in the folder in a
+newer version than the checked one (installed by 1.1.4 or earlier, or copied in) is left out of the
+build: the Mods page names it, and the Catalog offers Install for it, which puts the checked version
+in its place. A content mod
 is listed only if its package is content alone (`packaging/ios/catalog-content.json`, from the
 `catalog-content-check` workflow): one that carries WebAssembly can't run in an iPhone app. So:
 the catalog's mods are written for Horizon's newest version, and this port is on Starling 0.9.0's.
@@ -104,6 +118,17 @@ release that is already out is built this way too.
 - *Which kept game is taken.* Only one this repository's own run of `mod-builder.yml` made,
   started by hand or by the service (never a pull request's), with the same compiler, Xcode and
   build settings. Without one, or with any doubt, the game is compiled from nothing and kept.
+- *Older-format mods* (`packaging/ios/older-mods.json`, the release's own list: each mod's version
+  and whether it is `fast` or needs the whole game, `full`). A build with fast ones starts from the
+  release's game prepared for all of them (`tools/older_mod_base.py`: a replaceable slot on each
+  function they patch; the Mods edition's from its source with its built-in mods applied). That is
+  prepared on Linux once and kept as `older-prep-<commit>-<built-in mods>-<recipe>`, then compiled
+  on a Mac once and kept as `older-base-...` like the plain game, both for 90 days, and taken by the
+  same rule. A build then makes only the chosen mods' patched functions (`tools/older_mod_apply.sh`)
+  and compiles those and the program. One `full` mod makes the whole build `mod-build`'s. Their
+  Catalog entries (`packaging/ios/registry/older-catalog.json`, made by `tools/older_catalog.py`)
+  each carry a page of their own, written from the mod author's README: what it does, how it is
+  used on a phone, what to know (`packaging/ios/registry/older-descriptions.json`).
 - *The one thing done differently.* `horizon-world`'s build script hashes `Cargo.lock` into the
   key of the snapshots the game keeps on the phone. Mods add their own packages to that file. When
   they change none of the game's own, the file is treated as the game's and that key stays the
@@ -137,8 +162,8 @@ reviewed mods can be built in.
 
 ## Installed packs and mods
 
-Each catalog shelf (Mods, Resource packs, Shader packs) has an **Installed** button: it lists
-everything in that shelf's folders, whether it came from the catalog, the Files app or an import,
+Each catalog shelf (Mods, Resource packs, Shader packs) has an **Installed** row in the column at
+its side: it lists everything in that shelf's folders, whether it came from the catalog, the Files app or an import,
 with its size and where it came from, and the search box narrows it. **Remove** asks first, then
 deletes it (through the catalog when the catalog installed it, so its list stays right). A
 removed resource pack or shader pack leaves its page at once; a removed content mod leaves when
@@ -147,6 +172,42 @@ once, but it stays in the app until your next build (Options > Mods > **Build on
 question before removing it says so, and if you'd rather not rebuild, turn it off in Options > Mods
 instead. One compiled in with no file left has **Turn off** instead of Remove. Each row shows the
 project's icon (a resource pack added by hand shows its own `pack.png`).
+
+## Moving the HUD (Raised)
+
+**Raised** (Options > Controls > Touch > Raised) moves the HUD to where you want it. It lists your
+**profiles**: tap one to use it, and what you move, resize or hide afterwards is kept in it.
+**New** makes a profile that starts with the *default* layout (whatever the profile you were in had
+changed stays in that profile), **Rename** and **Delete** work on the one in use, and **...** opens
+the settings. **Move On Screen** (in a world) opens the editor over the game: drag the hotbar, chat,
+scoreboard and the rest where you want them, or tap one and nudge it a pixel with the arrows.
+
+Eight overlays can also be made smaller or bigger, or hidden: the scoreboard, boss bars, effects,
+action bar, titles, subtitles, toasts and player list. Tap one in the editor and a row appears under
+the arrows: **-** and **+** change its size from 30% to 150% in steps of 10, **Hide** takes it off the
+screen (a hidden one shows dimmed in the editor, marked "(hidden)", so you can pick it and press
+**Show**), and **Reset** puts its size and showing back. **Undo** takes back moves, sizes and hiding
+alike. An overlay is made bigger or smaller about the edge or corner it sits at (the scoreboard
+about its right edge, the boss bars about the middle of their top), so it stays where it was.
+
+The profiles are in `raised-profiles.json`, with each profile's sizes and hidden overlays; the
+mod's own file, `raised.json`, is as the mod writes it, and is not changed by sizes or hiding. A
+player who never uses them has the same files as before. **Reset Raised** on the Touch page puts
+everything back as the mod has it, with one profile: it asks for a second tap first.
+
+## Button modes
+
+Each button in the controls editor (Control Hub > pick a button > **Mode**) has a mode, and the
+Mode button steps through them: **Hold** (the button is down for as long as the finger is on it),
+**Toggle** (a tap turns it on, the next tap turns it off) and **Single** (a touch activates it
+once, however long the finger stays; it activates again only after the finger has left the button
+and come back onto it, or in a new touch). Single is for what should happen once per touch: one
+click, one jump, one placed block. With **Swipe** on, a finger that slides onto a button presses
+it: a Hold button so pressed is held only while the finger is over it and let go when the finger
+leaves (a button pressed by touching it directly is held until the finger lifts, as before); a
+Single or Toggle button acts once on arriving, and again when the finger comes back to it. The
+layout files keep it as `single` beside `toggleable`; a file from before has neither and plays as
+Hold.
 
 ## Device checklist
 
@@ -170,5 +231,23 @@ Install the IPA beside any other build, then, in order:
 10. **Diagnostics:** Options > Diagnostics, export a ZIP and share it: the Files sheet opens.
 11. **Hardware:** a controller, and a keyboard and mouse if you have them.
 12. **Endurance:** play 15 minutes in one world, send the app to the background and bring it back.
+13. **Raised:** in a world open Options > Controls > Touch > Raised, tap **New**, name a profile
+    and check the HUD is the default; tap **Move On Screen**, drag the hotbar, tap the scoreboard
+    and make it smaller with **-**, hide the boss bars, press **Done**, and check both stay as set
+    after leaving and re-entering the world. Switch back to the first profile: its layout is as you
+    left it.
+14. **Start and update:** tap the icon: the screen is black for an instant, then the title appears
+    on its own with its background, before the game has finished loading (a tap on **Singleplayer**
+    or **Multiplayer** meanwhile waits and then opens it). Install the next build over this one:
+    its first start goes straight to the title, with no "laying out the game files" screen (only an
+    update that changes the game's tables lays them out again). `Horizon PE/logs/latest.log` has
+    the lines `Horizon: startup: ... ms after the app began` that say where the time went; if a
+    start ever ends while the title is up, the next one shows the plain black screen first (the
+    marker `horizon-early-title-pending` beside `options.txt`) and the one after is as usual.
+15. **Button modes:** in the controls editor set a button to **Single** (tap **Mode** twice from
+    Hold): in a world, keep a finger on it and see it act once; slide the finger off and back on
+    and see it act again. Turn on **Swipe** for a Hold button, hold Attack or walk with one finger,
+    slide another finger across the button: it holds while the finger is on it and lets go when
+    the finger leaves.
 
 If anything fails, send the diagnostic ZIP (step 10) or `Horizon PE/logs` from the Files app.

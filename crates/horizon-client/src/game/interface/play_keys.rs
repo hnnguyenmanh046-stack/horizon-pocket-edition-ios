@@ -80,7 +80,13 @@ impl Game<'_> {
                         self.death_confirm_answer(false)?;
                     }
                 }
-                Screen::Stats | Screen::Friends => self.set_screen(Screen::Paused),
+                Screen::Stats => self.set_screen(Screen::Paused),
+                // From voice chat's page back to the Friends screen, then to the menu.
+                Screen::Friends => {
+                    if !self.voice_page_close() {
+                        self.set_screen(Screen::Paused);
+                    }
+                }
                 Screen::Social => self.close_social(),
                 Screen::ServerLinks => self.set_screen(Screen::Paused),
                 // ConfirmScreen.keyPressed: Escape answers no; both return to
