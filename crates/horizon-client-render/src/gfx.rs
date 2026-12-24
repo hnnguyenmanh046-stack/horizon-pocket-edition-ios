@@ -5381,12 +5381,7 @@ impl Renderer {
             surface: surface.map(Arc::new),
             spare_surface: std::sync::Mutex::new(None),
             offscreen,
-            render_rate: {
-                let mut rate = render_rate::Rate::default();
-                #[cfg(target_os = "ios")]
-                { let _ = rate.command("unlimited"); }
-                rate
-            },
+            render_rate: render_rate::Rate::default(),
             rate_target: None,
             in_flight: std::collections::VecDeque::new(),
             paced_elsewhere: false,

@@ -12,7 +12,7 @@ pub(in crate::game) static RFPS_PUMP: std::sync::atomic::AtomicBool =
 // Opt-in: bypass redraw-request scheduling, not iOS presentation.
 #[cfg(target_os = "ios")]
 pub(in crate::game) static RFPS_DIRECT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(true);
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "ios")]
 fn rfps_pump_due(now: Instant, last: &mut Option<Instant>) -> bool {

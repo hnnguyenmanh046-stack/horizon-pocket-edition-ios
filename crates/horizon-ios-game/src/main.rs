@@ -14,6 +14,8 @@ mod app;
 mod built_mods;
 #[cfg(target_os = "ios")]
 mod dns;
+#[cfg(target_os = "ios")]
+mod launcher_content;
 
 fn main() {
     #[cfg(target_os = "ios")]

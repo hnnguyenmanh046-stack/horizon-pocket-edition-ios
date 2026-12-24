@@ -1,6 +1,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/screen_recording_ios.m");
     println!("cargo:rerun-if-changed=src/hrz_lobby_ios.m");
+    println!("cargo:rerun-if-changed=src/hrz_lobby_art.h");
     if std::env::var("CARGO_CFG_TARGET_OS").ok().as_deref() != Some("ios") {
         return;
     }

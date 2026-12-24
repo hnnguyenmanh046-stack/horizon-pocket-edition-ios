@@ -121,6 +121,8 @@ pub fn main() {
     let _ = std::fs::create_dir_all(&private);
     capture_stderr(&home);
     let (args, env) = command_line(&private);
+    // Do not edit the wrong instance's options when a custom game/player directory is configured.
+    let custom_paths = args.iter().any(|arg| matches!(arg.as_str(), "--home" | "--gameDir" | "--game-dir" | "--player-dir") || arg.starts_with("--home=") || arg.starts_with("--gameDir=") || arg.starts_with("--game-dir=") || arg.starts_with("--player-dir="));
     let ram_limit = ram_limit_mb();
     // SAFETY: no other thread of this program runs yet; the game reads these from its threads
     // afterwards.
@@ -130,6 +132,8 @@ pub fn main() {
         for (name, value) in &env {
             std::env::set_var(name, value);
         }
+        std::env::set_var("HRZ_LOBBY_GAME_HOME", &home);
+        if custom_paths { std::env::set_var("HRZ_LOBBY_CUSTOM_PATH", "1"); }
         // As Starling's Android app: no telemetry unless the test arguments ask, and no Discord
         // on a phone.
         for (name, value) in [
@@ -333,10 +337,6 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if !self.started {
             self.started = true;
-            // A 120 Hz screen runs an app at 60 unless the app asks for more.
-            if let Some(rate) = horizon_gamecontroller::request_high_frame_rate() {
-                log::info!("Horizon: asked iOS for {rate} frames a second");
-            }
             match event_loop.create_window(winit::window::Window::default_attributes().with_title("hrzbikini")) {
                 Ok(window) => { self.lobby_window = Some(window); }
                 Err(error) => { eprintln!("Horizon: could not create lobby window: {error}"); event_loop.exit(); }
