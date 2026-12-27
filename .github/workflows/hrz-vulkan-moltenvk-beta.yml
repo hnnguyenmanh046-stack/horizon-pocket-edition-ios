@@ -691,7 +691,7 @@ jobs:
           fw="$RUNNER_TEMP/moltenvk/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework/ios-arm64/MoltenVK.framework"
           test -f "$fw/Info.plist" && test -f "$fw/MoltenVK"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$fw/Info.plist")" = FMWK
-          lipo -verify_arch arm64 "$fw/MoltenVK"
+          lipo "$fw/MoltenVK" -verify_arch arm64
           nm -gU "$fw/MoltenVK" > "$RUNNER_TEMP/moltenvk-symbols.txt"
           grep -q ' _vkGetInstanceProcAddr$' "$RUNNER_TEMP/moltenvk-symbols.txt"
           otool -hv "$fw/MoltenVK"
