@@ -1,0 +1,73 @@
+name: HRZ Java bridge - host compilation diagnostic (NO IPA)
+'on':
+  push:
+    branches:
+    - bikini
+    paths:
+    - .github/workflows/hrz-java-bridge-host-check.yml
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  host-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Install Linux build prerequisites
+      run: sudo apt-get update && sudo apt-get install -y pkg-config libwayland-dev
+        libxkbcommon-dev libudev-dev
+    - name: Install Rust 1.95
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.95.0
+    - name: Prepare isolated bridge source in runner
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/hrz-logs" "$RUNNER_TEMP/hrz-extracted"
+        test ! -e crates/horizon-jvm || { echo '::error::horizon-jvm already exists; refusing to overwrite' ; exit 1; }
+        curl -fL --retry 3 --max-time 180 'https://codeload.github.com/badmasti2/horizon-java-bridge/tar.gz/7895717032596a25f6bea22add914785faeea769' -o "$RUNNER_TEMP/bridge-source.tar.gz"
+        echo 'bfb16e269fb0c330423a86fcd22626862a779b010db8d065798ee2cc83f35a0c  '"$RUNNER_TEMP/bridge-source.tar.gz" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/bridge-source.tar.gz" -C "$RUNNER_TEMP/hrz-extracted" --strip-components=2 --wildcards '*/crates/horizon-jvm/*'
+        mv "$RUNNER_TEMP/hrz-extracted/horizon-jvm" crates/horizon-jvm
+        python3 - <<'PYCODE'
+        import base64,gzip,hashlib,os,pathlib
+        p=gzip.decompress(base64.b64decode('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'))
+        assert hashlib.sha256(p).hexdigest() == '50d336cebbc14acf14a22264ed57c6cbdca9605893f27b81dc54e8251b4caf60'
+        pathlib.Path(os.environ['RUNNER_TEMP'],'bridge.patch').write_bytes(p)
+        PYCODE
+        git apply --check "$RUNNER_TEMP/bridge.patch"
+        git apply "$RUNNER_TEMP/bridge.patch"
+        python3 - <<'PYCODE'
+        from pathlib import Path
+        p=Path('Cargo.toml'); s=p.read_text(); needle='members = ['
+        assert s.count(needle)==1 and '"crates/horizon-jvm"' not in s
+        p.write_text(s.replace(needle,needle+chr(10)+'    "crates/horizon-jvm",',1))
+        PYCODE
+        echo "Base: $(git rev-parse HEAD)" > "$RUNNER_TEMP/hrz-logs/provenance.txt"
+        echo 'Bridge: 7895717032596a25f6bea22add914785faeea769' >> "$RUNNER_TEMP/hrz-logs/provenance.txt"
+        echo 'Diagnostic only: no IPA, no iPhone test and no game integration' | tee -a "$RUNNER_TEMP/hrz-logs/provenance.txt"
+    - name: Run standalone guard tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        rustc --edition 2024 --test crates/horizon-jvm/build_ios_guard.rs -o "$RUNNER_TEMP/ios-guard-test"
+        "$RUNNER_TEMP/ios-guard-test" 2>&1 | tee "$RUNNER_TEMP/hrz-logs/ios-guard-tests.txt"
+        rustc --edition 2024 --test crates/horizon-jvm/src/ios_vm_options.rs -o "$RUNNER_TEMP/ios-vm-options-test"
+        "$RUNNER_TEMP/ios-vm-options-test" 2>&1 | tee "$RUNNER_TEMP/hrz-logs/ios-vm-tests.txt"
+    - name: Check bridge crate on host
+      shell: bash
+      run: |
+        set -euo pipefail
+        export HORIZON_BRIDGE_PLATFORM=source CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+        cargo check -p horizon-jvm -j 2 --keep-going 2>&1 | tee "$RUNNER_TEMP/hrz-logs/cargo-check.txt"
+    - name: Save diagnostic logs
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: HRZ-Java-Bridge-Host-Check-logs
+        path: ${{ runner.temp }}/hrz-logs/
+        if-no-files-found: warn
+        retention-days: 7
