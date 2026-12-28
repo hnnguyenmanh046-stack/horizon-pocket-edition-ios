@@ -4,7 +4,7 @@ name: HRZ Java bridge v2 - host compilation diagnostic (NO IPA)
     branches:
     - bikini
     paths:
-    - .github/workflows/hrz-java-bridge-host-check.yml
+    - .github/workflows/hrz-java-bridge-host-check-v2.yml
   workflow_dispatch: {}
 permissions:
   contents: read
