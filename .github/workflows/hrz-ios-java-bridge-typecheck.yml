@@ -15,7 +15,7 @@ jobs:
     - name: Install Rust and iOS target
       uses: dtolnay/rust-toolchain@master
       with:
-        toolchain: 1.95.0
+        toolchain: 1.97.0
         targets: aarch64-apple-ios
     - name: Prepare isolated compile-only source overlay
       shell: bash
