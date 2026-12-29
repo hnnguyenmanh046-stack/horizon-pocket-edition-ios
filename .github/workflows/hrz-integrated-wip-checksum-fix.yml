@@ -1,0 +1,547 @@
+name: HRZ iOS integrated WIP - native mods and Java experiment
+run-name: HRZ iOS integrated WIP · run ${{ github.run_number }}
+permissions:
+  contents: read
+  actions: read
+env:
+  HORIZON_TELEMETRY_URL: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+  HORIZON_IOS_REPO: ${{ github.repository }}
+  HORIZON_IOS_BRANCH: bikini
+  HORIZON_MOD_BUILDS_URL: ${{ vars.HORIZON_MOD_BUILDS_URL }}
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    steps:
+    - name: Checkout workflow inputs
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Verify and preserve WIP inputs
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/hrz-inputs"
+        for item in 'hrz-aggregate-wip.zip:2f93e81f458d7ca070a0ff24b2e3b1448ee61a3e633aa75f6fcf6c2c343a96cc' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
+          file=${item%%:*}; hash=${item#*:}
+          source=".github/hrz-integrated-inputs/$file"
+          printf '%s  %s\n' "$hash" "$source" | sha256sum -c -
+          cp "$source" "$RUNNER_TEMP/hrz-inputs/$file"
+        done
+    - name: Checkout pinned game source
+      uses: actions/checkout@v4
+      with:
+        ref: d16f1f1da3a5071ae056050c5d0ca9873e5c5e79
+        persist-credentials: false
+        clean: true
+    - name: Install Rust 1.97
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.97.0
+    - name: Verify, apply and commit WIP before native mods
+      shell: bash
+      run: |
+        set -euo pipefail
+        base64 -d > "$RUNNER_TEMP/apply_snapshot.py" <<'HRZ_PY'
+        IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJBcHBseSBhIHZlcmlmaWVkIFdJUCBzbmFwc2hvdCB0byBhIGNsZWFuIHBpbm5lZCBj
+        aGVja291dCBiZWZvcmUgbmF0aXZlIHN0YWdpbmcuCgpUaGlzIGNoYW5nZXMgYSBjaGVja291dC4gSXQgaW50ZW50aW9uYWxseSBk
+        b2VzIG5vdCBjb21taXQgb3IgaW52b2tlIHRoZSBidWlsZC4KIiIiCmltcG9ydCBhcmdwYXJzZQppbXBvcnQgaGFzaGxpYgppbXBv
+        cnQganNvbgppbXBvcnQgb3MKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoLCBQdXJlUG9zaXhQYXRoCmltcG9ydCByZQppbXBvcnQg
+        c3VicHJvY2VzcwppbXBvcnQgc3lzCmltcG9ydCB6aXBmaWxlCgoKZGVmIGRpZ2VzdChkYXRhKToKICAgIHJldHVybiBoYXNobGli
+        LnNoYTI1NihkYXRhKS5oZXhkaWdlc3QoKQoKCmRlZiBnaXQocm9vdCwgKmFyZ3MpOgogICAgcmV0dXJuIHN1YnByb2Nlc3MuY2hl
+        Y2tfb3V0cHV0KFsnZ2l0JywgJy1DJywgc3RyKHJvb3QpLCAqYXJnc10sIHRleHQ9VHJ1ZSkuc3RyaXAoKQoKCmRlZiBzYWZlX3Bh
+        dGgobmFtZSk6CiAgICBpZiBub3QgaXNpbnN0YW5jZShuYW1lLCBzdHIpIG9yIG5vdCBuYW1lIG9yICdcXCcgaW4gbmFtZSBvciAn
+        XHgwMCcgaW4gbmFtZToKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCdpbnZhbGlkIHBhdGgnKQogICAgcCA9IFB1cmVQb3NpeFBh
+        dGgobmFtZSkKICAgIGlmIHAuaXNfYWJzb2x1dGUoKSBvciBhbnkoYyBpbiAoJycsICcuJywgJy4uJywgJy5naXQnKSBmb3IgYyBp
+        biBuYW1lLnNwbGl0KCcvJykpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ3Vuc2FmZSBwYXRoOiAnICsgbmFtZSkKICAgIHJl
+        dHVybiBwCgoKZGVmIG5vX3N5bWxpbmtzKHJvb3QsIHJlbCk6CiAgICBwID0gcm9vdAogICAgZm9yIHBhcnQgaW4gcmVsLnBhcnRz
+        OgogICAgICAgIHAgPSBwIC8gcGFydAogICAgICAgIGlmIHAuaXNfc3ltbGluaygpOgogICAgICAgICAgICByYWlzZSBWYWx1ZUVy
+        cm9yKCdzeW1saW5rIGluIHRhcmdldDogJyArIHN0cihyZWwpKQogICAgcmV0dXJuIHAKCgpkZWYgYXBwbHkocm9vdCwgYXJjaGl2
+        ZSwgZXhwZWN0ZWQpOgogICAgcm9vdCA9IHJvb3QucmVzb2x2ZShzdHJpY3Q9VHJ1ZSkKICAgIGlmIG5vdCByZS5mdWxsbWF0Y2go
+        cidbMC05YS1mXXs2NH0nLCBleHBlY3RlZCk6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcignZXhwZWN0ZWQgU0hBLTI1NiBtdXN0
+        IGJlIGxvd2VyY2FzZSBoZXhhZGVjaW1hbCcpCiAgICBpZiBkaWdlc3QoYXJjaGl2ZS5yZWFkX2J5dGVzKCkpICE9IGV4cGVjdGVk
+        OgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ3NuYXBzaG90IFNIQS0yNTYgbWlzbWF0Y2gnKQogICAgaWYgZ2l0KHJvb3QsICdy
+        ZXYtcGFyc2UnLCAnLS1zaG93LXRvcGxldmVsJykgIT0gc3RyKHJvb3QpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ3Jvb3Qg
+        aXMgbm90IHRoZSBjaGVja291dCByb290JykKICAgIGlmIGdpdChyb290LCAnc3RhdHVzJywgJy0tcG9yY2VsYWluJywgJy0tdW50
+        cmFja2VkLWZpbGVzPWFsbCcpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ2NoZWNrb3V0IGlzIG5vdCBjbGVhbicpCiAgICB3
+        aXRoIHppcGZpbGUuWmlwRmlsZShhcmNoaXZlKSBhcyB6OgogICAgICAgIG5hbWVzID0gei5uYW1lbGlzdCgpCiAgICAgICAgaWYg
+        bGVuKG5hbWVzKSAhPSBsZW4oc2V0KG5hbWVzKSk6CiAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ2R1cGxpY2F0ZSBhcmNo
+        aXZlIGVudHJ5JykKICAgICAgICBtYW5pZmVzdCA9IGpzb24ubG9hZHMoei5yZWFkKCdtYW5pZmVzdC5qc29uJykpCiAgICAgICAg
+        aWYgZ2l0KHJvb3QsICdyZXYtcGFyc2UnLCAnSEVBRCcpICE9IG1hbmlmZXN0WydjaGVja291dCddOgogICAgICAgICAgICByYWlz
+        ZSBWYWx1ZUVycm9yKCdjaGVja291dCByZXZpc2lvbiBtaXNtYXRjaCcpCiAgICAgICAgZmlsZXMgPSBtYW5pZmVzdFsnZmlsZXMn
+        XQogICAgICAgIGlmIG5vdCBpc2luc3RhbmNlKGZpbGVzLCBkaWN0KSBvciBub3QgZmlsZXM6CiAgICAgICAgICAgIHJhaXNlIFZh
+        bHVlRXJyb3IoJ2VtcHR5IG9yIGludmFsaWQgbWFuaWZlc3QnKQogICAgICAgIGlmIHNldChuYW1lcykgIT0geydtYW5pZmVzdC5q
+        c29uJ30gfCB7J2ZpbGVzLycgKyBuIGZvciBuIGluIGZpbGVzfToKICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigndW5leHBl
+        Y3RlZCBvciBtaXNzaW5nIGFyY2hpdmUgbWVtYmVycycpCiAgICAgICAgcHJlcGFyZWQgPSBbXQogICAgICAgIGZvciBuYW1lLCBt
+        ZXRhZGF0YSBpbiBmaWxlcy5pdGVtcygpOgogICAgICAgICAgICByZWwgPSBzYWZlX3BhdGgobmFtZSkKICAgICAgICAgICAgdGFy
+        Z2V0ID0gbm9fc3ltbGlua3Mocm9vdCwgcmVsKQogICAgICAgICAgICBpZiB0YXJnZXQuZXhpc3RzKCkgYW5kIG5vdCB0YXJnZXQu
+        aXNfZmlsZSgpOgogICAgICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigndGFyZ2V0IGlzIG5vdCBhIGZpbGU6ICcgKyBuYW1l
+        KQogICAgICAgICAgICBiYXNlID0gbWV0YWRhdGFbJ2Jhc2Vfc2hhMjU2J10KICAgICAgICAgICAgaWYgYmFzZSBpcyBOb25lOgog
+        ICAgICAgICAgICAgICAgaWYgdGFyZ2V0LmV4aXN0cygpOgogICAgICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ25l
+        dyBwYXRoIGFscmVhZHkgZXhpc3RzOiAnICsgbmFtZSkKICAgICAgICAgICAgZWxpZiBub3QgdGFyZ2V0LmlzX2ZpbGUoKSBvciBk
+        aWdlc3QodGFyZ2V0LnJlYWRfYnl0ZXMoKSkgIT0gYmFzZToKICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ2Jhc2Ug
+        bWlzbWF0Y2g6ICcgKyBuYW1lKQogICAgICAgICAgICBpbmZvID0gei5nZXRpbmZvKCdmaWxlcy8nICsgbmFtZSkKICAgICAgICAg
+        ICAgaWYgaW5mby5pc19kaXIoKSBvciBpbmZvLmZpbGVfc2l6ZSA+IDE2ICogMTAyNCAqIDEwMjQ6CiAgICAgICAgICAgICAgICBy
+        YWlzZSBWYWx1ZUVycm9yKCdpbnZhbGlkIG1lbWJlciBzaXplOiAnICsgbmFtZSkKICAgICAgICAgICAgZGF0YSA9IHoucmVhZChp
+        bmZvKQogICAgICAgICAgICBpZiBkaWdlc3QoZGF0YSkgIT0gbWV0YWRhdGFbJ3NoYTI1NiddOgogICAgICAgICAgICAgICAgcmFp
+        c2UgVmFsdWVFcnJvcignZmlsZSBTSEEtMjU2IG1pc21hdGNoOiAnICsgbmFtZSkKICAgICAgICAgICAgcHJlcGFyZWQuYXBwZW5k
+        KCh0YXJnZXQsIGRhdGEpKQogICAgICAgICMgQWxsIGNoZWNrcyBwcmVjZWRlIHdyaXRlcy4gSS9PIGZhaWx1cmVzIGNhbiBzdGls
+        bCBsZWF2ZSBhIHBhcnRpYWwgY2hlY2tvdXQ6CiAgICAgICAgIyB0aGUgY2FsbGVyIG11c3QgZGlzY2FyZCB0aGlzIGRpc3Bvc2Fi
+        bGUgY2hlY2tvdXQgb24gYW55IGZhaWx1cmUuCiAgICAgICAgZm9yIHRhcmdldCwgZGF0YSBpbiBwcmVwYXJlZDoKICAgICAgICAg
+        ICAgdGFyZ2V0LnBhcmVudC5ta2RpcihwYXJlbnRzPVRydWUsIGV4aXN0X29rPVRydWUpCiAgICAgICAgICAgIHRhcmdldC53cml0
+        ZV9ieXRlcyhkYXRhKQogICAgcHJpbnQoZidBcHBsaWVkIHtsZW4ocHJlcGFyZWQpfSB2ZXJpZmllZCBmaWxlcy4gQ29tbWl0IHRo
+        ZW0gdGVtcG9yYXJpbHkgYmVmb3JlIG5hdGl2ZV9zdGFnZS5zaC4nKQoKCmRlZiBtYWluKCk6CiAgICBwID0gYXJncGFyc2UuQXJn
+        dW1lbnRQYXJzZXIoZGVzY3JpcHRpb249X19kb2NfXykKICAgIHAuYWRkX2FyZ3VtZW50KCdjaGVja291dCcsIHR5cGU9UGF0aCkK
+        ICAgIHAuYWRkX2FyZ3VtZW50KCdhcmNoaXZlJywgdHlwZT1QYXRoKQogICAgcC5hZGRfYXJndW1lbnQoJy0tc2hhMjU2JywgcmVx
+        dWlyZWQ9VHJ1ZSkKICAgIGEgPSBwLnBhcnNlX2FyZ3MoKQogICAgdHJ5OgogICAgICAgIGFwcGx5KGEuY2hlY2tvdXQsIGEuYXJj
+        aGl2ZSwgYS5zaGEyNTYpCiAgICBleGNlcHQgKFZhbHVlRXJyb3IsIE9TRXJyb3IsIEtleUVycm9yLCB6aXBmaWxlLkJhZFppcEZp
+        bGUsIHN1YnByb2Nlc3MuQ2FsbGVkUHJvY2Vzc0Vycm9yKSBhcyBlOgogICAgICAgIHByaW50KCdTVE9QOiAnICsgc3RyKGUpLCBm
+        aWxlPXN5cy5zdGRlcnIpCiAgICAgICAgcmV0dXJuIDEKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gJ19fbWFpbl9fJzoK
+        ICAgIHN5cy5leGl0KG1haW4oKSkK
+        HRZ_PY
+        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 2f93e81f458d7ca070a0ff24b2e3b1448ee61a3e633aa75f6fcf6c2c343a96cc
+        # Resolve the newly introduced workspace dependencies before native_stage's --locked calls.
+        cargo generate-lockfile
+        # This is a disposable checkout. native_stage uses git archive HEAD, not the working tree.
+        git config user.name 'HRZ temporary build'
+        git config user.email 'hrz-build@users.noreply.github.com'
+        git add -A
+        git diff --cached --check
+        git commit -m 'Temporary integrated WIP build'
+        if [[ -n "$(git status --porcelain)" ]]; then echo 'checkout not clean' >&2; exit 1; fi
+    - name: Fetch and check the native mods
+      env:
+        MODS: accurate_placement,anchor_optimizer,appleskin,armor_status,baritone_lite,barrel_roll,biomecompass,block_place_particles,connected_textures,coords_hud,crystal_optimizer,day_clock,dynamiclights,e4mc_lite,enchantmenthints,entity_culling,explosive_enhancement,fair_freecam,flow_moves,freelook,goodplace,item_physic_lite,jade,jei,key_overlay,litematica_lite,meteor_lite,minimap,particular,punchy,rightharvest,shulker_peek,smartf3,sounds_lite,status_effect_hud,tidal_port,treefall,veinminer,viahorizon,voicechat,wakes_lite,wakes_port,waymap,wrench,zoom
+      run: |
+        set -euo pipefail -f
+        # The registry is asked only for a mod that is not in native-mods/: without it, those are all there are.
+        curl -fsSL --retry 3 https://horizon-rust.github.io/horizon-mods/index.json -o "$RUNNER_TEMP/index.json" \
+          || cp packaging/ios/registry/index.json "$RUNNER_TEMP/index.json"
+        # And the older-format mods a player may add (packaging/ios/registry/older.json: the
+        # registry lists that format no more), each from its author's release.
+        python3 - "$RUNNER_TEMP/index.json" packaging/ios/registry/older.json <<'PY'
+        import json, sys
+        index_path, older_path = sys.argv[1:]
+        index = json.load(open(index_path, encoding='utf-8'))
+        have = {p['id'] for p in index['projects']}
+        index['projects'] += [p for p in json.load(open(older_path, encoding='utf-8'))['projects'] if p['id'] not in have]
+        json.dump(index, open(index_path, 'w', encoding='utf-8'))
+        PY
+        python3 tools/ios_native_mods.py fetch "$RUNNER_TEMP/index.json" "$RUNNER_TEMP/native" ${MODS//,/ }
+        python3 tools/ios_native_mods.py info "$RUNNER_TEMP/native" "$(git rev-parse HEAD)" > "$RUNNER_TEMP/native-mods.json"
+    - name: Test account input rules (standalone)
+      run: |
+        rustc --edition 2024 --test crates/horizon-ios-game/src/launcher_account.rs -o "$RUNNER_TEMP/hrz-account-tests"
+        "$RUNNER_TEMP/hrz-account-tests"
+        rustc --edition 2024 --test crates/horizon-ios-game/src/launcher_skin.rs -o "$RUNNER_TEMP/hrz-skin-tests"
+        "$RUNNER_TEMP/hrz-skin-tests"
+        rustc --edition 2024 --test crates/horizon-client/src/game/network/remote/hrz_mining_debug.rs -o "$RUNNER_TEMP/hrz-mouse-tests"
+        "$RUNNER_TEMP/hrz-mouse-tests"
+    - name: Test ZIP import with its Cargo dependency
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/hrz-import-test/src"
+        cp crates/horizon-ios-game/src/launcher_import.rs "$RUNNER_TEMP/hrz-import-test/src/lib.rs"
+        cat > "$RUNNER_TEMP/hrz-import-test/Cargo.toml" <<'TOML'
+        [package]
+        name = "hrz-launcher-import-tests"
+        version = "0.1.0"
+        edition = "2024"
+
+        [dependencies]
+        zip = { version = "=9.1.3", default-features = false, features = ["deflate"] }
+        TOML
+        cargo test --manifest-path "$RUNNER_TEMP/hrz-import-test/Cargo.toml"
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: native-mods-check
+        save-if: false
+    - uses: actions/cache@v4
+      with:
+        path: ~/.cache/starling-native
+        key: native-mixins-${{ runner.os }}-${{ hashFiles('packaging/android/native_build.sh') }}
+    - name: The kept tool, when the cache has none
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        rev=$(sed -n 's/^MIXINS_REV=\([0-9a-f]\{40\}\)$/\1/p' packaging/android/native_build.sh)
+        tool=$HOME/.cache/starling-native/mixins-${rev:0:12}/bin/horizon-mixins
+        if [ -x "$tool" ]; then
+          echo "horizon-mixins is in the cache"
+          exit 0
+        fi
+        run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=horizon-mixins-kept&per_page=20" \
+          --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+        if [ -n "$run" ]; then
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name horizon-mixins-kept --dir "$RUNNER_TEMP/kept"
+          mkdir -p "$HOME/.cache"
+          tar -C "$HOME/.cache" -xzf "$RUNNER_TEMP/kept/starling-native-linux-x64.tar.gz"
+        fi
+        if [ -x "$tool" ]; then
+          echo "::notice::horizon-mixins ${rev:0:12} taken from what native-tool-keep kept"
+        else
+          echo "::warning::no kept horizon-mixins ${rev:0:12}: it is built from Horizon's repository"
+        fi
+    - name: Apply the native mods to the source
+      run: |
+        set -euo pipefail
+        bash packaging/ios/native_stage.sh . "$RUNNER_TEMP/native/bundles" 2>&1 | tee "$RUNNER_TEMP/native-stage.log"
+        mkdir -p "$RUNNER_TEMP/staged"
+        python3 tools/ios_native_mods.py names "$RUNNER_TEMP/native" > "$RUNNER_TEMP/staged/names.txt"
+        echo "::notice::built with $(cat "$RUNNER_TEMP/staged/names.txt")"
+        cp "$RUNNER_TEMP/native-mods.json" "$RUNNER_TEMP/staged/native-mods.json"
+        git rev-parse HEAD > "$RUNNER_TEMP/staged/build-id.txt"
+        cp "$RUNNER_TEMP/native-stage.log" "$RUNNER_TEMP/staged/native-stage.log"
+        cp "$RUNNER_TEMP/hrz-inputs/hrz-java-inputs-wip.zip" "$RUNNER_TEMP/staged/"
+        tar --exclude=./.git --exclude=./target -czf "$RUNNER_TEMP/staged/staged-source.tar.gz" .
+        ls -l "$RUNNER_TEMP/staged"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: staged-source
+        path: ${{ runner.temp }}/staged/
+        retention-days: 1
+        if-no-files-found: error
+    - name: Preserve native stage failure log
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: integrated-native-stage-failure
+        path: ${{ runner.temp }}/native-stage.log
+        if-no-files-found: ignore
+        retention-days: 7
+  ipa:
+    needs: stage
+    if: ${{ !cancelled() && needs.stage.result == 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    env:
+      IOS_TARGET: aarch64-apple-ios
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        ref: 8a6a2a58af337a8ca32c7c0c4b028826fff0b67d
+        persist-credentials: false
+    - name: Check the Apple toolchain
+      run: bash tools/ci/ios-toolchain.sh
+    - name: Install Rust 1.97 and iOS target
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.97.0
+        targets: aarch64-apple-ios
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ios-${{ env.IOS_TARGET }}
+        cache-on-failure: true
+        save-if: false
+    - uses: actions/download-artifact@v4
+      with:
+        name: staged-source
+        path: ${{ runner.temp }}/staged
+    - name: Take the source with the native mods applied
+      run: |
+        set -euo pipefail
+        # Every file of the checkout goes first: the stage moves and drops some.
+        git ls-files -z | xargs -0 rm -f
+        tar -xzf "$RUNNER_TEMP/staged/staged-source.tar.gz"
+        cp "$RUNNER_TEMP/staged/native-mods.json" "$RUNNER_TEMP/native-mods.json"
+        echo "::notice::built with $(cat "$RUNNER_TEMP/staged/names.txt")"
+    - name: Add the catalog mods from successful build 299
+      env:
+        CATALOG_MODS: betterdays@0.4.0,carryon@0.3.0,continuity@1.0.0,sound_physics_remastered@1.0.0,statuseffectbars@1.0.0,twinsession@1.0.0
+      run: |
+        set -euo pipefail -f
+        # Horizon's registry, else this port's copy of its index (packaging/ios/registry).
+        curl -fsSL --retry 3 https://horizon-rust.github.io/horizon-mods/index.json -o "$RUNNER_TEMP/catalog-index.json" \
+          || cp packaging/ios/registry/index.json "$RUNNER_TEMP/catalog-index.json"
+        python3 tools/ios_native_sdk.py add "$RUNNER_TEMP/catalog-index.json" "$RUNNER_TEMP/catalog" ${CATALOG_MODS//,/ } \
+          | tee "$RUNNER_TEMP/catalog-mods.json"
+    - name: Verify JAR inputs and Zero runtime
+      run: |
+        set -euo pipefail
+        bundle="$RUNNER_TEMP/staged/hrz-java-inputs-wip.zip"
+        printf '%s  %s\n' '197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73' "$bundle" | shasum -a 256 -c -
+        mkdir -p "$RUNNER_TEMP/hrz-real-inputs" "$RUNNER_TEMP/zero"
+        unzip -q "$bundle" -d "$RUNNER_TEMP/hrz-real-inputs"
+        printf '%s  %s\n' '95167ebc8de89b3b15b772fd75a75b8579a358fdb19a4ee7d0e14c2562dd5fa2' "$RUNNER_TEMP/hrz-real-inputs/bridge.jar" | shasum -a 256 -c -
+        printf '%s  %s\n' 'b0eb98f7450deddd5e8bce6853676310f1e77fcb8a5c000b25c45a1e9c733e72' "$RUNNER_TEMP/hrz-real-inputs/platform.jar" | shasum -a 256 -c -
+        unzip -t "$RUNNER_TEMP/hrz-real-inputs/bridge.jar" >/dev/null
+        unzip -t "$RUNNER_TEMP/hrz-real-inputs/platform.jar" >/dev/null
+        curl -fL --retry 3 --max-time 180 'https://github.com/st7833232/webhtv/releases/download/jvm-ios-zero-c1ed06aa-webhtv.1/jvm-ios-iphoneos.zip' -o "$RUNNER_TEMP/zero.zip"
+        printf '%s  %s\n' '720bfd3cf5ca614d02915377e2caab3c4495b66ddfbc7cfd4c508edaa56f3b88' "$RUNNER_TEMP/zero.zip" | shasum -a 256 -c -
+        unzip -q "$RUNNER_TEMP/zero.zip" 'iphoneos/lib/libwebhtvjvm.a' 'iphoneos/Resources/lib/*' -d "$RUNNER_TEMP/zero"
+        lipo -verify_arch arm64 "$RUNNER_TEMP/zero/iphoneos/lib/libwebhtvjvm.a"
+    - name: Build game with native mods and experimental Java
+      id: build
+      env:
+        HORIZON_IOS_PUBLIC: '1'
+        HORIZON_MSA_CLIENT_ID: ${{ vars.HORIZON_MSA_CLIENT_ID }}
+        RUSTFLAGS: --cfg default_target_pulley
+      run: |
+        set -euo pipefail
+        export HORIZON_IOS_BUILD_COMMIT="$(cat "$RUNNER_TEMP/staged/build-id.txt")"
+        export HORIZON_GAME_BUILD_ID="$HORIZON_IOS_BUILD_COMMIT"
+        export HRZ_IOS_JVM_ARCHIVE="$RUNNER_TEMP/zero/iphoneos/lib/libwebhtvjvm.a"
+        export HRZ_IOS_BRIDGE_JAR="$RUNNER_TEMP/hrz-real-inputs/bridge.jar"
+        export HRZ_IOS_PLATFORM_JAR="$RUNNER_TEMP/hrz-real-inputs/platform.jar"
+        # cc-rs needs to select macOS SDK for host dependencies and iPhoneOS SDK for target.
+        unset SDKROOT
+        # Native and catalog mods can add dependencies after the stage lockfile was generated.
+        # Let Cargo update the lock here; subsequent wasm build uses that resolved lock with --locked.
+        cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game --features java-fabric-experimental 2>&1 | tee "$RUNNER_TEMP/hrz-cargo-build.log"
+    - name: Build the wasm mods' std
+      run: |
+        set -euo pipefail
+        # The std builds from source for wasm32: the pinned toolchain needs its sources.
+        rustup component add rust-src
+        rustup target add wasm32-unknown-unknown
+        cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
+    - name: Keep the lockfile the build resolved
+      if: ${{ always() }}
+      run: |
+        if ! git diff --quiet -- Cargo.lock; then
+          echo '::warning::Cargo.lock changed in this build: commit the artifact cargo-lock'
+          mkdir -p lock && cp Cargo.lock lock/
+        fi
+    - uses: actions/upload-artifact@v4
+      if: ${{ !cancelled() }}
+      with:
+        name: cargo-lock
+        path: lock/Cargo.lock
+        retention-days: 7
+        if-no-files-found: ignore
+    - uses: actions/setup-java@v4
+      if: ${{ !cancelled() }}
+      with:
+        distribution: temurin
+        java-version: '25'
+    - uses: actions/cache@v4
+      if: ${{ !cancelled() }}
+      with:
+        path: .local/ios-cache/minecraft
+        key: ios-minecraft-${{ hashFiles('research-lock.json') }}
+    - name: Prepare the game files and prove the phone lays them out the same
+      if: ${{ !cancelled() }}
+      run: |
+        set -euo pipefail
+        # A phone's file system is case-sensitive; this Mac's is not.
+        hdiutil create -size 16g -fs 'Case-sensitive APFS' -volname StarlingPrep -type SPARSE \
+          "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+        hdiutil attach "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+        python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
+          --minecraft .local/ios-cache/minecraft --work /Volumes/StarlingPrep/work
+    - name: Install runtime prerequisites
+      run: |
+        set -euo pipefail
+        brew list autoconf >/dev/null 2>&1 || brew install autoconf
+    - name: Build expanded Java modules (fixture process, not game validated)
+      run: |
+        set -euo pipefail
+        # Build the exact OpenJDK revision and iOS patch matching the published archive.
+        export W338_WORK="$RUNNER_TEMP/w338"
+        export JOBS="$(sysctl -n hw.ncpu)"
+        mkdir -p "$W338_WORK" upstream
+        cd upstream
+        git init -q
+        git remote add origin https://github.com/st7833232/webhtv.git
+        git sparse-checkout init --cone
+        git sparse-checkout set ios/JarRuntime/build
+        git -c protocol.version=2 fetch --depth=1 origin 5176bdcad26ce1b3ee11b24bf7f56c2952c0330b
+        git checkout -q --detach FETCH_HEAD
+        python3 - <<'PY'
+        import hashlib,pathlib
+        p=pathlib.Path('ios/JarRuntime/build/patches/openjdk-ios-zero.patch')
+        assert hashlib.sha256(p.read_bytes()).hexdigest()=='6fdd1fd7e0acd08eca252ef7427a27b5c21cd7f752cf8b5ea236f31d2ce30f1b', 'unexpected iOS patch'
+        p=pathlib.Path('ios/JarRuntime/build/build-zero.sh');s=p.read_text()
+        a='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java'
+        b='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java'
+        assert s.count(a)==1
+        p.write_text(s.replace(a,b))
+        PY
+        bash ios/JarRuntime/build/build-zero.sh ios
+        bash ios/JarRuntime/build/build-host-tools.sh
+        SRC="$W338_WORK/src/openjdk-mobile"
+        JDK="$SRC/build/ios-aarch64-zero-release"
+        HOSTJDK="$SRC/build/macosx-host/jdk"
+        LINK="$W338_WORK/hrz-jlink"; mkdir -p "$LINK/jmods"
+        PLATFORM="$(sed -n 's/^OPENJDK_MODULE_TARGET_PLATFORM := //p' "$JDK/spec.gmk")"
+        test -n "$PLATFORM"
+        "$HOSTJDK/bin/jmod" create --class-path "$JDK/jdk/modules/java.base" --target-platform "$PLATFORM" "$LINK/jmods/java.base.jmod"
+        MODULES=java.base,java.logging,jdk.unsupported,jdk.charsets,java.sql,java.compiler,java.xml,java.transaction.xa
+        MODULE_PATH="$LINK/jmods"
+        for module in ${MODULES//,/ }; do
+          if [ "$module" != java.base ]; then test -f "$JDK/jdk/modules/$module/module-info.class"; MODULE_PATH+=":$JDK/jdk/modules/$module"; fi
+        done
+        "$HOSTJDK/bin/jlink" --module-path "$MODULE_PATH" --add-modules "$MODULES" --strip-debug --output "$LINK/image"
+        "$HOSTJDK/bin/jimage" list "$LINK/image/lib/modules" > "$LINK/image-contents.txt"
+        for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
+        mkdir -p "$GITHUB_WORKSPACE/hrz-generated"
+        cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"
+        shasum -a 256 "$GITHUB_WORKSPACE/hrz-generated/modules"
+    - name: Obtain and verify MoltenVK iOS framework
+      run: |
+        set -euo pipefail
+        url='https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar'
+        curl -fL --retry 3 --connect-timeout 20 "$url" -o "$RUNNER_TEMP/MoltenVK-ios.tar"
+        echo 'b5d947b1660e6e9fed40b9cd2387e160aaab9e80b775c0cef7e14059405178c1  '"$RUNNER_TEMP/MoltenVK-ios.tar" | shasum -a 256 -c -
+        mkdir -p "$RUNNER_TEMP/moltenvk"
+        tar -xf "$RUNNER_TEMP/MoltenVK-ios.tar" -C "$RUNNER_TEMP/moltenvk" \
+          MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework/ios-arm64/MoltenVK.framework MoltenVK/LICENSE
+        fw="$RUNNER_TEMP/moltenvk/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework/ios-arm64/MoltenVK.framework"
+        test -f "$fw/Info.plist" && test -f "$fw/MoltenVK"
+        test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$fw/Info.plist")" = FMWK
+        lipo "$fw/MoltenVK" -verify_arch arm64
+        nm -gU "$fw/MoltenVK" > "$RUNNER_TEMP/moltenvk-symbols.txt"
+        grep -q ' _vkGetInstanceProcAddr$' "$RUNNER_TEMP/moltenvk-symbols.txt"
+        otool -hv "$fw/MoltenVK"
+    - name: Bundle it
+      env:
+        OLDER_MODS: ''
+      run: |
+        set -euo pipefail
+        command -v xcodegen >/dev/null || brew install xcodegen
+        ( cd packaging/ios && xcodegen generate )
+        HORIZON_GAME_PREBUILT=1 xcodebuild -project packaging/ios/HorizonPE.xcodeproj \
+          -target HorizonPE -configuration Release -sdk iphoneos -arch arm64 \
+          CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY= CODE_SIGNING_REQUIRED=NO \
+          DEBUG_INFORMATION_FORMAT=dwarf \
+          CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+          CONFIGURATION_BUILD_DIR="$PWD/build-ios" \
+          build > xcode-build.log 2>&1 || { tail -80 xcode-build.log; exit 1; }
+        app=build-ios/HorizonPE.app
+        # The version project.yml sets, as iOS and the sideloading apps will show it.
+        shown=$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")
+        id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+        test -n "$shown" || { echo '::error::the app has no version'; exit 1; }
+        echo "::notice::Horizon PE $shown (build $GITHUB_RUN_NUMBER), $id"
+        cp "$RUNNER_TEMP/horizon-wasm-std.wasm" "$app/assets/horizon-wasm-std.wasm"
+        for asset in engine-data.zip lowbudget.zip StarlingVisuals.zip horizon-wasm-std.wasm; do
+          test -f "$app/assets/$asset" || { echo "::error::the app has no assets/$asset"; exit 1; }
+        done
+        cmp -s "$app/HorizonPE" "target/$IOS_TARGET/release/horizon-ios-game" \
+          || { echo '::error::the app does not contain the Rust game'; exit 1; }
+        # What the game says it was built with (game/mods.rs BUILD_INFO, beside its program):
+        # the Mods page and crash reports name these mods.
+        if [ -f "$RUNNER_TEMP/native-mods.json" ]; then
+          cp "$RUNNER_TEMP/native-mods.json" "$app/native-mods.json"
+        fi
+        # The player's older-format mods, in a list of their own (the mod builder writes the
+        # same): the next build asks for them again, the edition's own are not asked for.
+        if [ -n "$OLDER_MODS" ] && [ -f "$app/native-mods.json" ]; then
+          python3 - "$app/native-mods.json" "$app/built-older-mods.json" "$OLDER_MODS" <<'PY'
+        import json, sys
+        edition_path, older_path, older = sys.argv[1], sys.argv[2], set(sys.argv[3].split())
+        built = json.load(open(edition_path, encoding='utf-8'))
+        mine = [m for m in built['mods'] if m['id'] in older]
+        built['mods'] = [m for m in built['mods'] if m['id'] not in older]
+        json.dump(built, open(edition_path, 'w', encoding='utf-8'))
+        json.dump({'mods': mine}, open(older_path, 'w', encoding='utf-8'))
+        PY
+        fi
+        # The catalog mods' packages, beside the program: the engine reads a built mod's manifest
+        # and content there (horizon-native-mods/<id>/), and refuses the mod without it.
+        if [ -d "$RUNNER_TEMP/catalog/horizon-native-mods" ]; then
+          cp -R "$RUNNER_TEMP/catalog/horizon-native-mods" "$app/horizon-native-mods"
+          # And their list, for the Mods page and for the next build's request.
+          cp "$RUNNER_TEMP/catalog-mods.json" "$app/catalog-mods.json"
+          echo "::notice::catalog mods: $(cat "$RUNNER_TEMP/catalog-mods.json")"
+        fi
+        # Embed the pinned iOS dynamic framework. This is an UNSIGNED IPA:
+        # the sideloading tool must sign both the app and nested framework.
+        fw="$RUNNER_TEMP/moltenvk/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework/ios-arm64/MoltenVK.framework"
+        mkdir -p "$app/Frameworks"
+        ditto "$fw" "$app/Frameworks/MoltenVK.framework"
+        cp "$RUNNER_TEMP/moltenvk/MoltenVK/LICENSE" "$app/MoltenVK-LICENSE.txt"
+        cmp -s "$fw/MoltenVK" "$app/Frameworks/MoltenVK.framework/MoltenVK"
+        test -f "$app/Frameworks/MoltenVK.framework/Info.plist"
+        # Java resources: separate verified expanded image in both required layouts.
+        base64 -D > "$RUNNER_TEMP/stage-zero-runtime.sh" <<'HRZ_STAGE'
+        IyEvdXNyL2Jpbi9lbnYgYmFzaAojIENhbmRpZGF0ZSBidWlsZC10aW1lIHN0YWdlLiBVc2Ugb25seSB3aXRoIGEgdGVtcG9yYXJ5
+        LCB1bnNpZ25lZCAuYXBwIGJ1bmRsZS4KIyBEb2VzIG5vdCBzaWduIGFuIGFwcCwgYnVpbGQgZ2FtZSBjb2RlLCB2YWxpZGF0ZSBt
+        b2R1bGVzLCBvciBwcm92ZSBpT1MgY29tcGF0aWJpbGl0eS4Kc2V0IC1ldW8gcGlwZWZhaWwKaWYgW1sgJCMgIT0gMyBdXTsgdGhl
+        bgogIGVjaG8gInVzYWdlOiAkMCA8emVyby1SZXNvdXJjZXMtbGliPiA8ZXhwYW5kZWQtbW9kdWxlcz4gPHN0YWdpbmcuYXBwPiIg
+        PiYyCiAgZXhpdCAyCmZpCnJlc291cmNlcz0kMTsgbW9kdWxlcz0kMjsgYXBwPSQzCltbIC1kICIkcmVzb3VyY2VzIiAmJiAhIC1M
+        ICIkcmVzb3VyY2VzIiAmJiAtZiAiJG1vZHVsZXMiICYmICEgLUwgIiRtb2R1bGVzIiAmJiAtcyAiJG1vZHVsZXMiICYmIC1kICIk
+        YXBwIiAmJiAhIC1MICIkYXBwIiAmJiAiJGFwcCIgPT0gKi5hcHAgXV0gfHwgewogIGVjaG8gJ21pc3Npbmcgb3Igc3ltbGlua2Vk
+        IHJlc291cmNlcywgbW9kdWxlIGltYWdlLCBvciBzdGFnaW5nIC5hcHAnID4mMjsgZXhpdCAxOwp9CltbIC1kICIkcmVzb3VyY2Vz
+        L2xpYiIgJiYgISAtTCAiJHJlc291cmNlcy9saWIiIF1dIHx8IHsgZWNobyAnbWlzc2luZyByZXNvdXJjZXMvbGliJyA+JjI7IGV4
+        aXQgMTsgfQojIFJlZnVzZSBzeW1saW5rcyBhbmQgc3BlY2lhbCBmaWxlcyBpbiBpbnB1dCwgc28gY29weWluZyBuZXZlciBmb2xs
+        b3dzIHVuZXhwZWN0ZWQgcGF0aHMuCmlmIGZpbmQgIiRyZXNvdXJjZXMiICEgLXR5cGUgZCAhIC10eXBlIGYgLXByaW50IC1xdWl0
+        IHwgZ3JlcCAtcSAuOyB0aGVuCiAgZWNobyAncmVzb3VyY2UgdHJlZSBjb250YWlucyBhIHN5bWxpbmsgb3Igc3BlY2lhbCBmaWxl
+        JyA+JjI7IGV4aXQgMQpmaQojIE5ldmVyIG1lcmdlIGludG8gb3IgZGVsZXRlIGEgcHJlLWV4aXN0aW5nIGFwcC9saWIsIGluY2x1
+        ZGluZyBkYW5nbGluZyBzeW1saW5rcy4KIyBBIGZyZXNobHkgY3JlYXRlZCBkZXN0aW5hdGlvbiBhbHNvIHByZXZlbnRzIGFjY2lk
+        ZW50YWwgb3ZlcndyaXRlIG9mIHByZXZpb3VzIGRhdGEuCmlmICEgbWtkaXIgIiRhcHAvbGliIjsgdGhlbiBlY2hvICdyZWZ1c2lu
+        ZyBleGlzdGluZyBhcHAvbGliJyA+JjI7IGV4aXQgMTsgZmkKY29tcGxldGU9MApjbGVhbnVwKCkgeyBpZiBbWyAkY29tcGxldGUg
+        PT0gMCBdXTsgdGhlbiBybSAtcmYgLS0gIiRhcHAvbGliIjsgZmk7IH0KdHJhcCBjbGVhbnVwIEVYSVQKY3AgLVIgIiRyZXNvdXJj
+        ZXMvLiIgIiRhcHAvbGliLyIKY3AgIiRtb2R1bGVzIiAiJGFwcC9saWIvbGliL21vZHVsZXMiCmNwICIkbW9kdWxlcyIgIiRhcHAv
+        bGliL21vZHVsZXMiCmNtcCAtcyAiJG1vZHVsZXMiICIkYXBwL2xpYi9saWIvbW9kdWxlcyIKY21wIC1zICIkbW9kdWxlcyIgIiRh
+        cHAvbGliL21vZHVsZXMiCmNvbXBsZXRlPTEKcHJpbnRmICclc1xuJyAnUEFTUyBzdGFnZWQgSlZNIHJlc291cmNlIGxheW91dDsg
+        bW9kdWxlIGNvbnRlbnRzIGFuZCBpT1MgcnVudGltZSB1bnZlcmlmaWVkJwo=
+        HRZ_STAGE
+        bash "$RUNNER_TEMP/stage-zero-runtime.sh" "$RUNNER_TEMP/zero/iphoneos/Resources/lib" "$GITHUB_WORKSPACE/hrz-generated/modules" "$app"
+        rm -rf game && mkdir -p game/Payload
+        cp -a "$app" game/Payload/
+        ( cd game && zip -qry ../HorizonPE-iOS-unsigned.ipa Payload )
+        ls -l HorizonPE-iOS-unsigned.ipa
+    - name: Say what the native mods did
+      if: ${{ failure() }}
+      run: |
+        echo '::error::the build with native mods failed. A mod made for another game version may not apply (native-stage.log) or compile (the build step names its file): build again without it.'
+        tail -40 "$RUNNER_TEMP/staged/native-stage.log" 2>/dev/null || true
+    - name: Preserve the Xcode log
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ios-xcode-log
+        path: xcode-build.log
+        retention-days: 7
+        if-no-files-found: ignore
+    - name: Check the distributable carries no Mojang files
+      run: |
+        python3 - <<'PY'
+        import zipfile
+        with zipfile.ZipFile('HorizonPE-iOS-unsigned.ipa') as ipa:
+            names = ipa.namelist()
+        # A catalog mod's own content (horizon-native-mods/<id>/) has sounds of its own and a
+        # data/minecraft/ folder (its tags and recipes for the game's names): the mod's files
+        # from the registry, not the game's.
+        def games(n):
+            if n.endswith(('.jar', 'asset-index.json')):
+                return True
+            if n.startswith('Payload/HorizonPE.app/horizon-native-mods/'):
+                return False
+            return n.endswith('.ogg') or '/minecraft/' in n
+        bad = [n for n in names if games(n)]
+        if bad:
+            raise SystemExit(f'::error::the .ipa carries game files: {bad[:5]}')
+        print(f'{len(names)} entries, none of them Mojang files')
+        PY
+    - name: Upload unsigned integrated WIP IPA
+      uses: actions/upload-artifact@v4
+      with:
+        name: HRZ-integrated-WIP-unsigned
+        path: HorizonPE-iOS-unsigned.ipa
+        retention-days: 14
+        if-no-files-found: error
+    - name: Preserve Cargo failure log
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: integrated-cargo-failure
+        path: ${{ runner.temp }}/hrz-cargo-build.log
+        if-no-files-found: ignore
+        retention-days: 7
+'on':
+  workflow_dispatch: {}
