@@ -31,7 +31,7 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/hrz-inputs"
-        for item in 'hrz-aggregate-wip.zip:2f93e81f458d7ca070a0ff24b2e3b1448ee61a3e633aa75f6fcf6c2c343a96cc' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
+        for item in 'hrz-aggregate-wip.zip:92e19904d22edd2a1301a4f60dcaec5d9c754735aabf53d795e86b7c89207e3d' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
           file=${item%%:*}; hash=${item#*:}
           source=".github/hrz-integrated-inputs/$file"
           printf '%s  %s\n' "$hash" "$source" | sha256sum -c -
@@ -108,7 +108,7 @@ jobs:
         aWxlPXN5cy5zdGRlcnIpCiAgICAgICAgcmV0dXJuIDEKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gJ19fbWFpbl9fJzoK
         ICAgIHN5cy5leGl0KG1haW4oKSkK
         HRZ_PY
-        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 2f93e81f458d7ca070a0ff24b2e3b1448ee61a3e633aa75f6fcf6c2c343a96cc
+        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 92e19904d22edd2a1301a4f60dcaec5d9c754735aabf53d795e86b7c89207e3d
         # Resolve the newly introduced workspace dependencies before native_stage's --locked calls.
         cargo generate-lockfile
         # This is a disposable checkout. native_stage uses git archive HEAD, not the working tree.
