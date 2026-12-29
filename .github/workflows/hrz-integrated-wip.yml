@@ -276,7 +276,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/hrz-real-inputs" "$RUNNER_TEMP/zero"
         unzip -q "$bundle" -d "$RUNNER_TEMP/hrz-real-inputs"
         printf '%s  %s\n' '95167ebc8de89b3b15b772fd75a75b8579a358fdb19a4ee7d0e14c2562dd5fa2' "$RUNNER_TEMP/hrz-real-inputs/bridge.jar" | shasum -a 256 -c -
-        printf '%s  %s\n' '6f4085f9f132ed7cfd6401f487568397d631289df8a0b6316189886fcd0b19a7' "$RUNNER_TEMP/hrz-real-inputs/platform.jar" | shasum -a 256 -c -
+        printf '%s  %s\n' 'b0eb98f7450deddd5e8bce6853676310f1e77fcb8a5c000b25c45a1e9c733e72' "$RUNNER_TEMP/hrz-real-inputs/platform.jar" | shasum -a 256 -c -
         unzip -t "$RUNNER_TEMP/hrz-real-inputs/bridge.jar" >/dev/null
         unzip -t "$RUNNER_TEMP/hrz-real-inputs/platform.jar" >/dev/null
         curl -fL --retry 3 --max-time 180 'https://github.com/st7833232/webhtv/releases/download/jvm-ios-zero-c1ed06aa-webhtv.1/jvm-ios-iphoneos.zip' -o "$RUNNER_TEMP/zero.zip"
