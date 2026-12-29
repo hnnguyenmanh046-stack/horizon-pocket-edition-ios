@@ -282,7 +282,7 @@ jobs:
         curl -fL --retry 3 --max-time 180 'https://github.com/st7833232/webhtv/releases/download/jvm-ios-zero-c1ed06aa-webhtv.1/jvm-ios-iphoneos.zip' -o "$RUNNER_TEMP/zero.zip"
         printf '%s  %s\n' '720bfd3cf5ca614d02915377e2caab3c4495b66ddfbc7cfd4c508edaa56f3b88' "$RUNNER_TEMP/zero.zip" | shasum -a 256 -c -
         unzip -q "$RUNNER_TEMP/zero.zip" 'iphoneos/lib/libwebhtvjvm.a' 'iphoneos/Resources/lib/*' -d "$RUNNER_TEMP/zero"
-        lipo -verify_arch arm64 "$RUNNER_TEMP/zero/iphoneos/lib/libwebhtvjvm.a"
+        lipo "$RUNNER_TEMP/zero/iphoneos/lib/libwebhtvjvm.a" -verify_arch arm64
     - name: Build game with native mods and experimental Java
       id: build
       env:
@@ -496,7 +496,7 @@ jobs:
         ( cd game && zip -qry ../HorizonPE-iOS-unsigned.ipa Payload )
         ls -l HorizonPE-iOS-unsigned.ipa
     - name: Say what the native mods did
-      if: ${{ failure() }}
+      if: ${{ failure() && steps.build.outcome == 'failure' }}
       run: |
         echo '::error::the build with native mods failed. A mod made for another game version may not apply (native-stage.log) or compile (the build step names its file): build again without it.'
         tail -40 "$RUNNER_TEMP/staged/native-stage.log" 2>/dev/null || true
