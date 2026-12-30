@@ -323,17 +323,17 @@ jobs:
         retention-days: 7
         if-no-files-found: ignore
     - uses: actions/setup-java@v4
-      if: ${{ !cancelled() }}
+      if: ${{ success() }}
       with:
         distribution: temurin
         java-version: '25'
     - uses: actions/cache@v4
-      if: ${{ !cancelled() }}
+      if: ${{ success() }}
       with:
         path: .local/ios-cache/minecraft
         key: ios-minecraft-${{ hashFiles('research-lock.json') }}
     - name: Prepare the game files and prove the phone lays them out the same
-      if: ${{ !cancelled() }}
+      if: ${{ success() }}
       run: |
         set -euo pipefail
         # A phone's file system is case-sensitive; this Mac's is not.
@@ -370,6 +370,24 @@ jobs:
         assert s.count(a)==1
         p.write_text(s.replace(a,b))
         PY
+        # The upstream build script assumes an ARM Mac boot JDK. This job runs on
+        # an Intel Mac: preinstall the pinned x86_64 boot JDK at the script's path.
+        # Keep checksum verification; the cross-compiled *target* remains iOS arm64.
+        case "$(uname -m)" in
+          x86_64)
+            boot="$W338_WORK/boot-jdk/jdk-26.0.2.1+1/Contents/Home"
+            mkdir -p "$W338_WORK/boot-jdk"
+            curl -fL --retry 3 --max-time 300 \
+              'https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/OpenJDK26U-jdk_x64_mac_hotspot_26.0.2.1_1.tar.gz' \
+              -o "$W338_WORK/boot-jdk-x64.tar.gz"
+            printf '%s  %s\n' 'e1b58af4ef2089f6de66bdadd5c77a661adfad8340d5b8e19771a76ab5f02188' "$W338_WORK/boot-jdk-x64.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$W338_WORK/boot-jdk-x64.tar.gz" -C "$W338_WORK/boot-jdk"
+            test -x "$boot/bin/java"
+            "$boot/bin/java" -version
+            ;;
+          arm64) echo 'ARM Mac: upstream script installs its pinned ARM Boot JDK.' ;;
+          *) echo '::error::Unsupported Mac host architecture' >&2; exit 1 ;;
+        esac
         bash ios/JarRuntime/build/build-zero.sh ios
         bash ios/JarRuntime/build/build-host-tools.sh
         SRC="$W338_WORK/src/openjdk-mobile"
