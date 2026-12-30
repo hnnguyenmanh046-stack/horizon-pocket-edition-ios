@@ -1,0 +1,51 @@
+name: HRZ macOS host configure preflight
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-host-configure:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+    steps:
+      - name: Install autoconf if needed
+        run: brew list autoconf >/dev/null 2>&1 || brew install autoconf
+      - name: Fetch pinned source and Intel boot JDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/preflight/source" "$RUNNER_TEMP/preflight/boot"
+          git -C "$RUNNER_TEMP/preflight/source" init -q
+          git -C "$RUNNER_TEMP/preflight/source" remote add origin https://github.com/openjdk/mobile.git
+          git -C "$RUNNER_TEMP/preflight/source" fetch -q --depth 1 origin c1ed06aaef34c8dccf71e236d1ffa20918a77cfb
+          git -C "$RUNNER_TEMP/preflight/source" checkout -q --detach FETCH_HEAD
+          curl -fL --retry 2 -o "$RUNNER_TEMP/preflight/openjdk-ios-zero.patch" 'https://raw.githubusercontent.com/st7833232/webhtv/5176bdcad26ce1b3ee11b24bf7f56c2952c0330b/ios/JarRuntime/build/patches/openjdk-ios-zero.patch'
+          echo "6fdd1fd7e0acd08eca252ef7427a27b5c21cd7f752cf8b5ea236f31d2ce30f1b  $RUNNER_TEMP/preflight/openjdk-ios-zero.patch" | shasum -a 256 -c -
+          git -C "$RUNNER_TEMP/preflight/source" apply "$RUNNER_TEMP/preflight/openjdk-ios-zero.patch"
+          curl -fL --retry 2 -o "$RUNNER_TEMP/preflight/jdk.tar.gz" 'https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/OpenJDK26U-jdk_x64_mac_hotspot_26.0.2.1_1.tar.gz'
+          echo "e1b58af4ef2089f6de66bdadd5c77a661adfad8340d5b8e19771a76ab5f02188  $RUNNER_TEMP/preflight/jdk.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/preflight/jdk.tar.gz" -C "$RUNNER_TEMP/preflight/boot"
+      - name: Run native C probe and OpenJDK host configure
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset IPHONEOS_DEPLOYMENT_TARGET SDKROOT
+          macsdk="$(xcrun --sdk macosx --show-sdk-path)"
+          printf 'int main(void){return 0;}\n' > "$RUNNER_TEMP/preflight/probe.c"
+          /usr/bin/clang -m64 -arch x86_64 -isysroot "$macsdk" "$RUNNER_TEMP/preflight/probe.c" -o "$RUNNER_TEMP/preflight/probe"
+          /usr/bin/file "$RUNNER_TEMP/preflight/probe"
+          /usr/bin/otool -l "$RUNNER_TEMP/preflight/probe" | grep -A 4 LC_BUILD_VERSION
+          "$RUNNER_TEMP/preflight/probe"
+          cd "$RUNNER_TEMP/preflight/source"
+          sh configure --with-conf-name=macosx-host --disable-warnings-as-errors \
+            --with-boot-jdk="$RUNNER_TEMP/preflight/boot/jdk-26.0.2.1+1/Contents/Home" \
+            --with-jvm-variants=server METAL=/usr/bin/true METALLIB=/usr/bin/true
+      - name: Save configure diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hrz-host-preflight-diagnostics
+          path: ${{ runner.temp }}/preflight/source/config.log
+          if-no-files-found: warn
