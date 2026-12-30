@@ -31,7 +31,7 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/hrz-inputs"
-        for item in 'hrz-aggregate-wip.zip:6bfce3cfec94ecae5165ac447a7eada29240cb7516694280460629ce52ec4d39' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
+        for item in 'hrz-aggregate-wip.zip:cbc10fcb5bdf1e9fe10ee28baa841366afc79371f10c1a096778f1d9069e19d0' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
           file=${item%%:*}; hash=${item#*:}
           source=".github/hrz-integrated-inputs/$file"
           printf '%s  %s\n' "$hash" "$source" | sha256sum -c -
@@ -108,7 +108,7 @@ jobs:
         aWxlPXN5cy5zdGRlcnIpCiAgICAgICAgcmV0dXJuIDEKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gJ19fbWFpbl9fJzoK
         ICAgIHN5cy5leGl0KG1haW4oKSkK
         HRZ_PY
-        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 6bfce3cfec94ecae5165ac447a7eada29240cb7516694280460629ce52ec4d39
+        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 cbc10fcb5bdf1e9fe10ee28baa841366afc79371f10c1a096778f1d9069e19d0
         # Resolve the newly introduced workspace dependencies before native_stage's --locked calls.
         cargo generate-lockfile
         # This is a disposable checkout. native_stage uses git archive HEAD, not the working tree.
@@ -414,7 +414,7 @@ jobs:
         sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
         printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/hrz-cross-clang/probe.c"
         "$W338_CROSS_CLANG" -isysroot "$sdk" "$RUNNER_TEMP/hrz-cross-clang/probe.c" -o "$RUNNER_TEMP/hrz-cross-clang/probe"
-        lipo -verify_arch arm64 "$RUNNER_TEMP/hrz-cross-clang/probe"
+        lipo "$RUNNER_TEMP/hrz-cross-clang/probe" -verify_arch arm64
         # The upstream build script assumes an ARM Mac boot JDK. This job runs on
         # an Intel Mac: preinstall the pinned x86_64 boot JDK at the script's path.
         # Keep checksum verification; the cross-compiled *target* remains iOS arm64.
