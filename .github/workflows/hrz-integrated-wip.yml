@@ -31,7 +31,7 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/hrz-inputs"
-        for item in 'hrz-aggregate-wip.zip:cbc10fcb5bdf1e9fe10ee28baa841366afc79371f10c1a096778f1d9069e19d0' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
+        for item in 'hrz-aggregate-wip.zip:0556023d33c1b441b7899c6e77bda18eba2ac3c5a899776befdfb994918d17cd' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
           file=${item%%:*}; hash=${item#*:}
           source=".github/hrz-integrated-inputs/$file"
           printf '%s  %s\n' "$hash" "$source" | sha256sum -c -
@@ -108,7 +108,7 @@ jobs:
         aWxlPXN5cy5zdGRlcnIpCiAgICAgICAgcmV0dXJuIDEKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gJ19fbWFpbl9fJzoK
         ICAgIHN5cy5leGl0KG1haW4oKSkK
         HRZ_PY
-        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 cbc10fcb5bdf1e9fe10ee28baa841366afc79371f10c1a096778f1d9069e19d0
+        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 0556023d33c1b441b7899c6e77bda18eba2ac3c5a899776befdfb994918d17cd
         # Resolve the newly introduced workspace dependencies before native_stage's --locked calls.
         cargo generate-lockfile
         # This is a disposable checkout. native_stage uses git archive HEAD, not the working tree.
@@ -434,7 +434,9 @@ jobs:
           *) echo '::error::Unsupported Mac host architecture' >&2; exit 1 ;;
         esac
         bash ios/JarRuntime/build/build-zero.sh ios
-        bash ios/JarRuntime/build/build-host-tools.sh
+        # Host tools must be native macOS: the workflow-wide iOS deployment
+        # target otherwise makes clang emit an iOS executable for the host.
+        env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT bash ios/JarRuntime/build/build-host-tools.sh
         SRC="$W338_WORK/src/openjdk-mobile"
         JDK="$SRC/build/ios-aarch64-zero-release"
         HOSTJDK="$SRC/build/macosx-host/jdk"
