@@ -31,7 +31,7 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/hrz-inputs"
-        for item in 'hrz-aggregate-wip.zip:92e19904d22edd2a1301a4f60dcaec5d9c754735aabf53d795e86b7c89207e3d' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
+        for item in 'hrz-aggregate-wip.zip:4d807a50d19906b3c4f708b31f6a301f4840420bd54393b949ee2be570b32bb4' 'hrz-java-inputs-wip.zip:197db32f827225239e84806d1d751736a0d374367825436e5d42ffff9297bf73'; do
           file=${item%%:*}; hash=${item#*:}
           source=".github/hrz-integrated-inputs/$file"
           printf '%s  %s\n' "$hash" "$source" | sha256sum -c -
@@ -108,7 +108,7 @@ jobs:
         aWxlPXN5cy5zdGRlcnIpCiAgICAgICAgcmV0dXJuIDEKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gJ19fbWFpbl9fJzoK
         ICAgIHN5cy5leGl0KG1haW4oKSkK
         HRZ_PY
-        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 92e19904d22edd2a1301a4f60dcaec5d9c754735aabf53d795e86b7c89207e3d
+        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 4d807a50d19906b3c4f708b31f6a301f4840420bd54393b949ee2be570b32bb4
         # Resolve the newly introduced workspace dependencies before native_stage's --locked calls.
         cargo generate-lockfile
         # This is a disposable checkout. native_stage uses git archive HEAD, not the working tree.
@@ -300,7 +300,7 @@ jobs:
         unset SDKROOT
         # Native and catalog mods can add dependencies after the stage lockfile was generated.
         # Let Cargo update the lock here; subsequent wasm build uses that resolved lock with --locked.
-        cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game --features java-fabric-experimental 2>&1 | tee "$RUNNER_TEMP/hrz-cargo-build.log"
+        cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game --features java-live-bridge-wip 2>&1 | tee "$RUNNER_TEMP/hrz-cargo-build.log"
     - name: Build the wasm mods' std
       run: |
         set -euo pipefail
