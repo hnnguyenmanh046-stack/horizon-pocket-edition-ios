@@ -368,8 +368,53 @@ jobs:
         a='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java'
         b='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java'
         assert s.count(a)==1
+        s=s.replace(a,b)
+        # AC_PROG_CC tests the compiler before OpenJDK's --with-extra-cflags
+        # are applied. Scope the target clang wrappers to this configure only:
+        # host tools and the host OpenJDK must continue using native clang.
+        a='[ -f "build/$CONF/spec.gmk" ] || sh configure'
+        b='[ -f "build/$CONF/spec.gmk" ] || env CC="$W338_CROSS_CLANG" CXX="$W338_CROSS_CLANGXX" sh configure'
+        assert s.count(a)==1
         p.write_text(s.replace(a,b))
         PY
+        # Print and preserve configure diagnostics if any subsequent command fails.
+        # Do not mask the original failure code.
+        save_openjdk_diagnostics() {
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            mkdir -p "$RUNNER_TEMP/hrz-openjdk-diagnostics"
+            if [ -d "$W338_WORK/src/openjdk-mobile" ]; then
+              find "$W338_WORK/src/openjdk-mobile" -name config.log -type f -print > "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-log-paths.txt"
+              n=0
+              while IFS= read -r log; do
+                n=$((n+1)); cp "$log" "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-$n.log"
+                echo "::group::OpenJDK configure log $log"
+                tail -200 "$log" || true
+                echo '::endgroup::'
+              done < "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-log-paths.txt"
+            fi
+          fi
+          return "$rc"
+        }
+        trap save_openjdk_diagnostics EXIT
+        # Explicitly target the device in configure's early compiler probes. These
+        # wrappers are not put on PATH: native host-tool builds stay x86_64.
+        mkdir -p "$RUNNER_TEMP/hrz-cross-clang"
+        cat > "$RUNNER_TEMP/hrz-cross-clang/clang" <<'HRZ_CC'
+        #!/bin/bash
+        exec /usr/bin/xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -isysroot "$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)" "$@"
+        HRZ_CC
+        cat > "$RUNNER_TEMP/hrz-cross-clang/clang++" <<'HRZ_CXX'
+        #!/bin/bash
+        exec /usr/bin/xcrun --sdk iphoneos clang++ -target arm64-apple-ios16.0 -isysroot "$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)" "$@"
+        HRZ_CXX
+        chmod +x "$RUNNER_TEMP/hrz-cross-clang/clang" "$RUNNER_TEMP/hrz-cross-clang/clang++"
+        export W338_CROSS_CLANG="$RUNNER_TEMP/hrz-cross-clang/clang"
+        export W338_CROSS_CLANGXX="$RUNNER_TEMP/hrz-cross-clang/clang++"
+        sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+        printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/hrz-cross-clang/probe.c"
+        "$W338_CROSS_CLANG" -isysroot "$sdk" "$RUNNER_TEMP/hrz-cross-clang/probe.c" -o "$RUNNER_TEMP/hrz-cross-clang/probe"
+        lipo -verify_arch arm64 "$RUNNER_TEMP/hrz-cross-clang/probe"
         # The upstream build script assumes an ARM Mac boot JDK. This job runs on
         # an Intel Mac: preinstall the pinned x86_64 boot JDK at the script's path.
         # Keep checksum verification; the cross-compiled *target* remains iOS arm64.
@@ -408,6 +453,14 @@ jobs:
         mkdir -p "$GITHUB_WORKSPACE/hrz-generated"
         cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"
         shasum -a 256 "$GITHUB_WORKSPACE/hrz-generated/modules"
+    - name: Preserve OpenJDK configure diagnostics
+      if: ${{ failure() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: hrz-openjdk-configure-diagnostics
+        path: ${{ runner.temp }}/hrz-openjdk-diagnostics
+        retention-days: 7
+        if-no-files-found: ignore
     - name: Obtain and verify MoltenVK iOS framework
       run: |
         set -euo pipefail
