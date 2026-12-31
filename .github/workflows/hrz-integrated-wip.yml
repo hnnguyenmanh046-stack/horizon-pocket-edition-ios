@@ -31,7 +31,7 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/hrz-inputs"
-        for item in 'hrz-aggregate-wip.zip:e7bb5d2bc4ff8b2f06ce179c616e1a12ca1090127f71218d1f71dd6edaae707d' 'hrz-java-inputs-wip.zip:eb86f37d107b9e0206ca5c3a7f6e040f34263231d4817e9e56a4d4b0b9eab063'; do
+        for item in 'hrz-aggregate-wip.zip:72e87fbe73019982f6ff79660bb249d1d0eb7d35432dfa889f1a9b826b44ed7f' 'hrz-java-inputs-wip.zip:eb86f37d107b9e0206ca5c3a7f6e040f34263231d4817e9e56a4d4b0b9eab063'; do
           file=${item%%:*}; hash=${item#*:}
           source=".github/hrz-integrated-inputs/$file"
           printf '%s  %s\n' "$hash" "$source" | sha256sum -c -
@@ -108,7 +108,7 @@ jobs:
         aWxlPXN5cy5zdGRlcnIpCiAgICAgICAgcmV0dXJuIDEKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gJ19fbWFpbl9fJzoK
         ICAgIHN5cy5leGl0KG1haW4oKSkK
         HRZ_PY
-        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 e7bb5d2bc4ff8b2f06ce179c616e1a12ca1090127f71218d1f71dd6edaae707d
+        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 72e87fbe73019982f6ff79660bb249d1d0eb7d35432dfa889f1a9b826b44ed7f
         # Resolve the newly introduced workspace dependencies before native_stage's --locked calls.
         cargo generate-lockfile
         # This is a disposable checkout. native_stage uses git archive HEAD, not the working tree.
@@ -299,6 +299,18 @@ jobs:
         # Native and catalog mods can add dependencies after the stage lockfile was generated.
         # Let Cargo update the lock here; subsequent wasm build uses that resolved lock with --locked.
         cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game --features java-live-bridge-wip 2>&1 | tee "$RUNNER_TEMP/hrz-cargo-build.log"
+    - name: Verify iOS JVM jimage symbols survive the final link
+      run: |
+        set -euo pipefail
+        binary="target/$IOS_TARGET/release/horizon-ios-game"
+        xcrun nm -gU "$binary" > "$RUNNER_TEMP/hrz-ios-global-symbols.txt"
+        for symbol in JIMAGE_Open JIMAGE_Close JIMAGE_FindResource JIMAGE_GetResource; do
+          if ! awk -v sym="_$symbol" '$NF == sym { found=1 } END { exit !found }' "$RUNNER_TEMP/hrz-ios-global-symbols.txt"; then
+            echo "::error::Missing global symbol _$symbol in final iOS executable"
+            exit 1
+          fi
+        done
+        echo 'JIMAGE global symbol check passed; on-device dlsym and Fabric startup still need testing.'
     - name: Build the wasm mods' std
       run: |
         set -euo pipefail
