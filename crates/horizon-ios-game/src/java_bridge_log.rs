@@ -193,7 +193,7 @@ pub(crate) fn record_boot(
                 let calls: u64 = report
                     .lines()
                     .filter_map(|line| line.split('\t').next())
-                    .filter_map(|n| n.trim().parse().ok())
+                    .filter_map(|n| n.trim().parse::<u64>().ok())
                     .sum();
                 note(
                     home,
