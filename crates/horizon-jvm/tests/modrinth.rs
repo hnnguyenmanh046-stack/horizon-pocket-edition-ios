@@ -87,6 +87,12 @@ fn real_mods_in_a_scripted_session() {
                 class_path = unpacked;
             }
         }
+        // The game libraries on this class path too, not only on Knot's (the `libraries`
+        // in the Config below): the API classes above are defined by the system loader,
+        // and a class resolves its references through its own loader, so fastutil and
+        // friends must be reachable from here or entrypoints die with
+        // NoClassDefFoundError before the stub counter sees anything (try 3).
+        class_path.extend(horizon_jvm::facade::game_libraries(&root).unwrap());
         (jar, false, Vec::new(), class_path)
     } else {
         (
