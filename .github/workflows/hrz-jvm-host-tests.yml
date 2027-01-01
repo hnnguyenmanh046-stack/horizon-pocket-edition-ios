@@ -81,8 +81,8 @@ jobs:
         dump_errors() {
           # Annotations are readable where raw step logs are not: surface the failure text.
           grep -E "error(\[|:)|panicked|FAILED|javac failed|needs|refusing" "$1" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
-          echo "::error::--- tail of $1 ---"
-          tail -25 "$1" | while IFS= read -r line; do echo "::error::$line"; done
+          echo "::error::--- first error blocks of $1 ---"
+          grep -A12 "^error" "$1" | head -90 | while IFS= read -r line; do echo "::error::$line"; done
         }
         if ! cargo test --locked -p horizon-jvm --lib 2>&1 | tee results-lib.log; then
           dump_errors results-lib.log

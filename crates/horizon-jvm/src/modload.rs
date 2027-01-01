@@ -357,7 +357,7 @@ pub fn scan_jars(jars: &[PathBuf], provided: &[(String, String)]) -> Vec<Scan> {
         } else if let Some((missing, predicate)) = meta
             .depends
             .iter()
-            .find(|(id, _)| !present.contains_key(*id))
+            .find(|(id, _)| !present.contains_key(id.as_str()))
         {
             Status::MissingDependency { id: missing.clone(), predicate: predicate.clone() }
         } else if let Some((id, predicate)) = meta.depends.iter().find(|(id, predicate)| {
