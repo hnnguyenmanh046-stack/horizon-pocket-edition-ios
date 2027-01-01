@@ -388,7 +388,7 @@ jobs:
         assert hashlib.sha256(p.read_bytes()).hexdigest()=='6fdd1fd7e0acd08eca252ef7427a27b5c21cd7f752cf8b5ea236f31d2ce30f1b', 'unexpected iOS patch'
         p=pathlib.Path('ios/JarRuntime/build/build-zero.sh');s=p.read_text()
         a='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java'
-        b='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java'
+        b='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java'
         assert s.count(a)==1
         s=s.replace(a,b)
         # AC_PROG_CC tests the compiler before OpenJDK's --with-extra-cflags
@@ -466,14 +466,14 @@ jobs:
         PLATFORM="$(sed -n 's/^OPENJDK_MODULE_TARGET_PLATFORM := //p' "$JDK/spec.gmk")"
         test -n "$PLATFORM"
         "$HOSTJDK/bin/jmod" create --class-path "$JDK/jdk/modules/java.base" --target-platform "$PLATFORM" "$LINK/jmods/java.base.jmod"
-        MODULES=java.base,java.logging,jdk.unsupported,jdk.charsets,java.sql,java.compiler,java.xml,java.transaction.xa
+        MODULES=java.base,java.logging,jdk.unsupported,jdk.charsets,java.sql,java.compiler,java.xml,java.transaction.xa,jdk.zipfs
         MODULE_PATH="$LINK/jmods"
         for module in ${MODULES//,/ }; do
           if [ "$module" != java.base ]; then test -f "$JDK/jdk/modules/$module/module-info.class"; MODULE_PATH+=":$JDK/jdk/modules/$module"; fi
         done
         "$HOSTJDK/bin/jlink" --module-path "$MODULE_PATH" --add-modules "$MODULES" --strip-debug --output "$LINK/image"
         "$HOSTJDK/bin/jimage" list "$LINK/image/lib/modules" > "$LINK/image-contents.txt"
-        for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
+        for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class' 'sun/nio/fs/ZipFileSystemProvider.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
         mkdir -p "$GITHUB_WORKSPACE/hrz-generated"
         cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"
         shasum -a 256 "$GITHUB_WORKSPACE/hrz-generated/modules"
