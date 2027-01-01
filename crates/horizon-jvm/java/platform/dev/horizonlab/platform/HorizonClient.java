@@ -1630,7 +1630,7 @@ public final class HorizonClient {
             // window shows it again. Before, the menu's screen was gone (Horizon's stand-in
             // showed, its one row of slots) and its window no longer heard of.
             Under under = UNDER.get(id);
-            if (clientOnly && under != null && (screen == null || screen == under.screen())
+            if (clientOnly && under != null && !(screen instanceof HorizonModsPage) && (screen == null || screen == under.screen())
                     && player.containerMenu != null && player.containerMenu != player.inventoryMenu) {
                 UNDER.remove(id);
                 CLIENT_ONLY.remove(id);
@@ -4292,6 +4292,19 @@ public final class HorizonClient {
             bind(id, key, down);
             keyPress(id, key, in.has("keycode") ? in.get("keycode").getAsInt() : key,
                     in.has("mods") ? in.get("mods").getAsInt() : 0, down);
+            return;
+        }
+        // The Mods page itself (the pause menu's Mods button): every mod with a
+        // settings screen, as buttons opening them.
+        if (kind.equals("mods")) {
+            var player = HorizonServer.player(id);
+            if (player == null) return;
+            try {
+                as(player, () -> setScreen(new HorizonModsPage()));
+            } catch (Throwable t) {
+                Natives.log("Horizon's client: the Mods page failed: " + t);
+                HorizonFailures.report("opening the Mods page", t);
+            }
             return;
         }
         // A mod's settings screen, from the player's Mods page (as /modconfig opens it).

@@ -76,6 +76,7 @@ impl ScreenCommand<'_> {
                 if !valid_mod_id(mod_id) { return Err("invalid Fabric mod id"); }
                 format!("{{\"kind\":\"modconfig\",\"mod\":\"{mod_id}\"}}")
             }
+            Self::ModsPage => "{\"kind\":\"mods\"}".into(),
         })
     }
 }

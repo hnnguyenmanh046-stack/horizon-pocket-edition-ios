@@ -871,9 +871,9 @@ public final class HorizonEntityRender {
                 capturePlayer = false;
                 items = null;
             }
-            JsonObject pose = modParts(out, p, a);
+            JsonObject capturedPose = modParts(out, p, a);
             firstPerson(p, a, made[0]);
-            if (out.isEmpty() && held.isEmpty() && pose == null) return null;
+            if (out.isEmpty() && held.isEmpty() && capturedPose == null) return null;
             StringBuilder e = new StringBuilder(256);
             int id = 0x7ff00000 | (p.getId() & 0xfffff);
             e.append("{\"x\":");

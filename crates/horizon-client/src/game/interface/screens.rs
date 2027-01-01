@@ -582,6 +582,10 @@ impl Game<'_> {
                 (cfg!(target_os = "android") && !self.options.split_guest)
                     .then_some((LAUNCHER, 31)),
             )
+            .chain(
+                (horizon_jvm::events::live_enabled() && self.integrated.is_some())
+                    .then_some((JAVA_MODS_PAGE_LABEL, JAVA_MODS_PAGE)),
+            )
     }
     pub(super) fn pause_click(&mut self) -> Result<()> {
         let (w, h) = {
