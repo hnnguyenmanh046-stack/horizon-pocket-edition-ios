@@ -900,7 +900,7 @@ public final class HorizonEntityRender {
             o.addProperty("h", p.getBbHeight());
             o.addProperty("block", true);
             o.add("models", out);
-            if (pose != null) o.add("pose", pose);
+            if (capturedPose != null) o.add("pose", capturedPose);
             if (!held.isEmpty()) o.add("items", held);
             e.append(",\"e\":");
             HorizonJson.write(o, e);
