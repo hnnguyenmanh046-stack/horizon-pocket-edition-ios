@@ -38,6 +38,7 @@ public final class FabricBoot {
     private static ClassLoader gameLoader;
     // Status reflects only Fabric startup, not mod compatibility with the real game.
     private static volatile String startupStatus = "not_started";
+    private static boolean mainEntrypointsFailed;
     private static boolean clientEntrypointsFailed;
     private static boolean clientPlatformDegraded;
     public static String startupStatus() { return startupStatus; }
@@ -54,11 +55,13 @@ public final class FabricBoot {
      */
     public static String[] start(String side, String version, String gameJar, String[] libraries, String modsDir, String[] addMods, String gameDir) throws ReflectiveOperationException {
         startupStatus = "starting";
+        mainEntrypointsFailed = false;
         clientEntrypointsFailed = false;
         clientPlatformDegraded = false;
         try {
             String[] mods = startInternal(side, version, gameJar, libraries, modsDir, addMods, gameDir);
-            startupStatus = clientEntrypointsFailed ? "client_entrypoint_errors" :
+            startupStatus = mainEntrypointsFailed ? "main_entrypoint_errors" :
+                clientEntrypointsFailed ? "client_entrypoint_errors" :
                 clientPlatformDegraded ? "client_platform_degraded" : "entrypoints_completed_compatibility_unverified";
             Natives.log("Java mod startup status: " + startupStatus);
             return mods;
@@ -120,10 +123,13 @@ public final class FabricBoot {
         try {
             loader.invokeEntrypoints("main", ModInitializer.class, ModInitializer::onInitialize);
         } catch (RuntimeException e) {
-            // Fabric stops every mod for one that fails here: say where, then give up as it does.
+            // Fabric stops every mod for one that fails here. Horizon keeps the others: on a
+            // phone with several mods, one bad jar must not lose the rest. The failure stays
+            // in the log (naming the mod) and in the startup status; the mod itself is dead.
+            mainEntrypointsFailed = true;
             Throwable root = e;
             while (root.getCause() != null && root.getCause() != root) root = root.getCause();
-            Natives.log("A mod's initializer failed: " + e.getMessage() + ", caused by " + root);
+            Natives.log("A mod's initializer failed (skipped, boot continues): " + e.getMessage() + ", caused by " + root);
             StackTraceElement[] frames = root.getStackTrace();
             for (int f = 0; f < Math.min(frames.length, 25); f++) Natives.log("    at " + frames[f]);
             for (Throwable other : e.getSuppressed()) {
@@ -131,7 +137,6 @@ public final class FabricBoot {
                 while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
                 Natives.log("  and: " + other.getMessage() + ", caused by " + cause);
             }
-            throw e;
         }
         if (env == EnvType.CLIENT) {
             // Every client entrypoint runs, then Fabric throws what failed: a mod whose client
@@ -178,7 +183,15 @@ public final class FabricBoot {
                 // No platform mod.
             }
         } else {
-            loader.invokeEntrypoints("server", DedicatedServerModInitializer.class, DedicatedServerModInitializer::onInitializeServer);
+            try {
+                loader.invokeEntrypoints("server", DedicatedServerModInitializer.class, DedicatedServerModInitializer::onInitializeServer);
+            } catch (RuntimeException e) {
+                // As with "main" above: one mod's server entrypoint must not lose the rest.
+                mainEntrypointsFailed = true;
+                Throwable root = e;
+                while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+                Natives.log("A mod's server initializer failed (skipped, boot continues): " + e.getMessage() + ", caused by " + root);
+            }
         }
         freezeRegistries();
         if (env == EnvType.CLIENT) {

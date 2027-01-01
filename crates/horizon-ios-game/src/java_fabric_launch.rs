@@ -306,6 +306,9 @@ fn start_inner(home: &Path, private: &Path, owner: &Identity) -> Result<bool, St
         "client_platform_degraded" => {
             set_status("Fabric: client chưa đầy đủ; mod chưa được xác nhận chạy")
         }
+        "main_entrypoint_errors" => {
+            set_status("Fabric: một số mod khởi tạo lỗi và đã bị bỏ qua để các mod khác chạy; xem nhật ký để biết mod nào")
+        }
         "client_entrypoint_errors" => {
             set_status("Fabric: một số mod khởi tạo lỗi; xem nhật ký để biết mod và thư viện thiếu")
         }

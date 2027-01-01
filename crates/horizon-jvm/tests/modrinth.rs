@@ -65,11 +65,10 @@ fn real_mods_in_a_scripted_session() {
             if let Some(parent) = jar.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            horizon_jvm::facade::build(
-                &[horizon_jvm::facade::game_jar(&root).unwrap()],
-                &jar,
-            )
-            .unwrap();
+            // All prepared game jars, client first: the shared code (and classes like
+            // SkipPacketDecoderException that mods link against) lives in server-game.jar.
+            horizon_jvm::facade::build(&horizon_jvm::facade::game_jars(&root).unwrap(), &jar)
+                .unwrap();
         }
         // Fabric API as a classpath library, not a mod: its own mixins target
         // instructions inside real game bodies, which facade stubs no longer have

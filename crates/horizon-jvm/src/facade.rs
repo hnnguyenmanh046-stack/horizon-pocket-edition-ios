@@ -100,6 +100,30 @@ pub fn game_jar(root: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Every game jar `horizon-prepare` laid down, client first: 26.3 splits the game across
+/// `client.jar` (client-only classes), `server-game.jar` (the shared game code) and
+/// `server.jar`, so a facade of the client jar alone is missing classes the mods name
+/// (jade/appleskin died on `net.minecraft.network.SkipPacketDecoderException`, which
+/// lives in the shared jar). The client jar is required; the rest ride along if present.
+pub fn game_jars(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let lock = horizon_prepare::artifacts::Lock::read(root)?;
+    let client = lock.directory.join("jars/client.jar");
+    if !client.is_file() {
+        return Err(format!(
+            "no {}: run horizon-prepare --prepare first",
+            client.display()
+        ));
+    }
+    let mut jars = vec![client];
+    for name in ["server-game.jar", "server.jar"] {
+        let jar = lock.directory.join("jars").join(name);
+        if jar.is_file() {
+            jars.push(jar);
+        }
+    }
+    Ok(jars)
+}
+
 /// The game's own libraries (DataFixerUpper, fastutil, Guava, JOML...) as `horizon-prepare`
 /// copied them, checked, into `.local/minecraft/<version>/libraries/client/`: game classes
 /// extend and name them, so Fabric's class loader needs them beside the facade. Sorted.
