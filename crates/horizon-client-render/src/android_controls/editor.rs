@@ -261,10 +261,11 @@ impl TouchControls {
                 e.key_picker = false;
                 e.drag = None;
             } else if e.palette {
-                for (index, control) in Control::ALL.into_iter().enumerate() {
+                for (index, control) in self.palette().into_iter().enumerate() {
                     if layout::contains(palette_rect(index), p) {
                         let show = !self.visible(control);
-                        self.settings.button_visibility[index] = if show { 1 } else { 2 };
+                        self.settings.button_visibility[control as usize] =
+                            if show { 1 } else { 2 };
                     }
                 }
             } else if layout::contains([0.365, 0.04, 0.14, 0.075], p) {
@@ -299,7 +300,7 @@ impl TouchControls {
                 && let Some(selected) = e.selected
             {
                 let slot = self.settings.slot(selected);
-                self.settings.layouts[self.settings.mode.index()][slot].toggleable ^= true;
+                self.settings.layouts[self.settings.mode.index()][slot].cycle_press_mode();
             } else if layout::contains([0.565, 0.46, 0.115, 0.06], p)
                 && let Some(selected) = e.selected
             {
@@ -428,7 +429,13 @@ impl TouchControls {
             plate(b, a, [0.32, 0.88, 0.36, 0.07], "Remove button", false);
             let p = self.placement(selected);
             plate(b, a, [0.32, 0.46, 0.115, 0.06], "PassThru", p.passthrough);
-            plate(b, a, [0.442, 0.46, 0.115, 0.06], "Toggle", p.toggleable);
+            plate(
+                b,
+                a,
+                [0.442, 0.46, 0.115, 0.06],
+                p.press_mode().name(),
+                p.toggleable || p.is_single(),
+            );
             plate(b, a, [0.565, 0.46, 0.115, 0.06], "Swipe", p.swipeable);
             plate(
                 b,
@@ -503,7 +510,7 @@ impl TouchControls {
                 h * 0.72,
                 rgba(15, 15, 15, 245),
             );
-            for (index, control) in Control::ALL.into_iter().enumerate() {
+            for (index, control) in self.palette().into_iter().enumerate() {
                 let shown = self.visible(control);
                 plate(
                     b,
@@ -527,12 +534,23 @@ impl TouchControls {
         }
     }
 }
-fn palette_rect(index: usize) -> [f32; 4] {
+impl TouchControls {
+    /// Horizon PE: the built-in controls the editor lists, those of what this app has
+    /// (`in_app`): a control of voice chat or of a mod the app lacks would place nothing.
+    pub(super) fn palette(&self) -> Vec<Control> {
+        Control::ALL
+            .into_iter()
+            .filter(|c| self.in_app(*c))
+            .collect()
+    }
+}
+/// The list of built-in controls: three to a row, seven rows, so all nineteen stay on the screen.
+pub(super) fn palette_rect(index: usize) -> [f32; 4] {
     [
-        0.22 + (index % 2) as f32 * 0.29,
-        0.17 + (index / 2) as f32 * 0.11,
-        0.27,
-        0.09,
+        0.22 + (index % 3) as f32 * 0.193,
+        0.17 + (index / 3) as f32 * 0.1,
+        0.18,
+        0.085,
     ]
 }
 fn plate(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], label: &str, on: bool) {
@@ -636,7 +654,8 @@ impl TouchControls {
             return true;
         }
         if e.palette && started && layout::contains([0.22, 0.84, 0.56, 0.07], p) {
-            if self.settings.custom_buttons.len() < 32 {
+            // At the limit the plate says so (`draw_custom_editor`) and a press does nothing more.
+            if self.settings.custom_buttons.len() < layout::MAX_CUSTOM_BUTTONS {
                 let index = self.settings.custom_buttons.len();
                 self.settings
                     .custom_buttons
@@ -665,7 +684,7 @@ impl TouchControls {
             }
             if layout::contains([0.442, 0.46, 0.115, 0.06], p) {
                 if let Some(btn) = self.settings.custom_buttons.get_mut(idx) {
-                    btn.layouts[mode_idx].toggleable ^= true;
+                    btn.layouts[mode_idx].cycle_press_mode();
                 }
                 return true;
             }
@@ -868,7 +887,12 @@ impl TouchControls {
     fn draw_custom_editor(&self, b: &mut HudBatch, a: &HudAtlas, e: &Editor) {
         let (w, h) = (b.width, b.height);
         if e.palette {
-            plate(b, a, [0.22, 0.84, 0.56, 0.07], "Create button...", false);
+            let label = if self.settings.custom_buttons.len() < layout::MAX_CUSTOM_BUTTONS {
+                "Create button..."
+            } else {
+                "Button limit reached"
+            };
+            plate(b, a, [0.22, 0.84, 0.56, 0.07], label, false);
         }
         if let Some(i) = e.selected_custom
             && let Some(btn) = self.settings.custom_buttons.get(i)
@@ -877,7 +901,13 @@ impl TouchControls {
         {
             let p = btn.layouts[self.settings.mode.index()];
             plate(b, a, [0.32, 0.46, 0.115, 0.06], "PassThru", p.passthrough);
-            plate(b, a, [0.442, 0.46, 0.115, 0.06], "Toggle", p.toggleable);
+            plate(
+                b,
+                a,
+                [0.442, 0.46, 0.115, 0.06],
+                p.press_mode().name(),
+                p.toggleable || p.is_single(),
+            );
             plate(b, a, [0.565, 0.46, 0.115, 0.06], "Swipe", p.swipeable);
             plate(
                 b,

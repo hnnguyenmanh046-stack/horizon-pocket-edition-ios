@@ -29,8 +29,12 @@ pub(super) struct Sharing {
     wrong: u32,
     notice: Option<String>,
     copied: Option<Instant>,
-    /// Sessions carried directly and through the relay so far.
+    /// Sessions carried directly and through the relay (or the public tunnel) so far.
     paths: (u32, u32),
+    /// Of those not direct, the sessions carried through the public tunnel.
+    tunneled: u32,
+    /// The sessions open now, and whether each goes through the public tunnel.
+    live: std::collections::HashMap<u64, bool>,
 }
 
 pub const HELP: &[&str] = &[
@@ -58,6 +62,46 @@ fn env_flag(name: &str, default: bool) -> bool {
 impl Game<'_> {
     /// Start sharing the open world.
     pub(super) fn friends_start(&mut self) -> Result<()> {
+        self.friends_start_with(None)
+    }
+
+    /// Where friends reach this game through a public tunnel, when it shares through one.
+    pub(super) fn friends_tunnel(&self) -> Option<std::net::SocketAddr> {
+        self.friends.as_ref().and_then(|s| s.host.state().tunnel)
+    }
+
+    /// Sessions carried directly, and through the public tunnel, so far.
+    pub(super) fn friends_paths(&self) -> (u32, u32) {
+        self.friends
+            .as_ref()
+            .map_or((0, 0), |s| (s.paths.0, s.tunneled))
+    }
+
+    /// The friends connected now: (directly, through the public tunnel).
+    pub(super) fn friends_live(&self) -> (usize, usize) {
+        self.friends.as_ref().map_or((0, 0), |s| {
+            let tunneled = s.live.values().filter(|t| **t).count();
+            (s.live.len() - tunneled, tunneled)
+        })
+    }
+
+    /// What the sharing found about how this device is reached.
+    pub(super) fn friends_verdict(&self) -> Option<reach::Verdict> {
+        self.friends.as_ref().and_then(|s| s.host.state().verdict)
+    }
+
+    /// The code to the clipboard.
+    pub(super) fn copy_text(&mut self, text: &str) {
+        use horizon_client::clipboard::Clipboard;
+        self.clipboard.set(text);
+    }
+
+    /// Start sharing the open world, through `tunnel` when nothing else reaches it (a shared
+    /// world's host, game/shared_worlds.rs).
+    pub(super) fn friends_start_with(
+        &mut self,
+        tunnel: Option<horizon_friends::host::Tunnel>,
+    ) -> Result<()> {
         if self.friends.is_some() {
             return Ok(());
         }
@@ -93,6 +137,7 @@ impl Game<'_> {
                 // Both ends on one machine (tests).
                 loopback: env_flag("HORIZON_FRIENDS_LOOPBACK", false),
             },
+            tunnel,
         }) {
             Ok(h) => h,
             Err(e) => {
@@ -110,6 +155,8 @@ impl Game<'_> {
             notice: None,
             copied: None,
             paths: (0, 0),
+            tunneled: 0,
+            live: std::collections::HashMap::new(),
         });
         Ok(())
     }
@@ -165,9 +212,25 @@ impl Game<'_> {
                         "Someone tried a wrong code.",
                     ));
                 }
-                HostEvent::Connected { direct: true, .. } => sharing.paths.0 += 1,
-                HostEvent::Connected { direct: false, .. } => sharing.paths.1 += 1,
-                HostEvent::Disconnected { .. } => {}
+                HostEvent::Connected {
+                    session,
+                    direct,
+                    tunnel,
+                    ..
+                } => {
+                    sharing.live.insert(session, tunnel);
+                    if tunnel {
+                        sharing.paths.1 += 1;
+                        sharing.tunneled += 1;
+                    } else if direct {
+                        sharing.paths.0 += 1;
+                    } else {
+                        sharing.paths.1 += 1;
+                    }
+                }
+                HostEvent::Disconnected { session } => {
+                    sharing.live.remove(&session);
+                }
                 HostEvent::RelayStopped => {
                     let text = lang::get_or(
                         "horizon.friends.relay_stopped",
@@ -181,7 +244,8 @@ impl Game<'_> {
         if let Some(text) = stopped {
             self.system_message(Text::literal(text));
         }
-        if announce {
+        // A shared world's code goes to its lease, not to the player (game/shared_worlds.rs).
+        if announce && !self.shared_active() {
             self.system_message(Text::literal(lang::get_or(
                 "horizon.friends.code_ready",
                 "Your invite code is ready: Game Menu, Play with Friends. Copy it and send it to your friends.",
@@ -203,6 +267,10 @@ impl Game<'_> {
     /// Play with Friends. The world is paused under it in singleplayer, so
     /// new codes and sessions are read while it is drawn.
     pub(super) fn draw_friends_screen(&mut self, batch: &mut HudBatch) {
+        // A shared world has its own: who hosts, Give Host, Ask to Host.
+        if self.shared_active() {
+            return self.draw_shared_screen(batch);
+        }
         self.tick_friends();
         let view = self.friends_view();
         horizon_client::widgets::begin_screen(|| {
@@ -218,6 +286,9 @@ impl Game<'_> {
         );
     }
     pub(super) fn friends_screen_click(&mut self) {
+        if self.shared_active() {
+            return self.shared_screen_click();
+        }
         let view = self.friends_view();
         let Some(action) =
             friends_screen::click(&self.gui.atlas, self.gui_size(), self.cursor, &view)
@@ -269,7 +340,8 @@ impl Game<'_> {
         };
         let Some(s) = &self.friends else {
             return FriendsView {
-                shown: self.remote.is_none() || self.integrated.is_some(),
+                // A shared world's Friends screen is every player's, its guests' too.
+                shown: self.shared_active() || self.remote.is_none() || self.integrated.is_some(),
                 ..FriendsView::default()
             };
         };
@@ -338,6 +410,7 @@ impl Game<'_> {
                     "sessions": self.friends.as_ref().map_or(0, |s| s.host.sessions()),
                     "direct": self.friends.as_ref().map_or(0, |s| s.paths.0),
                     "relayed": self.friends.as_ref().map_or(0, |s| s.paths.1),
+                    "tunneled": self.friends.as_ref().map_or(0, |s| s.tunneled),
                     "guests": view.guests,
                     "lan_port": self.lan_port(),
                 })))

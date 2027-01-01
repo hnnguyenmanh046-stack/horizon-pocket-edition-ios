@@ -276,11 +276,15 @@ impl Opt {
             Opt::TouchHoldAttack => "Hold Attack to keep hitting",
             Opt::TouchBigHotbar => "Bigger hotbar",
             Opt::TouchHotbarSize => "Hotbar size",
+            Opt::TouchHotbarMagnifier => "Hotbar magnifier",
+            Opt::TouchSoundOnSilent => "Play sound on silent",
             Opt::TouchPlaceOneWay => "Hold Use builds one way",
             Opt::TouchHitboxScale => "Hitbox size",
             // Short: with its "ON" or "OFF" it must fit a button of a pair (the first name,
             // "Wider hitboxes on servers", was cut off on a phone).
             Opt::TouchHitboxServers => "On servers too",
+            Opt::TouchHoldAttackRate => "Hold Attack speed",
+            Opt::TouchBridgeButton => "Bridge button",
             Opt::TouchMouseSensitivity => "Virtual mouse sensitivity",
             Opt::TouchAnalog => "360-degree movement",
             Opt::TouchCircleSize => "Touch circle size",
@@ -467,6 +471,9 @@ impl Opt {
                 let [least, most] = crate::android_controls::wide_hits::SCALE_RANGE;
                 unit(s.touch.hitbox_scale, least, most)
             }
+            Opt::TouchHoldAttackRate => Kind::Slider(
+                crate::android_controls::pocket::hold_rate_fraction(s.touch.hold_attack_rate),
+            ),
 
             Opt::ModSetting(i, j) => {
                 Kind::Slider(mod_setting(s, i, j).map_or(0.0, |m| m.value.fraction()))
@@ -699,6 +706,10 @@ impl Opt {
                 Some(if s.touch.keyboard_button { "On" } else { "Off" }.into())
             }
             Opt::TouchOffhand => Some(if s.touch.offhand_button { "On" } else { "Off" }.into()),
+            // Whether it is wanted, by this switch or by the layout editor's list.
+            Opt::TouchBridgeButton => {
+                Some(if s.touch.bridge_wanted() { "On" } else { "Off" }.into())
+            }
             Opt::TouchShield => Some(
                 if s.touch.shield_button {
                     "Button"
@@ -713,7 +724,18 @@ impl Opt {
             Opt::TouchHoldAttack => Some(if s.touch.hold_attack { "ON" } else { "OFF" }.into()),
             Opt::TouchBigHotbar => Some(if s.touch.big_hotbar { "ON" } else { "OFF" }.into()),
             Opt::TouchHotbarSize => Some(format!("{:.1} mm slots", s.touch.hotbar_mm)),
+            Opt::TouchHotbarMagnifier => Some(
+                if s.touch.hotbar_magnifier {
+                    "ON"
+                } else {
+                    "OFF"
+                }
+                .into(),
+            ),
             Opt::TouchPlaceOneWay => Some(if s.touch.place_one_way { "ON" } else { "OFF" }.into()),
+            Opt::TouchSoundOnSilent => {
+                Some(if s.touch.sound_on_silent { "ON" } else { "OFF" }.into())
+            }
             Opt::TouchHitboxScale => {
                 let scale = s.touch.hitbox_scale;
                 Some(if crate::android_controls::wide_hits::on(scale) {
@@ -722,6 +744,13 @@ impl Opt {
                     "100% (off)".into()
                 })
             }
+            // With "Hold Attack to keep hitting" off a speed does nothing: the slider says so
+            // (moving it turns the hold on again).
+            Opt::TouchHoldAttackRate => Some(if s.touch.hold_attack {
+                crate::android_controls::pocket::hold_rate_label(s.touch.hold_attack_rate)
+            } else {
+                "Hold Attack is off".into()
+            }),
             Opt::TouchHitboxServers => Some(
                 if s.touch.hitbox_on_servers {
                     "ON"
@@ -1233,6 +1262,14 @@ impl Opt {
                 let [least, most] = crate::android_controls::wide_hits::SCALE_RANGE;
                 s.touch.hitbox_scale = ((least + v * (most - least)) * 20.0).round() / 20.0;
             }
+            Opt::TouchHoldAttackRate => {
+                let rate = crate::android_controls::pocket::hold_rate_at(v);
+                s.touch.hold_attack_rate = rate;
+                // A speed is the held Attack's: asking for one turns the hold on.
+                if rate > 0 {
+                    s.touch.hold_attack = true;
+                }
+            }
 
             Opt::ChatDelay => values::set(s, v),
             Opt::FovEffects | Opt::DarknessPulsing => s.file.set(
@@ -1365,6 +1402,13 @@ impl Opt {
             Opt::TouchMouseButton => s.touch.virtual_mouse_enabled ^= true,
             Opt::TouchKeyboardButton => s.touch.keyboard_button ^= true,
             Opt::TouchOffhand => s.touch.offhand_button ^= true,
+            Opt::TouchBridgeButton => {
+                // The other of what is wanted now (by this switch or by the layout editor's
+                // list); the editor's show or hide gives way to the switch from here on.
+                s.touch.bridge_button = !s.touch.bridge_wanted();
+                let bridge = crate::android_controls::layout::Control::Bridge;
+                s.touch.button_visibility[bridge as usize] = 0;
+            }
             Opt::TouchShield => s.touch.shield_button ^= true,
             Opt::TouchLeftHand => s.touch.left_handed ^= true,
             Opt::TouchSprintButton => s.touch.sprint_button ^= true,
@@ -1378,6 +1422,8 @@ impl Opt {
             Opt::TouchAttackButtonLook => s.touch.attack_button_look ^= true,
             Opt::TouchHoldAttack => s.touch.hold_attack ^= true,
             Opt::TouchBigHotbar => s.touch.big_hotbar ^= true,
+            Opt::TouchHotbarMagnifier => s.touch.hotbar_magnifier ^= true,
+            Opt::TouchSoundOnSilent => s.touch.sound_on_silent ^= true,
             Opt::TouchPlaceOneWay => s.touch.place_one_way ^= true,
             Opt::TouchHitboxServers => s.touch.hitbox_on_servers ^= true,
             Opt::TouchAttackSide => s.touch.attack_indicator_left ^= true,
@@ -2122,6 +2168,8 @@ pub enum Page {
     /// The built-in music tracks, by situation: play one, turn any off
     /// (vanilla's `minecraft:audio/background_music` pools).
     Music,
+    /// Horizon PE: Raised (`raised.rs`), from the Touch page: where the HUD's layers stand.
+    Raised,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Act {
@@ -2230,6 +2278,11 @@ pub(crate) enum Act {
     DeleteGpuDriver(String),
     ImportGpuDriver,
     RestartGame,
+    /// Raised as the mod has it when it is first installed, with one profile (the Touch page's
+    /// Reset; the mod's own screens have none).
+    RaisedReset,
+    /// The Touch page's Move On Screen: Raised's editor over the game (`Event::RaisedPlace`).
+    RaisedPlace,
 }
 #[derive(Clone, Debug, PartialEq)]
 enum WKind {
@@ -2456,6 +2509,9 @@ pub enum Event {
     Credits,
     /// PvP & HUD's Edit HUD: open the HUD editor over the game.
     HudEditor,
+    /// The Touch page's (and Raised's editor's) Move On Screen: open Raised's editor over the game,
+    /// where the HUD's layers are dragged.
+    RaisedPlace,
     /// Copy how an agent connects (the AI Agent page).
     CopyAgentDetails,
     /// The AI Agent page's recording button: start or stop.
@@ -2526,6 +2582,12 @@ pub struct OptionsUi {
     pub(crate) settings_search: ui::EditBox,
     /// What the custom button on its page sends.
     custom_send: ui::EditBox,
+    /// Raised's profiles (`raised_screen`): the list, the settings and the windows over it.
+    raised: crate::raised_screen::RaisedScreen,
+    /// The box of Raised's New and Rename windows, where a profile's name is typed.
+    raised_name: ui::EditBox,
+    /// Reset Raised was tapped once and asks for a second tap: it wipes the player's profiles.
+    raised_reset_armed: bool,
     /// The custom button on its page came from the touch editor's Add, and goes back there.
     back_to_editor: bool,
     /// The canvas of a custom button's image.
@@ -2551,9 +2613,8 @@ pub struct OptionsUi {
     data_pack_resources: std::path::PathBuf,
     /// Additional repository entries retained while the folder watcher refreshes.
     additional_data_pack_infos: Vec<crate::pack_screen::PackInfo>,
-    /// The folder's entries when its packs were listed, and when they were
-    /// last compared with it.
-    data_pack_stamp: (Vec<(String, Option<std::time::SystemTime>)>, Instant),
+    /// Notices packs added to it or removed (`PackSelectionScreen.Watcher`).
+    data_pack_watch: crate::datapack::Watch,
     /// A reload failure, dismissed before returning to the current page.
     pub resource_error: Option<String>,
     /// When the pack screen's search box took the focus (its cursor blink).
@@ -2720,6 +2781,9 @@ impl Default for OptionsUi {
         let mut custom_send = ui::EditBox::new(0.0, 0.0, 310.0, 20.0);
         custom_send.max_length = 256;
         custom_send.focused = false;
+        let mut raised_name = ui::EditBox::new(0.0, 0.0, 310.0, 20.0);
+        raised_name.max_length = crate::raised_screen::NAME_MAX;
+        raised_name.focused = false;
         Self {
             frame_draw: None,
             stack: vec![Page::Main],
@@ -2741,6 +2805,9 @@ impl Default for OptionsUi {
             language_search: search,
             settings_search,
             custom_send,
+            raised: Default::default(),
+            raised_name,
+            raised_reset_armed: false,
             back_to_editor: false,
             painter: Painter::default(),
             mod_browser: Default::default(),
@@ -2754,7 +2821,7 @@ impl Default for OptionsUi {
             data_pack_dir: None,
             data_pack_resources: Default::default(),
             additional_data_pack_infos: Vec::new(),
-            data_pack_stamp: (Vec::new(), Instant::now()),
+            data_pack_watch: Default::default(),
             resource_error: None,
             pack_focus: Instant::now(),
             pack_reselected: false,
@@ -3374,7 +3441,7 @@ fn pairs(opts: &[Opt]) -> Vec<Row> {
 /// (`OptionsUi::focused_text`).
 pub struct FocusedText {
     /// Which field: 0 the language search, 1 the settings search, 2 the pack search, 3 Skin
-    /// Customization's name, 4 a custom button's text.
+    /// Customization's name, 4 a custom button's text, 5 the name of a Raised profile.
     pub index: usize,
     /// It searches a list.
     pub search: bool,
@@ -3421,6 +3488,7 @@ impl OptionsUi {
                 .is_some_and(|p| p.search_focused()),
             Page::Skin => self.profile_name.is_none() && self.skin.name.focused,
             Page::CustomButton(_) => self.custom_send.focused,
+            Page::Raised => self.raised_name.focused,
             _ => self.settings_search_active(),
         }
     }
@@ -3434,6 +3502,7 @@ impl OptionsUi {
             Page::Packs => self.pack_screen.as_ref().is_some_and(|p| p.search_at(x, y)),
             Page::Skin => self.profile_name.is_none() && on(&self.skin.name),
             Page::CustomButton(_) => on(&self.custom_send),
+            Page::Raised => on(&self.raised_name),
             _ => self.settings_search_active() && on(&self.settings_search),
         }
     }
@@ -3452,6 +3521,7 @@ impl OptionsUi {
             }
             Page::Skin => (3, edit(&self.skin.name)),
             Page::CustomButton(_) => (4, edit(&self.custom_send)),
+            Page::Raised => (5, edit(&self.raised_name)),
             _ => (1, edit(&self.settings_search)),
         };
         Some(FocusedText {
@@ -3461,6 +3531,11 @@ impl OptionsUi {
             selection,
             max,
         })
+    }
+    /// What the phone's on-screen keyboard covers of the screen's bottom, in GUI pixels (0 with
+    /// none): Raised's name window rises above it, as the chat does.
+    pub fn set_keyboard_lift(&mut self, covered: f32) {
+        self.raised.set_keyboard(covered);
     }
     /// The on-screen keyboard's editor's text and selection on the focused field (Android),
     /// through the field's filter and limit as typing would leave them: a position after a
@@ -3494,6 +3569,7 @@ impl OptionsUi {
             Page::Language => &mut self.language_search,
             Page::Skin => &mut self.skin.name,
             Page::CustomButton(_) => &mut self.custom_send,
+            Page::Raised => &mut self.raised_name,
             _ => &mut self.settings_search,
         };
         let changed = value != edit.value;
@@ -3502,7 +3578,7 @@ impl OptionsUi {
         }
         edit.set_cursor(anchor, false);
         edit.set_cursor(cursor, true);
-        if changed && !matches!(page, Page::Skin | Page::CustomButton(_)) {
+        if changed && !matches!(page, Page::Skin | Page::CustomButton(_) | Page::Raised) {
             self.scroll = 0.0;
         }
     }
@@ -3937,6 +4013,8 @@ impl OptionsUi {
                     .as_ref()
                     .is_some_and(|p| p.search_focused()),
                 Page::ControllerRadialName => self.radial_name_typing(),
+                // Raised's New and Rename windows: the box a profile's name is typed in.
+                Page::Raised => self.raised_name.focused,
                 _ => match self.shell() {
                     Some(shell) => shell.typing(),
                     None => self.settings_search_active(),
@@ -3968,7 +4046,7 @@ impl OptionsUi {
         self.additional_data_pack_infos = additional;
         self.data_pack_resources = resources;
         self.pack_selection = selected;
-        self.data_pack_stamp = (crate::datapack::folder_stamp(&dir), Instant::now());
+        self.data_pack_watch = crate::datapack::Watch::new(&dir);
         self.data_pack_dir = Some(dir);
     }
     /// `PackSelectionScreen.tick`'s watcher: once a second, the Data Packs
@@ -3978,13 +4056,7 @@ impl OptionsUi {
         let Some(dir) = &self.data_pack_dir else {
             return;
         };
-        if self.data_pack_stamp.1.elapsed().as_secs() < 1 {
-            return;
-        }
-        let stamp = crate::datapack::folder_stamp(dir);
-        let changed = stamp != self.data_pack_stamp.0;
-        self.data_pack_stamp = (stamp, Instant::now());
-        if !changed {
+        if !self.data_pack_watch.changed(dir) {
             return;
         }
         self.pack_infos = crate::datapack::screen_packs(dir, &self.data_pack_resources);
@@ -4044,6 +4116,7 @@ impl OptionsUi {
     }
     fn push(&mut self, page: Page) {
         self.relayout();
+        self.raised_reset_armed = false;
         self.finish_wardrobe_drag();
         self.stack.push(page);
         self.scroll = 0.0;
@@ -4086,6 +4159,10 @@ impl OptionsUi {
         }
         if page == Page::SplitProfiles {
             self.split_profiles.reset();
+        }
+        if page == Page::Raised {
+            self.raised.reset();
+            self.raised_name.focused = false;
         }
         if page == Page::Skin {
             self.skin.name.focused = false;
@@ -4162,6 +4239,7 @@ impl OptionsUi {
             Page::SplitProfiles => "horizon.pages.split_profiles",
             Page::SplitSetup => "horizon.pages.split_setup",
             Page::Music => "horizon.pages.music",
+            Page::Raised => "Raised",
         }
     }
     fn scrollbar_x(&self, width: f32) -> f32 {
@@ -4762,7 +4840,21 @@ impl OptionsUi {
             Page::Sound => {
                 // SoundOptionsScreen, without Audio Device: Horizon opens the
                 // output device itself and cannot switch it.
-                let mut rows = vec![Row::Big(Opt::Volume(0))];
+                let mut rows = Vec::new();
+                // Horizon PE: on an iPhone or iPad, whether the ring switch silences the game:
+                // first on the page, under a heading of its own.
+                if cfg!(target_os = "ios") {
+                    rows.push(Row::Header("Silent Switch"));
+                    rows.push(Row::Big(Opt::TouchSoundOnSilent));
+                    rows.push(Row::Paragraph(
+                        "ON plays the game's sound even with the ring switch on silent. OFF lets \
+                         the switch silence it, as for most apps. Other apps' music keeps playing \
+                         beside the game either way."
+                            .into(),
+                    ));
+                    rows.push(Row::Header("Volume"));
+                }
+                rows.push(Row::Big(Opt::Volume(0)));
                 let others: Vec<Opt> = (1..SOUND_SOURCES.len()).map(Opt::Volume).collect();
                 rows.extend(pairs(&others));
                 rows.extend(pairs(&[Opt::ShowSubtitles, Opt::DirectionalAudio]));
@@ -4913,10 +5005,57 @@ impl OptionsUi {
                     Opt::TouchPlaceOneWay,
                     Opt::TouchBigHotbar,
                     Opt::TouchHotbarSize,
+                    Opt::TouchHotbarMagnifier,
                     Opt::TouchSensitivity,
                     Opt::TouchSensitivityHorizontal,
                     Opt::TouchSensitivityVertical,
                 ]));
+                // Horizon PE: Raised, the mod: where the HUD's layers stand (`raised.rs`).
+                rows.push(Row::Header("Move the HUD"));
+                // Dragging needs the HUD on the screen: only from a world.
+                let place = button(
+                    0.,
+                    0.,
+                    150.,
+                    Text::literal("Move On Screen"),
+                    Act::RaisedPlace,
+                );
+                rows.push(Row::Buttons(
+                    if self.in_world {
+                        place
+                    } else {
+                        inactive(place)
+                    },
+                    Some(button(
+                        0.,
+                        0.,
+                        150.,
+                        Text::literal("Profiles..."),
+                        Act::Push(Page::Raised),
+                    )),
+                ));
+                rows.push(Row::Buttons(
+                    button(
+                        0.,
+                        0.,
+                        150.,
+                        Text::literal(if self.raised_reset_armed {
+                            "Tap Again To Reset"
+                        } else {
+                            "Reset Raised"
+                        }),
+                        Act::RaisedReset,
+                    ),
+                    None,
+                ));
+                rows.push(Row::Body(
+                    "Move On Screen (in a world): drag the HUD where you want it, or tap the \
+                     scoreboard, boss bars, effects, action bar, titles, subtitles, toasts or \
+                     player list to resize or hide it. New starts one with the default layout. \
+                     Reset puts it all back, with one profile; it asks for a second tap first."
+                        .into(),
+                    false,
+                ));
                 // Horizon PE: "Hitbox size" (android_controls/wide_hits.rs), and what it risks.
                 rows.push(Row::Header("Wider Hitboxes"));
                 rows.extend(pairs(&[Opt::TouchHitboxScale, Opt::TouchHitboxServers]));
@@ -4927,6 +5066,36 @@ impl OptionsUi {
                      and kick or ban you, and one with anti-cheat may not count those hits."
                         .into(),
                     true,
+                ));
+                // Horizon PE: "Hold Attack speed" (android_controls/pocket.rs `HOLD_RATE_RANGE`).
+                rows.push(Row::Header("Hold Attack Speed"));
+                rows.push(Row::Big(Opt::TouchHoldAttackRate));
+                rows.push(Row::Body(
+                    "For Hypixel, which doesn't use the attack cooldown of newer versions: \
+                     holding Attack hits this many times a second instead of waiting for the \
+                     bar. Casual is 5 to 7 a second, Competitive 8 to 12. Only on servers and \
+                     friends' worlds you join; in your own worlds it still waits for the bar."
+                        .into(),
+                    false,
+                ));
+                rows.push(Row::Body(
+                    "10 to 12 a second is risky: a server can treat it as an auto-clicker and \
+                     ban you."
+                        .into(),
+                    true,
+                ));
+                // Horizon PE: the Bridge button (android_controls/pocket.rs `BridgeView`).
+                rows.push(Row::Header("Bridging"));
+                rows.push(Row::Big(Opt::TouchBridgeButton));
+                rows.push(Row::Body(
+                    "Tap Bridge facing where the bridge should go (straight north, east, south \
+                     or west, the nearest): you turn to look back and a little to one side, \
+                     down at the angle bridging needs, and crouch. Pull the stick back holding \
+                     Use: you crouch-walk straight along the bridge, faster than straight back, \
+                     and each block goes on the side of the one you stand on at its edge. Swipe \
+                     to look around, or tap Bridge again, to stop."
+                        .into(),
+                    false,
                 ));
                 rows.push(Row::Header("Control Hub & Feedback"));
                 rows.extend(pairs(&[
@@ -5204,6 +5373,37 @@ impl OptionsUi {
             }
         }
     }
+    /// What a press on Raised's screens did, for the game (`raised_screen`).
+    fn raised_events(
+        &mut self,
+        s: &mut Settings,
+        click: crate::raised_screen::Click,
+    ) -> Vec<Event> {
+        use crate::raised_screen::Click;
+        match click {
+            Click::Nothing => Vec::new(),
+            Click::Pressed => vec![Event::ButtonClick],
+            Click::Changed => vec![Event::ButtonClick, Event::Changed],
+            // Move On Screen: the game opens Raised's editor over the world.
+            Click::Place => vec![Event::ButtonClick, Event::RaisedPlace],
+            Click::Done => {
+                let mut events = vec![Event::ButtonClick];
+                events.extend(self.back(s));
+                events
+            }
+        }
+    }
+    /// Raised as the mod has it when it is first installed.
+    fn raised_reset(&mut self, s: &mut Settings) -> Vec<Event> {
+        // It wipes the player's profiles, and nothing brings them back: the first tap only asks.
+        if !std::mem::replace(&mut self.raised_reset_armed, true) {
+            return vec![Event::ButtonClick];
+        }
+        self.raised_reset_armed = false;
+        s.raised = crate::raised::Config::default();
+        self.raised.reset();
+        vec![Event::Changed]
+    }
     /// The chosen pack's profiles (`profile.<name>` in its shaders.properties, in
     /// `shaderpacks/` beside `options.txt`), for the Shader Packs page.
     fn refresh_shader_profiles(&mut self, s: &Settings) {
@@ -5409,6 +5609,21 @@ impl OptionsUi {
                 }
             };
         }
+        if self.page() == Page::Raised {
+            if right {
+                return Vec::new();
+            }
+            self.raised.set_world(self.in_world);
+            let click = self.raised.click(
+                &mut s.raised,
+                atlas,
+                &mut self.raised_name,
+                (x, y),
+                size,
+                drag,
+            );
+            return self.raised_events(s, click);
+        }
         if self.page() == Page::Studio {
             if right || drag {
                 return Vec::new();
@@ -5517,7 +5732,7 @@ impl OptionsUi {
             match action {
                 crate::pack_screen::Action::Import(paths) => events.push(Event::ImportPacks(paths)),
                 crate::pack_screen::Action::OpenFolder => events.push(match &self.data_pack_dir {
-                    Some(dir) => Event::OpenDataPackFolder(dir.clone()),
+                    Some(dir) => Event::OpenDataPackFolder(crate::datapack::folder_to_open(dir)),
                     None => Event::OpenPackFolder,
                 }),
                 crate::pack_screen::Action::Done => events.extend(self.back(s)),
@@ -5727,6 +5942,8 @@ impl OptionsUi {
                             }
                             events.push(Event::Changed);
                         }
+                        Act::RaisedReset => events.extend(self.raised_reset(s)),
+                        Act::RaisedPlace => events.push(Event::RaisedPlace),
                         Act::Key(name) => self.selected_key = Some(*name),
                         Act::KeyboardProfile => {
                             s.keypad.enabled ^= true;
@@ -5983,6 +6200,7 @@ impl OptionsUi {
         // AbstractSliderButton suppresses the press sound and plays once on
         // release, even if the pointer has left the widget or its value stayed.
         let slider = self.dragging.take().is_some();
+        self.raised.release();
         let shell_slider = self.shell_mut().and_then(|shell| shell.release());
         let calibration_slider = self.calibration.as_mut().is_some_and(|c| c.release());
         let split_drop = self.split_setup.release();
@@ -6094,6 +6312,10 @@ impl OptionsUi {
             let outputs = shell.wheel(s, size, cursor, amount);
             return self.shell_events(s, outputs);
         }
+        if self.page() == Page::Raised {
+            self.raised.scroll(&s.raised, size, cursor, amount);
+            return Vec::new();
+        }
         if self.page() == Page::Studio {
             self.studio.wheel(amount);
             return Vec::new();
@@ -6180,6 +6402,10 @@ impl OptionsUi {
             shell.scroll(s, size, amount);
             return;
         }
+        if self.page() == Page::Raised {
+            self.raised.scroll(&s.raised, size, cursor, amount);
+            return;
+        }
         if self.page() == Page::Studio {
             self.studio.wheel(amount);
             return;
@@ -6208,6 +6434,9 @@ impl OptionsUi {
         // Upstream's settings shell lays these pages' rows out.
         if let Some(shell) = self.shell_mut() {
             return shell.pressable_at(s, size, cursor);
+        }
+        if self.page() == Page::Raised {
+            return self.raised.button_at(&s.raised, size, cursor);
         }
         if matches!(
             self.page(),
@@ -6319,6 +6548,10 @@ impl OptionsUi {
                     self.pack_infos.clone(),
                     &self.pack_selection,
                 );
+                // Create World's Data Packs: its own wording, naming the `datapacks` folder.
+                if self.data_pack_dir.is_some() {
+                    screen = screen.for_data(&m);
+                }
                 screen.browsing_allowed = self.pack_browser;
                 screen.changed = std::mem::take(&mut self.pack_reselected);
                 self.pack_screen = Some(screen);
@@ -6391,6 +6624,10 @@ impl OptionsUi {
             && options.path.pop().is_some()
         {
             self.scroll = 0.0;
+            return events;
+        }
+        // Raised's windows go back to the profiles.
+        if self.page() == Page::Raised && self.raised.back(&mut self.raised_name) {
             return events;
         }
         let page = self.stack.pop().unwrap_or(Page::Main);
@@ -6577,6 +6814,8 @@ impl OptionsUi {
             self.skin.name.insert_text(text);
         } else if matches!(self.page(), Page::CustomButton(_)) && self.custom_send.focused {
             self.custom_send.insert_text(text);
+        } else if self.page() == Page::Raised && self.raised_name.focused {
+            self.raised_name.insert_text(text);
         }
     }
     /// Ctrl+A/C/V/X in the language or pack search box; false when neither
@@ -6632,6 +6871,10 @@ impl OptionsUi {
         }
         if matches!(self.page(), Page::CustomButton(_)) && self.custom_send.focused {
             self.custom_send.shortcut(shortcut, clipboard);
+            return true;
+        }
+        if self.page() == Page::Raised && self.raised_name.focused {
+            self.raised_name.shortcut(shortcut, clipboard);
             return true;
         }
         false
@@ -6916,6 +7159,22 @@ impl OptionsUi {
                 }
             }
             field.reset_blink();
+        } else if self.page() == Page::Raised && self.raised_name.focused {
+            // Enter (the on-screen keyboard's Done) is Confirm.
+            if matches!(key, K::Enter | K::NumpadEnter) {
+                let click = self.raised.confirm(&mut s.raised, &mut self.raised_name);
+                return self.raised_events(s, click);
+            }
+            let field = &mut self.raised_name;
+            if !field.key(key, false, false)
+                && let Some(t) = text
+            {
+                let typed: String = t.chars().filter(|c| !c.is_control()).collect();
+                if !typed.is_empty() {
+                    field.insert_text(&typed);
+                }
+            }
+            field.reset_blink();
         }
 
         // Gather focusables on the current page
@@ -7143,6 +7402,8 @@ impl OptionsUi {
                             }
                             events.push(Event::Changed);
                         }
+                        Act::RaisedReset => events.extend(self.raised_reset(s)),
+                        Act::RaisedPlace => events.push(Event::RaisedPlace),
                         Act::Key(name) => self.selected_key = Some(name),
                         Act::KeyboardProfile => {
                             s.keypad.enabled ^= true;
@@ -11894,6 +12155,200 @@ mod tests {
         let events = ui.click(&mut s, &atlas, x, y, size, [854, 480], false, false);
         assert!(events.contains(&Event::Changed));
         assert!(s.extras.music_off.is_empty());
+    }
+
+    /// Raised's page is the profiles' screen: New opens its window, the name goes in the box and
+    /// Enter confirms; a tap on a profile takes it up; Back steps out of each window before it leaves
+    /// the page; the Touch page's Reset puts the mod's layout back, with one profile.
+    #[test]
+    fn the_raised_page_is_the_profiles_and_back_steps_out_of_each_window() {
+        use crate::raised_screen::{View, popup, select};
+        use winit::keyboard::KeyCode;
+        let atlas = atlas();
+        let framebuffer = [2400, 1080];
+        let size = (600.0, 270.0);
+        let mut s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.show(Page::Raised);
+        assert_eq!(ui.page(), Page::Raised);
+        let centre = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        let tap = |ui: &mut OptionsUi, s: &mut Settings, r: [f32; 4]| {
+            let (x, y) = centre(r);
+            let events = ui.click(s, &atlas, x, y, size, framebuffer, false, false);
+            ui.release();
+            events
+        };
+        // New: its window, a name in the box, Enter.
+        assert_eq!(tap(&mut ui, &mut s, select(size).add), [Event::ButtonClick]);
+        assert_eq!(ui.raised.view(), View::Add);
+        assert!(
+            !ui.text_focused(),
+            "the box waits for a tap, as the mod's does"
+        );
+        assert!(!ui.typing());
+        tap(&mut ui, &mut s, popup(size, View::Add, 0.0).input);
+        assert!(ui.text_focused());
+        // The game takes typed characters only while `typing` says a box has the focus.
+        assert!(
+            ui.typing(),
+            "the name box is a text box the game types into"
+        );
+        assert_eq!(ui.focused_text().map(|text| text.index), Some(5));
+        ui.type_text(&atlas, "Mine");
+        let events = ui.key(&mut s, &atlas, KeyCode::Enter, None);
+        assert!(events.contains(&Event::Changed));
+        assert_eq!(s.raised.profile_names(), ["Default", "Mine"]);
+        assert_eq!(s.raised.profile_active(), "Mine");
+        assert_eq!(ui.raised.view(), View::Select);
+        assert!(!ui.text_focused());
+        // A tap on a profile takes it up, and tells the game the config changed.
+        let list = select(size).list;
+        let events = tap(&mut ui, &mut s, [list[0], list[1], list[2] - 6.0, 24.0]);
+        assert_eq!(events, [Event::ButtonClick, Event::Changed]);
+        assert_eq!(s.raised.profile_active(), "Default");
+        // Escape on a window goes back to the profiles, and does not leave the page.
+        tap(&mut ui, &mut s, select(size).rename);
+        assert_eq!(ui.raised.view(), View::Rename);
+        assert!(ui.key(&mut s, &atlas, KeyCode::Escape, None).is_empty());
+        assert_eq!(ui.raised.view(), View::Select);
+        assert_eq!(
+            ui.page(),
+            Page::Raised,
+            "Back left the window, not the page"
+        );
+        // Move On Screen asks the game for the drag editor, and only with a world open.
+        let place = select(size).place;
+        let (x, y) = centre(place);
+        let events = ui.click(&mut s, &atlas, x, y, size, framebuffer, false, false);
+        assert!(events.is_empty(), "no world: {events:?}");
+        ui.in_world = true;
+        let events = ui.click(&mut s, &atlas, x, y, size, framebuffer, false, false);
+        assert_eq!(events, [Event::ButtonClick, Event::RaisedPlace]);
+        assert!(!ui.list_slider_at(&s, size, centre(place)));
+        assert!(ui.list_button_at(&s, size, centre(place)));
+        assert_eq!(ui.release(), []);
+        // The page draws, and again with a window over it.
+        let draw = |ui: &mut OptionsUi, s: &Settings| {
+            let scale = crate::hud::GuiScale {
+                requested: 0,
+                unicode: false,
+            };
+            let mut batch = HudBatch::new([2400, 1080], scale);
+            let away = (-10_000.0, -10_000.0);
+            ui.draw_test_frame(s, NONE, &mut batch, &atlas, away, &mut |_, _| {});
+            batch.vertices.len()
+        };
+        let profiles = draw(&mut ui, &s);
+        assert!(profiles > 0);
+        tap(&mut ui, &mut s, select(size).settings);
+        assert_eq!(ui.raised.view(), View::Settings);
+        assert!(
+            draw(&mut ui, &s) > profiles,
+            "the profiles, dimmed, under a window"
+        );
+        assert!(ui.back(&mut s).is_empty());
+        assert_eq!(ui.raised.view(), View::Select);
+        // The cross leaves the page (and what was changed is kept).
+        assert_eq!(
+            tap(&mut ui, &mut s, select(size).close),
+            [Event::ButtonClick, Event::Changed]
+        );
+        assert_ne!(ui.page(), Page::Raised);
+        // Reset is on the Touch page, and puts Raised back as the mod has it.
+        ui.show(Page::Touch);
+        let (widgets, ..) = ui.layout(&s, 427.0, 4000.0);
+        let reset = widgets
+            .iter()
+            .find(|w| {
+                matches!(
+                    &w.kind,
+                    WKind::Button {
+                        act: Act::RaisedReset,
+                        ..
+                    }
+                )
+            })
+            .expect("a Reset button");
+        let (x, y) = (reset.x + reset.w / 2.0, reset.y + reset.h / 2.0);
+        let kept = s.raised.clone();
+        assert_eq!(kept.profile_names(), ["Default", "Mine"]);
+        let tap_reset = |ui: &mut OptionsUi, s: &mut Settings| {
+            ui.click(s, &atlas, x, y, (427.0, 4000.0), [854, 480], false, false)
+        };
+        // It wipes the profiles: the first tap only asks, the second does it.
+        let events = tap_reset(&mut ui, &mut s);
+        assert!(!events.contains(&Event::Changed));
+        assert_eq!(s.raised, kept, "nothing is lost on the first tap");
+        let events = tap_reset(&mut ui, &mut s);
+        assert!(events.contains(&Event::Changed));
+        assert_eq!(s.raised, crate::raised::Config::default());
+        assert_eq!(s.raised.profile_names(), ["Default"]);
+        // Leaving the page and coming back asks again.
+        s.raised.new_profile("Keep");
+        let _ = tap_reset(&mut ui, &mut s);
+        ui.show(Page::Touch);
+        let events = tap_reset(&mut ui, &mut s);
+        assert!(!events.contains(&Event::Changed));
+        assert!(s.raised.profile_named("Keep"));
+    }
+
+    #[test]
+    fn move_on_screen_is_on_the_touch_page_and_needs_a_world_to_open() {
+        let atlas = atlas();
+        let mut s = Settings::default();
+        let mut ui = OptionsUi::default();
+        let size = (427.0, 4000.0);
+        let find = |ui: &mut OptionsUi, s: &Settings| {
+            let (widgets, ..) = ui.layout(s, size.0, size.1);
+            widgets.iter().find_map(|w| match &w.kind {
+                WKind::Button {
+                    act: Act::RaisedPlace,
+                    active,
+                    ..
+                } => Some((w.x + w.w / 2.0, w.y + w.h / 2.0, *active)),
+                _ => None,
+            })
+        };
+        ui.show(Page::Touch);
+        let (x, y, active) = find(&mut ui, &s).expect("a Move On Screen button");
+        assert!(!active, "from the title there is no HUD to drag");
+        let events = ui.click(&mut s, &atlas, x, y, size, [854, 480], false, false);
+        assert!(!events.contains(&Event::RaisedPlace));
+        ui.in_world = true;
+        ui.show(Page::Touch);
+        let (x, y, active) = find(&mut ui, &s).expect("a Move On Screen button");
+        assert!(active, "in a world");
+        let events = ui.click(&mut s, &atlas, x, y, size, [854, 480], false, false);
+        assert!(events.contains(&Event::RaisedPlace), "{events:?}");
+    }
+
+    /// The Touch page's help says the overlays can be resized and hidden, and that a new profile
+    /// starts with the default layout.
+    #[test]
+    fn the_touch_page_says_overlays_can_be_resized_and_hidden_and_new_starts_afresh() {
+        let s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.show(Page::Touch);
+        let (widgets, ..) = ui.layout(&s, 427.0, 4000.0);
+        let words = widgets
+            .iter()
+            .filter_map(|w| match &w.kind {
+                WKind::Text { text, .. } => Some(text.plain()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        // The text is wrapped into lines: read it as one.
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        for needed in [
+            "Move On Screen",
+            "resize or hide it",
+            "New starts one with the default layout",
+            "second tap",
+        ] {
+            assert!(words.contains(needed), "{needed:?} in {words:?}");
+        }
+        assert!(!words.contains("Save As"), "{words:?}");
     }
 
     #[test]

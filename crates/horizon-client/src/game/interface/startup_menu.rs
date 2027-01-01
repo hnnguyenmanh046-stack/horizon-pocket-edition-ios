@@ -16,6 +16,10 @@ pub(super) struct StartupMenu {
     options: OptionsUi,
     /// The options screen is up (also the setup's Settings, game/setup.rs).
     pub(super) options_open: bool,
+    /// iOS: the window's keyboard is up for a text box of the options (the game's own screens ask
+    /// for it in `touch`).
+    #[cfg(target_os = "ios")]
+    keyboard: bool,
     /// The credits from Credits & Attribution, and their last frame.
     win: Option<(horizon_client::win_screen::WinScreen, Instant)>,
     /// The touch layout editor from Controls' Touch Controls, and the layout it edits (saved in
@@ -643,17 +647,8 @@ impl Loading {
         if !self.menu.options_open || self.gui.is_none() {
             return false;
         }
-        let batch = HudBatch::new(
-            self.menu_size(),
-            horizon_client::hud::GuiScale {
-                requested: 0,
-                unicode: false,
-            },
-        );
-        let cursor = (
-            touch.location.x as f32 / batch.scale,
-            touch.location.y as f32 / batch.scale,
-        );
+        let batch = self.menu_batch().0;
+        let cursor = self.menu_point(touch.location.x, touch.location.y);
         self.menu
             .options
             .list_button_at(&self.settings, (batch.width, batch.height), cursor)
@@ -665,17 +660,8 @@ impl Loading {
         if !self.menu.options_open || self.gui.is_none() {
             return false;
         }
-        let batch = HudBatch::new(
-            self.menu_size(),
-            horizon_client::hud::GuiScale {
-                requested: 0,
-                unicode: false,
-            },
-        );
-        let cursor = (
-            touch.location.x as f32 / batch.scale,
-            touch.location.y as f32 / batch.scale,
-        );
+        let batch = self.menu_batch().0;
+        let cursor = self.menu_point(touch.location.x, touch.location.y);
         self.menu
             .options
             .list_slider_at(&self.settings, (batch.width, batch.height), cursor)
@@ -689,6 +675,7 @@ impl Loading {
                 match self.receiver.try_recv() {
                     Ok(LoaderMsg::Ui(gui, root)) => self.set_ui(gui, root),
                     Ok(LoaderMsg::Done(result)) => {
+                        horizon_client::startup_clock::milestone("the resources are loaded");
                         self.loaded = Some(result);
                         self.delivered = true;
                         break;
@@ -765,17 +752,43 @@ impl Loading {
     }
 
     fn update_menu_cursor(&mut self) {
-        let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
-        self.menu.cursor = (
-            self.menu.pointer.0 as f32 / batch.scale,
-            self.menu.pointer.1 as f32 / batch.scale,
-        );
+        self.menu.cursor = self.menu_point(self.menu.pointer.0, self.menu.pointer.1);
     }
 
+    /// The menu's margins in the frame `batch`, as the running game's menus have them
+    /// (`Game::interface_batch`): the player's own and the notch's.
+    fn menu_insets(&self, batch: &HudBatch) -> [f32; 4] {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let editing = self.menu.options_open && self.menu.options.display_open();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let editing = false;
+        super::hud_room::menu_margins(batch, &self.settings, editing)
+    }
+
+    /// An empty batch of the menu's area, to lay the menu out in, and the area's top left corner
+    /// in the frame, in GUI pixels.
+    fn menu_batch(&self) -> (HudBatch, [f32; 2]) {
+        let mut batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+        let [left, top, right, bottom] = self.menu_insets(&batch);
+        batch.width -= left + right;
+        batch.height -= top + bottom;
+        (batch, [left, top])
+    }
+
+    /// The window's point (`x`, `y`), in pixels, where the menu is laid out.
+    fn menu_point(&self, x: f64, y: f64) -> (f32, f32) {
+        let (batch, [left, top]) = self.menu_batch();
+        (x as f32 / batch.scale - left, y as f32 / batch.scale - top)
+    }
+
+    /// The size the menu is drawn at: the renderer's, else the boot renderer's (what the title is
+    /// drawn on while the world's renderer is not made yet), else the default window's.
     fn menu_size(&self) -> [u32; 2] {
         self.renderer
             .as_ref()
-            .map_or([1280, 720], |r| [r.config.width, r.config.height])
+            .map(|r| [r.config.width, r.config.height])
+            .or_else(|| self.boot_renderer.as_ref().map(|b| b.size()))
+            .unwrap_or([1280, 720])
     }
 
     fn save_menu_address(&mut self) {
@@ -1037,6 +1050,7 @@ impl Loading {
                 Event::NativeSettings(_)
                 | Event::NativeSetting(..)
                 | Event::HudEditor
+                | Event::RaisedPlace
                 | Event::OpenCatalog(_)
                 | Event::NativeGame(_) => {}
                 // Saved by `Changed`; the game reads the native mods' set as it starts.
@@ -1116,7 +1130,7 @@ impl Loading {
 
     fn menu_options_click(&mut self, drag: bool, right: bool) {
         let size = self.menu_size();
-        let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+        let batch = self.menu_batch().0;
         let Some(gui) = &self.gui else { return };
         self.menu.options.shift = self.menu.modifiers.shift_key();
         let events = self.menu.options.click(
@@ -1223,7 +1237,7 @@ impl Loading {
 
     /// What the keyboard can focus on the screen last drawn.
     fn menu_key_targets(&self) -> Vec<Target> {
-        let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+        let batch = self.menu_batch().0;
         key_focus::keyboard_targets(
             key_focus::on_screen(key_focus::drawn_targets(), (batch.width, batch.height)),
             false,
@@ -1285,7 +1299,7 @@ impl Loading {
         } else {
             (false, false)
         };
-        let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+        let batch = self.menu_batch().0;
         let ctx = key_focus::Context {
             slider_edit,
             typing,
@@ -1371,7 +1385,7 @@ impl Loading {
         match target.kind {
             Kind::Field => self.menu_key_click(event_loop, key_focus::field_click(target.rect)),
             Kind::Row if !self.menu.options_open => {
-                let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+                let batch = self.menu_batch().0;
                 if let Some(title) = &mut self.menu.title {
                     title.focus_world_row(target.center(), (batch.width, batch.height));
                 }
@@ -1473,7 +1487,7 @@ impl Loading {
             // `PackSelectionScreen.onFilesDrop`: a pack dropped on the window
             // joins the Create New World screen's data packs.
             WindowEvent::DroppedFile(path) => {
-                let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+                let batch = self.menu_batch().0;
                 let handled = self.menu.options_open
                     && self.gui.as_ref().is_some_and(|gui| {
                         self.menu.options.drop_resource_pack(
@@ -1529,14 +1543,13 @@ impl Loading {
                 self.update_menu_cursor();
                 if self.menu.options_open && self.menu.dragging {
                     self.menu_options_click(true, false);
-                } else if let Some(title) = &mut self.menu.title {
-                    let size = self
-                        .renderer
-                        .as_ref()
-                        .map_or([1280, 720], |r| [r.config.width, r.config.height]);
-                    let b = HudBatch::new(size, self.settings.gui_scale_inputs());
-                    title.drag(self.menu.cursor, (b.width, b.height));
-                    title.drag_field(&self.gui.as_ref().unwrap().atlas, self.menu.cursor.0);
+                } else {
+                    // The size the title is drawn at (the boot renderer's, while it is).
+                    let b = self.menu_batch().0;
+                    if let Some(title) = &mut self.menu.title {
+                        title.drag(self.menu.cursor, (b.width, b.height));
+                        title.drag_field(&self.gui.as_ref().unwrap().atlas, self.menu.cursor.0);
+                    }
                 }
             }
             WindowEvent::MouseInput { state, button, .. } if self.menu.options_open => {
@@ -1560,7 +1573,7 @@ impl Loading {
                 button: MouseButton::Left,
                 ..
             } => {
-                let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+                let batch = self.menu_batch().0;
                 if let (Some(title), Some(gui)) = (&mut self.menu.title, &self.gui) {
                     if state == ElementState::Released {
                         title.release();
@@ -1596,7 +1609,7 @@ impl Loading {
                 button: MouseButton::Middle,
                 ..
             } => {
-                let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+                let batch = self.menu_batch().0;
                 if let Some(title) = &mut self.menu.title {
                     title.select_world_at(
                         self.menu.cursor.0,
@@ -1619,7 +1632,7 @@ impl Loading {
                     raw
                 } * self.settings.mouse_wheel_sensitivity;
                 let size = self.menu_size();
-                let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
+                let batch = self.menu_batch().0;
                 if self.menu.options_open && finger {
                     self.menu.options.scroll_at(
                         &self.settings,
@@ -1676,9 +1689,19 @@ impl Loading {
                             event.text.as_deref(),
                         );
                         self.menu_option_events(events);
+                    } else if !handled
+                        && matches!(event.physical_key, PhysicalKey::Unidentified(_))
+                        && self.menu.options.typing()
+                        && let Some(text) = event.text.as_deref()
+                    {
+                        // An iPhone's keyboard: its characters come with no key code.
+                        let typed: String = text.chars().filter(|c| !c.is_control()).collect();
+                        if !typed.is_empty() {
+                            self.menu.options.type_text(atlas, &typed);
+                        }
                     }
                 } else {
-                    let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
+                    let batch = self.menu_batch().0;
                     let action = self.menu.title_key(&event, (batch.width, batch.height));
                     self.menu_action(event_loop, action);
                 }
@@ -1689,6 +1712,24 @@ impl Loading {
     }
 
     pub(super) fn draw_menu(&mut self, batch: &mut HudBatch) {
+        let insets = self.menu_insets(batch);
+        let area = super::hud_room::HudArea::begin_menu(batch, insets);
+        self.draw_menu_in_area(batch);
+        area.finish(batch);
+    }
+
+    fn draw_menu_in_area(&mut self, batch: &mut HudBatch) {
+        // iOS: the window's keyboard while a box of the options has the focus.
+        #[cfg(target_os = "ios")]
+        {
+            let typing = self.menu.options_open && self.menu.options.typing();
+            if typing != self.menu.keyboard
+                && let Some(window) = &self.window
+            {
+                window.set_ime_allowed(typing);
+                self.menu.keyboard = typing;
+            }
+        }
         self.menu.options.diagnostics_status = super::diagnostics::status();
         if let Some(r) = &self.renderer {
             self.menu
@@ -1746,6 +1787,17 @@ impl Loading {
                 .renderer
                 .as_ref()
                 .map_or(Default::default(), |r| r.output());
+            // The phone's keyboard covers the screen's lower part: Raised's name window rises.
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                let up = self.menu.options.typing() && batch.scale > 0.0;
+                let covered = if up {
+                    crate::android::ime_height() as f32 / batch.scale
+                } else {
+                    0.0
+                };
+                self.menu.options.set_keyboard_lift(covered);
+            }
             self.menu
                 .options
                 .draw_background(&self.settings, output, batch, &gui.atlas);
@@ -1905,6 +1957,7 @@ mod tests {
             shown: false,
             ui_at: None,
             title_drawn: false,
+            early: Default::default(),
             menu: StartupMenu::default(),
             error: None,
             failure: None,
@@ -2180,6 +2233,73 @@ mod tests {
         loading.title_drawn = false;
         loading.ui_at = Instant::now().checked_sub(Duration::from_secs(2));
         assert!(loading.ready_for_handoff());
+    }
+
+    #[test]
+    fn the_title_is_drawn_early_once_its_files_are_in_with_its_marker_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(early_title::MARKER);
+        let (_send, receiver) = std::sync::mpsc::channel();
+        let mut loading = loading(receiver);
+        // A platform that keeps its console draws no early title, whatever it has loaded.
+        loading.gui = Some(gui(dir.path()));
+        assert!(!loading.early_title());
+        loading.guard_early_title();
+        assert!(!marker.exists());
+        loading.gui = None;
+
+        loading.early = early_title::EarlyTitle::start(marker.clone(), true);
+        assert!(
+            !loading.early_title(),
+            "the boot screen shows until the menu files are in"
+        );
+        loading.guard_early_title();
+        assert!(!marker.exists(), "no title, no marker");
+        loading.gui = Some(gui(dir.path()));
+        assert!(loading.early_title());
+        // The marker is down before the title's first frame, and stays while frames follow.
+        loading.guard_early_title();
+        assert!(marker.exists());
+        loading.guard_early_title();
+        assert!(marker.exists());
+        // A failure's screen, or a window in the background, is not the title: the marker goes,
+        // and the title brings it back.
+        loading.failure = Some("a failure".into());
+        loading.guard_early_title();
+        assert!(!marker.exists());
+        loading.failure = None;
+        loading.guard_early_title();
+        assert!(marker.exists());
+        loading.suspended = true;
+        loading.guard_early_title();
+        assert!(!marker.exists());
+        loading.suspended = false;
+        loading.guard_early_title();
+        assert!(marker.exists());
+        // The handoff took the game up: the marker goes and the title is not drawn early again.
+        loading.early.handed_over();
+        assert!(!marker.exists());
+        assert!(!loading.early_title());
+    }
+
+    #[test]
+    fn a_start_after_one_that_ended_in_the_early_title_keeps_its_console_until_the_game_is_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(early_title::MARKER);
+        std::fs::write(&marker, "left behind").unwrap();
+        let (_send, receiver) = std::sync::mpsc::channel();
+        let mut loading = loading(receiver);
+        loading.early = early_title::EarlyTitle::start(marker.clone(), true);
+        loading.gui = Some(gui(dir.path()));
+        assert!(
+            !loading.early_title(),
+            "the last start's marker is still there"
+        );
+        loading.guard_early_title();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "left behind");
+        loading.early.handed_over();
+        assert!(!marker.exists(), "the game is up: the next start is free");
+        assert!(early_title::EarlyTitle::start(marker, true).allowed());
     }
 
     #[test]

@@ -22,6 +22,8 @@ use browser::{
 };
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 use std::{fs, path::Path};
 
 const MODRINTH_API: &str = "https://api.modrinth.com/v2/search";
@@ -56,6 +58,15 @@ pub enum Done {
     ShaderPack,
 }
 
+/// Horizon PE: what a list of Modrinth's packs is narrowed to, and how it is sorted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Narrow {
+    /// One of Modrinth's categories (`16x`, `realistic`...).
+    pub category: Option<&'static str>,
+    /// None: the best match of a search, else the most downloaded.
+    pub sort: Option<browser::details::Sort>,
+}
+
 /// One page of `shelf`. `text` narrows it. `everything` also lists resource packs made for other
 /// versions of the game, each marked ([`caution`]).
 pub fn search(
@@ -65,25 +76,44 @@ pub fn search(
     offset: usize,
     limit: usize,
 ) -> Result<Vec<Project>, String> {
+    search_in(shelf, text, everything, Narrow::default(), offset, limit)
+}
+
+/// Horizon PE: [`search`], in one category of Modrinth's packs or sorted another way. The Mods
+/// shelf takes no part in it: its screen sorts the whole list itself.
+pub fn search_in(
+    shelf: Shelf,
+    text: &str,
+    everything: bool,
+    narrow: Narrow,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Project>, String> {
     match shelf {
         Shelf::Mods => {
             // Left out first, then paged: a page that lost all its rows would look like the end.
-            let mut query = Query::new(text, Kind::Mod);
-            query.limit = usize::MAX;
-            Ok(Registry
-                .search(&query)?
-                .into_iter()
-                .filter(|p| p.support().installable())
-                .filter(|p| NATIVE_MODS_BUILD || !is_native_mod(p))
-                .filter(|p| !hidden_native_mod(p))
-                .filter(|p| !hidden_content_mod(p))
-                .skip(offset)
-                .take(limit)
-                .collect())
+            // The whole list is made for the first page and sliced for the ones after it, so the
+            // registry sorting again meanwhile can't repeat a row or skip one between two pages.
+            let list = whole_list((Shelf::Mods, text.to_owned()), offset == 0, || {
+                let mut query = Query::new(text, Kind::Mod);
+                query.limit = usize::MAX;
+                Ok(Registry
+                    .search(&query)?
+                    .into_iter()
+                    .filter(|p| p.support().installable())
+                    .filter(|p| NATIVE_MODS_BUILD || !is_native_mod(p))
+                    .filter(|p| !hidden_native_mod(p))
+                    .filter(|p| !hidden_content_mod(p))
+                    .filter(|p| !pin_unavailable(p))
+                    .collect())
+            })?;
+            Ok(list.iter().skip(offset).take(limit).cloned().collect())
         }
         Shelf::ResourcePacks => {
             let mut query = Query::new(text, Kind::ResourcePack);
             query.everything = everything;
+            query.filters.categories = narrow.category.into_iter().map(str::to_owned).collect();
+            query.filters.sort = narrow.sort;
             query.offset = offset;
             query.limit = limit;
             Modrinth.search(&query)
@@ -92,18 +122,21 @@ pub fn search(
             // The Java packs are the shelf. The registry's only come up when searched for, ahead
             // of them, and the pages go on into Modrinth's. Its index being out of reach doesn't
             // take Modrinth's away.
-            let own = if text.trim().is_empty() {
-                Vec::new()
+            let own = if text.trim().is_empty() || narrow.category.is_some() {
+                Arc::default()
             } else {
-                let mut query = Query::new(text, Kind::Shader);
-                query.limit = usize::MAX;
-                Registry.search(&query).unwrap_or_default()
+                let key = (Shelf::ShaderPacks, text.to_owned());
+                whole_list(key, offset == 0, || {
+                    let mut query = Query::new(text, Kind::Shader);
+                    query.limit = usize::MAX;
+                    Ok(Registry.search(&query).unwrap_or_default())
+                })?
             };
             let mut page: Vec<Project> = own.iter().skip(offset).take(limit).cloned().collect();
             if page.len() < limit {
                 let rest = limit - page.len();
                 let past = offset.saturating_sub(own.len());
-                page.extend(modrinth_shader_packs(text, past, rest)?);
+                page.extend(modrinth_shader_packs(text, narrow, past, rest)?);
             }
             Ok(page)
         }
@@ -113,31 +146,50 @@ pub fn search(
 /// A page of Modrinth's shader packs. The browser leaves them out: the desktop's game has its own
 /// format, and Starling converts these. Only Iris's and OptiFine's: what Modrinth files as a shader
 /// for the other loaders is no pack the game can read.
-fn modrinth_shader_packs(text: &str, offset: usize, limit: usize) -> Result<Vec<Project>, String> {
+fn modrinth_shader_packs(
+    text: &str,
+    narrow: Narrow,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<Project>, String> {
     let mut request = ureq::AgentBuilder::new()
         .user_agent(USER_AGENT)
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(30))
         .build()
         .get(MODRINTH_API)
-        .query(
-            "facets",
-            r#"[["project_type:shader"],["categories:iris","categories:optifine"]]"#,
-        )
+        .query("facets", &shader_facets(narrow.category))
         .query("offset", &offset.to_string())
         .query("limit", &limit.clamp(1, 100).to_string());
     let text = text.trim();
-    request = if text.is_empty() {
-        request.query("index", "downloads")
-    } else {
-        request.query("query", text)
+    request = match narrow.sort {
+        Some(sort) => request.query("index", sort.modrinth()),
+        None if text.is_empty() => request.query("index", "downloads"),
+        None => request,
     };
+    if !text.is_empty() {
+        request = request.query("query", text);
+    }
     let found: Value = request
         .call()
         .map_err(|e| format!("Modrinth: {e}"))?
         .into_json()
         .map_err(|e| format!("Modrinth: {e}"))?;
     Ok(shader_hits(&found))
+}
+
+/// What narrows Modrinth's search to the shader packs the game converts, of `category` if one is
+/// asked for.
+pub fn shader_facets(category: Option<&str>) -> String {
+    let mut facets = vec![
+        vec!["project_type:shader".to_owned()],
+        vec![
+            "categories:iris".to_owned(),
+            "categories:optifine".to_owned(),
+        ],
+    ];
+    facets.extend(category.map(|name| vec![format!("categories:{name}")]));
+    serde_json::to_string(&facets).unwrap_or_default()
 }
 
 /// The shader packs of a Modrinth search's answer.
@@ -207,6 +259,12 @@ pub fn only_native_mods(ids: impl IntoIterator<Item = String>) {
     let _ = ONLY_NATIVE_MODS.set(ids.into_iter().collect());
 }
 
+/// Horizon PE: the projects of the index `text` join the registry's on the Mods shelf (the
+/// phone's older-format mods). Only the first call counts.
+pub fn add_projects(text: &str) {
+    browser::horizon::add_projects(text);
+}
+
 fn hidden_native_mod(project: &Project) -> bool {
     (HIDDEN_NATIVE_MODS
         .get()
@@ -234,6 +292,53 @@ fn hidden_content_mod(project: &Project) -> bool {
         && ONLY_CONTENT_MODS
             .get()
             .is_some_and(|ids| !ids.contains(&project.id))
+}
+
+/// Horizon PE: installs each registry project of `pins` (id, version) in the version it comes with
+/// and no other: the one CI checked (a native mod compiles against the game's mod API, a content
+/// mod carries no code an iPhone can't run), however many newer ones the registry has. A project
+/// whose version the registry no longer has, or took down, is not on the Mods shelf. Only the
+/// first call counts.
+pub fn pin_versions(pins: impl IntoIterator<Item = (String, String)>) {
+    browser::horizon::pin_versions(pins);
+}
+
+/// Horizon PE: the version `project` installs in when it is pinned ([`pin_versions`]).
+pub fn pinned_version(project: &Project) -> Option<&'static str> {
+    if project.source == SourceId::Horizon {
+        browser::horizon::pinned_version(&project.id)
+    } else {
+        None
+    }
+}
+
+/// Whether `project`'s pinned version is gone from the registry or taken down: nothing is offered
+/// in its place, which nobody checked.
+fn pin_unavailable(project: &Project) -> bool {
+    project.source == SourceId::Horizon && browser::horizon::pin_unavailable(&project.id)
+}
+
+/// What a search found, whole, by the shelf and words it was for. The first page makes it again;
+/// the pages after it are slices of the one kept (`list::Kept`).
+static WHOLE: Mutex<list::Kept<(Shelf, String), Project>> = Mutex::new(list::Kept::new());
+
+/// The whole list of the search `key`: made by `make` for the first page (`first`), and when none
+/// is kept for the pages after it.
+fn whole_list(
+    key: (Shelf, String),
+    first: bool,
+    make: impl FnOnce() -> Result<Vec<Project>, String>,
+) -> Result<Arc<Vec<Project>>, String> {
+    let now = Instant::now();
+    if !first {
+        let kept = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = kept.get(&key, now) {
+            return Ok(list);
+        }
+    }
+    let list = make()?;
+    let mut kept = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(kept.put(key, now, list))
 }
 
 /// Whether `project` is a native mod, which only runs once compiled into the game. The registry

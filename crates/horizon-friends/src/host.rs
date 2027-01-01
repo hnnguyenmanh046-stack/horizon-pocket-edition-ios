@@ -12,7 +12,7 @@ use crate::{
     direct,
     invite::{Invite, RelayRef},
     reach::{self, Reach, Verdict},
-    resolve_relay, session,
+    resolve_relay, session, udp,
     wire::{self, FromRelay, ToRelay},
 };
 use std::{
@@ -60,7 +60,16 @@ pub struct HostConfig {
     /// The direct port to ask for (0: any).
     pub port: u16,
     pub reach: reach::Options,
+    /// When nothing outside this network can reach the host: opens a public tunnel to the
+    /// direct port (its argument), and returns the address friends dial and what keeps the
+    /// tunnel open. The code then holds that address too; guests still take a direct way
+    /// first when one answers.
+    pub tunnel: Option<Tunnel>,
 }
+
+/// Opens a tunnel to a local port: where it is reached, and what keeps it open.
+pub type Tunnel =
+    Arc<dyn Fn(u16) -> Option<(SocketAddr, Box<dyn std::any::Any + Send>)> + Send + Sync>;
 
 /// What the host's game shows.
 #[derive(Clone, Debug, Default)]
@@ -75,16 +84,22 @@ pub struct HostState {
     /// Why the relay isn't serving, when one is configured.
     pub relay_problem: Option<String>,
     pub port: u16,
+    /// Where friends reach the host through the public tunnel, when it has one.
+    pub tunnel: Option<SocketAddr>,
 }
 
 #[derive(Debug)]
 pub enum HostEvent {
     /// A new invite code (the first, or after the relay's short code changed).
     Code(String),
-    /// A guest's session is carried directly or through the relay.
+    /// A guest's session is carried directly or through the relay; `tunnel` when it goes
+    /// through the host's public tunnel (no direct stream was found over it); `udp` when the
+    /// direct stream is UDP (found only after TCP found none).
     Connected {
         session: u64,
         direct: bool,
+        tunnel: bool,
+        udp: bool,
     },
     Disconnected {
         session: u64,
@@ -326,11 +341,24 @@ fn share(shared: Arc<Shared>, port: u16) {
     } else {
         Reach::discover(port, &config.reach)
     };
-    let endpoints = if config.path == PathMode::RelayOnly {
+    let mut endpoints = if config.path == PathMode::RelayOnly {
         Vec::new()
     } else {
         reach.endpoints()
     };
+    // Nothing outside this network reaches the host: a public tunnel, first in the code so the
+    // code keeps it whatever else it holds.
+    let reachable = matches!(reach.verdict(), Verdict::Mapped(_) | Verdict::Public);
+    let mut _tunnel = None;
+    if config.path != PathMode::RelayOnly
+        && !reachable
+        && let Some(open) = &config.tunnel
+        && let Some((address, guard)) = open(port)
+    {
+        endpoints.insert(0, address);
+        _tunnel = Some(guard);
+        shared.state.lock().unwrap().tunnel = Some(address);
+    }
     let invite = match Invite::new(port, endpoints, None) {
         Ok(i) => i,
         Err(_) => return,
@@ -431,6 +459,9 @@ fn route_inbound(listeners: Vec<TcpListener>, shared: Arc<Shared>) {
                         Ok(direct::Hello::Code(session)) => {
                             serve_code(&shared, s, session, deadline, slot)
                         }
+                        Ok(direct::Hello::Tunneled(session)) => {
+                            serve_tunneled(&shared, s, session, deadline, slot)
+                        }
                         Err(_) => {}
                     }
                 });
@@ -480,7 +511,16 @@ fn serve_code(
     drop(deadline);
     drop(slot);
     match secured {
-        Ok(secure) => carry(shared, session, secure, true),
+        Ok(secure) => carry(
+            shared,
+            session,
+            secure,
+            Path {
+                direct: true,
+                tunnel: false,
+                udp: false,
+            },
+        ),
         Err(e) if crypto::is_wrong_code(&e) => {
             let count = shared.wrong.fetch_add(1, Ordering::Relaxed) + 1;
             shared.emit(HostEvent::WrongCode { count });
@@ -489,8 +529,87 @@ fn serve_code(
     }
 }
 
+/// A guest that reached the host through its public tunnel: the code's handshake, then the two
+/// ends race for a direct stream over it (each dials the other's addresses from its direct
+/// port, so IPv6 and most home routers let the two meet) and the game goes over that one when
+/// it connects; else over the tunnel.
+fn serve_tunneled(
+    shared: &Arc<Shared>,
+    mut s: TcpStream,
+    session: u64,
+    deadline: crate::Deadline,
+    slot: Handshake,
+) {
+    let secret = shared
+        .invite
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(Invite::secret_text);
+    let secured = (|| -> io::Result<(session::Secure, crypto::Key)> {
+        let secret = secret.ok_or_else(|| io::Error::other("not ready"))?;
+        direct::answer_tunnel(&mut s, session)?;
+        let key = crypto::exchange(&mut s, &secret, "tunnel", session)?;
+        Ok((session::secure(s, &key, Role::Host)?, key))
+    })();
+    drop(deadline);
+    drop(slot);
+    let (tunneled, key) = match secured {
+        Ok(found) => found,
+        Err(e) => {
+            if crypto::is_wrong_code(&e) {
+                let count = shared.wrong.fetch_add(1, Ordering::Relaxed) + 1;
+                shared.emit(HostEvent::WrongCode { count });
+            }
+            return;
+        }
+    };
+    // This host's own addresses on its direct port, as the code has them (without the tunnel).
+    let (port, candidates) = match shared.reach.lock().unwrap().as_ref() {
+        Some(reach) => (Some(reach.port), reach.endpoints()),
+        None => (None, Vec::new()),
+    };
+    let routes = shared.clone();
+    let settled = session::settle(
+        tunneled,
+        &key,
+        Role::Host,
+        shared.config.path,
+        session,
+        port,
+        candidates,
+        Box::new(move |tx, deadline, _stop| {
+            routes
+                .routes
+                .lock()
+                .unwrap()
+                .insert(session, (tx, deadline + Duration::from_millis(500)));
+        }),
+        Some(udp::Options {
+            stun: shared.config.reach.stun.clone(),
+            loopback: shared.config.reach.loopback,
+        }),
+    );
+    shared.routes.lock().unwrap().remove(&session);
+    if let Ok(settled) = settled {
+        let path = Path {
+            direct: settled.direct,
+            tunnel: !settled.direct,
+            udp: settled.udp,
+        };
+        carry(shared, session, settled.secure, path);
+    }
+}
+
+/// How a settled session is carried, for [`HostEvent::Connected`].
+struct Path {
+    direct: bool,
+    tunnel: bool,
+    udp: bool,
+}
+
 /// Connect a settled session to the integrated server and carry it.
-fn carry(shared: &Arc<Shared>, session: u64, (r, w): session::Secure, direct: bool) {
+fn carry(shared: &Arc<Shared>, session: u64, (r, w): session::Secure, path: Path) {
     if shared.sessions.fetch_add(1, Ordering::Relaxed) >= MAX_SESSIONS {
         shared.sessions.fetch_sub(1, Ordering::Relaxed);
         let _ = r.get_ref().shutdown(Shutdown::Both);
@@ -501,7 +620,12 @@ fn carry(shared: &Arc<Shared>, session: u64, (r, w): session::Secure, direct: bo
         shared.sessions.fetch_sub(1, Ordering::Relaxed);
         return;
     };
-    shared.emit(HostEvent::Connected { session, direct });
+    shared.emit(HostEvent::Connected {
+        session,
+        direct: path.direct,
+        tunnel: path.tunnel,
+        udp: path.udp,
+    });
     if let Ok(t) = crate::pump(server, r, w) {
         let _ = t.join();
     }
@@ -741,10 +865,19 @@ fn serve_relayed(
                 .unwrap()
                 .insert(session, (tx, deadline + Duration::from_millis(500)));
         }),
+        Some(udp::Options {
+            stun: shared.config.reach.stun.clone(),
+            loopback: shared.config.reach.loopback,
+        }),
     );
     shared.routes.lock().unwrap().remove(&session);
     if let Ok(settled) = settled {
-        carry(shared, session, settled.secure, settled.direct);
+        let path = Path {
+            direct: settled.direct,
+            tunnel: false,
+            udp: settled.udp,
+        };
+        carry(shared, session, settled.secure, path);
     }
 }
 

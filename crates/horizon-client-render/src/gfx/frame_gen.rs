@@ -7,9 +7,12 @@
 //! The renderer draws into frames of its own while this is on; the present thread
 //! copies each to the swapchain, which it alone acquires and presents.
 
+mod guard;
 mod interpolation;
 mod motion;
 mod optical_flow;
+
+pub use guard::Resting;
 
 use glam::{DMat4, DVec3, Mat4};
 use std::{
@@ -22,8 +25,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Frames to draw into: a pair being drawn, a pair waiting and a pair being shown.
+/// Frames to draw into: a pair being drawn, a pair being handed over and a pair being shown.
 const FRAMES: usize = 6;
+
+/// Horizon PE: winit runs a window's calls on the main thread on iOS and macOS, and the caller
+/// waits there for it (`maybe_wait_on_main`), even `pre_present_notify`, which does nothing on
+/// either. The main thread waits for the present thread's frames (`frames`), so the present
+/// thread must not call the window there: the game froze within half a second of a world
+/// opening, any world, with frame generation on (issue 17, an iPhone).
+const WINDOW_ON_MAIN_THREAD: bool = cfg!(any(target_os = "ios", target_os = "macos"));
+
+/// Horizon PE: the most pixels a phone looks for motion in. Its screen has three to six million,
+/// and every one cost what a computer's does; the made frame itself keeps the screen's size.
+const PHONE_PIXELS: u32 = 1_500_000;
+
+/// Every how many pixels of a picture of `size`, each way, motion is looked for.
+fn step(size: [u32; 2], most: u32) -> u32 {
+    let fits = |s: &u32| (size[0] / s) * (size[1] / s) <= most;
+    (1..=8).find(fits).unwrap_or(8)
+}
+fn motion_step(size: [u32; 2]) -> u32 {
+    step(size, if crate::PHONE { PHONE_PIXELS } else { u32::MAX })
+}
 
 /// `HORIZON_FRAMEGEN_DEBUG=generated`: show only made frames (AMD's debug view), so a
 /// screenshot or an offscreen frame is the made one; `motion`: the same, each made frame
@@ -48,6 +71,8 @@ pub struct FrameGen {
     /// The present thread failed to show a frame (or died): until the renderer has
     /// acquired a frame itself, the normal path runs and handles the surface.
     pub paused: bool,
+    /// Horizon PE: whether it helps here, on a phone (guard.rs).
+    guard: Option<guard::Guard>,
     gpu: Option<Gpu>,
     presenter: Option<Presenter>,
     /// When the last real frame was handed over, and the time between real frames.
@@ -105,6 +130,7 @@ impl FrameGen {
         Self {
             on: false,
             paused: false,
+            guard: Self::guard(),
             gpu: None,
             presenter: None,
             last: None,
@@ -119,6 +145,47 @@ impl FrameGen {
             shown_since: Instant::now(),
             made_share: None,
         }
+    }
+
+    fn guard() -> Option<guard::Guard> {
+        (crate::PHONE && !generated_only()).then(guard::Guard::new)
+    }
+
+    /// The setting. Turned on, whether it helps is found out anew.
+    pub fn set(&mut self, on: bool) {
+        if !on {
+            self.stop();
+        } else if !self.on {
+            self.guard = Self::guard();
+        }
+        self.on = on;
+    }
+
+    /// On, and not resting because it wouldn't help.
+    pub fn wanted(&self) -> bool {
+        self.on && self.guard.as_ref().is_none_or(guard::Guard::runs)
+    }
+
+    /// Why it rests, once each.
+    pub fn resting(&mut self) -> Option<Resting> {
+        self.guard.as_mut()?.note()
+    }
+
+    /// A real frame was handed to the screen. `fits`: frame generation could run in it.
+    pub fn shown(&mut self, fits: bool, window: &winit::window::Window) {
+        let Some(guard) = &mut self.guard else {
+            return;
+        };
+        if !fits {
+            guard.no_frame();
+            return;
+        }
+        guard.frame(Instant::now(), || {
+            window
+                .current_monitor()
+                .and_then(|m| m.refresh_rate_millihertz())
+                .map_or(60.0, |mhz| mhz as f32 / 1000.0)
+        });
     }
 
     /// Ends frame generation's frames and present thread: before the surface is
@@ -272,7 +339,7 @@ impl FrameGen {
             let interpolation = interpolation::Interpolation::new(device, size);
             self.gpu = Some(Gpu {
                 size,
-                flow: optical_flow::OpticalFlow::new(device, size),
+                flow: optical_flow::OpticalFlow::new(device, size, motion_step(size)),
                 world_group: post.bind(device, &world),
                 output_group: post.bind(device, interpolation.output()),
                 interpolation,
@@ -324,6 +391,7 @@ impl FrameGen {
                 color: &gpu.world,
                 depth: &camera.depth,
                 render_size: camera.render_size,
+                step: motion_step(camera.render_size),
                 jitter: camera.jitter,
                 reproject,
                 object_motion: &object_motion,
@@ -332,6 +400,7 @@ impl FrameGen {
                 fov_y: camera.fov_y,
                 reset,
                 flow_vectors: gpu.flow.vectors(),
+                flow_size: gpu.flow.size(),
                 scene_change: gpu.flow.scene_change(),
             },
         );
@@ -393,6 +462,24 @@ impl FrameGen {
     }
 }
 
+impl super::Renderer {
+    pub fn frame_generation_share(&self) -> Option<f32> {
+        self.frame_gen.made_share
+    }
+    /// Frame generation on or off (FSR 3.1's frame interpolation).
+    pub fn set_frame_generation(&mut self, on: bool) {
+        self.frame_gen.set(on);
+    }
+    /// It is on and not resting (`Resting`).
+    pub fn frame_generation_runs(&self) -> bool {
+        self.frame_gen.wanted()
+    }
+    /// Why it rests, once each, to tell the player.
+    pub fn frame_generation_resting(&mut self) -> Option<Resting> {
+        self.frame_gen.resting()
+    }
+}
+
 /// A frame to draw into, like the swapchain's.
 fn frame(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
@@ -441,8 +528,11 @@ impl Presenter {
         window: Arc<winit::window::Window>,
         config: &wgpu::SurfaceConfiguration,
     ) -> Self {
-        // One pair waiting at most: the renderer then waits as for a swapchain image.
-        let (send, receive) = mpsc::sync_channel::<Pair>(1);
+        // None waiting: the renderer hands a pair over only as the thread takes it, so a real
+        // frame starts for the screen as soon as it is drawn. Horizon PE: with one pair waiting
+        // the renderer ran a whole real frame ahead of the screen, on top of the half frame a
+        // made frame costs, and touch felt late (the owner's iPhone, 1.1.2's tests).
+        let (send, receive) = mpsc::sync_channel::<Pair>(0);
         let (give, free) = mpsc::channel();
         for _ in 0..FRAMES {
             let _ = give.send(frame(device, config));
@@ -479,7 +569,9 @@ impl Presenter {
                         target.texture.size(),
                     );
                     queue.submit([encoder.finish()]);
-                    if vsync {
+                    // Not where the window's calls wait for the main thread, which waits
+                    // for this one (WINDOW_ON_MAIN_THREAD).
+                    if vsync && !WINDOW_ON_MAIN_THREAD {
                         window.pre_present_notify();
                     }
                     queue.present(target);
@@ -539,6 +631,15 @@ mod tests {
             pos: pos.into(),
             ..bytemuck::Zeroable::zeroed()
         }
+    }
+
+    /// Phones of 2778x1284 and 2360x1640 look at every second pixel; a computer at each.
+    #[test]
+    fn a_phone_looks_for_motion_in_fewer_pixels() {
+        assert_eq!(step([2778, 1284], PHONE_PIXELS), 2);
+        assert_eq!(step([2360, 1640], PHONE_PIXELS), 2);
+        assert_eq!(step([1389, 642], PHONE_PIXELS), 1);
+        assert_eq!(step([7680, 4320], u32::MAX), 1);
     }
 
     /// A swing lands halfway; a hand still on screen while the camera turns stays still;

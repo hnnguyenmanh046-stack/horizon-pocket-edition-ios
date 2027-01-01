@@ -128,6 +128,8 @@ pub enum H {
     HdrLighting,
     BatteryMode,
     ShadowCache,
+    /// Turns the picked shader pack off and back on (`Graphics::switch_shaders`).
+    Shaders,
     /// Opens the shader pack list (`options_ui::Page::ShaderPacks`).
     ShaderPacks,
     GraphicsApi,
@@ -422,7 +424,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::FrameGeneration,
                             Medium,
-                            "Shows a made-up frame between each two real ones: smoother, a little more lag.",
+                            if crate::PHONE {
+                                "A made-up frame between each two real ones. Rests while it wouldn't help."
+                            } else {
+                                "Shows a made-up frame between each two real ones: smoother, a little more lag."
+                            },
                         ),
                     ],
                 ),
@@ -556,6 +562,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
             vec![(
                 "Shader packs",
                 vec![
+                    h(
+                        H::Shaders,
+                        High,
+                        "Turns your shader pack off, and the same one back on.",
+                    ),
                     h(
                         H::ShaderPacks,
                         High,
@@ -724,7 +735,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
     }
     // Only Windows and Linux have more than one graphics API, translucent batching (Metal
     // draws flat) and GPU culling (Metal draws no count the GPU wrote).
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
         for (_, groups) in &mut pages {
             for (_, rows) in groups {
                 rows.retain(|r| {
@@ -736,7 +747,27 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
             }
         }
     }
+    if cfg!(target_os = "ios") {
+        without(&mut pages, &IOS_DECIDES);
+    }
     pages
+}
+
+/// What iOS decides, whatever a switch here says (issue 47): an app fills the screen, and its
+/// frames wait for the display's refresh. Metal has no other way to show one there.
+const IOS_DECIDES: [Item; 6] = [
+    Item::Vanilla(Opt::Fullscreen),
+    Item::Vanilla(Opt::ExclusiveFullscreen),
+    Item::Vanilla(Opt::ExclusiveMode),
+    Item::Vanilla(Opt::Vsync),
+    Item::Horizon(H::PresentMode),
+    Item::Horizon(H::GraphicsApi),
+];
+/// `pages` without the rows of `items`.
+fn without(pages: &mut [(Page, Vec<(&'static str, Vec<Setting>)>)], items: &[Item]) {
+    for (_, rows) in pages.iter_mut().flat_map(|(_, groups)| groups) {
+        rows.retain(|r| !items.contains(&r.item));
+    }
 }
 
 fn display_setting((option, text): (DisplayOption, &'static str)) -> Setting {
@@ -1072,6 +1103,7 @@ impl H {
             H::HdrLighting => labelled("HDR Lighting", on_off(g.hdr_lighting)),
             H::BatteryMode => labelled("Battery Mode", on_off(g.battery)),
             H::ShadowCache => labelled("Shadow Cache", on_off(g.shadow_cache)),
+            H::Shaders => labelled("Shaders", on_off(!g.shader_pack.is_empty())),
             // A press across the row, as Calibrate...: the list it opens shows the pick.
             H::ShaderPacks => Text::literal(lang::get("Shader Packs...")),
             H::GraphicsApi => labelled("Graphics API", g.api.label()),
@@ -1350,6 +1382,7 @@ impl Item {
             Item::Horizon(H::HdrLighting) => g.hdr_lighting,
             Item::Horizon(H::BatteryMode) => g.battery,
             Item::Horizon(H::ShadowCache) => g.shadow_cache,
+            Item::Horizon(H::Shaders) => !g.shader_pack.is_empty(),
             Item::Horizon(H::TranslucentBatching) => {
                 g.translucent_batching && crate::graphics::translucent_batching_offered()
             }
@@ -1483,6 +1516,8 @@ impl Item {
     }
     pub fn slider_steps(self) -> Option<u32> {
         match self {
+            // A percent at a time.
+            Item::Vanilla(Opt::Gamma) => Some(100),
             Item::Vanilla(o) => o.slider_steps(),
             Item::Horizon(h) => h.slider_steps(),
             Item::Display(option) if option.margin_preview().is_some() => Some(option.max() as u32),
@@ -1507,7 +1542,6 @@ impl Item {
 fn shown(item: Item, s: &Settings) -> bool {
     match item {
         Item::Horizon(H::Upscaling) => s.horizon.taa,
-        Item::Extra(crate::extras::Item::Fullbright) => !s.fullbright_held,
         _ => true,
     }
 }
@@ -1636,7 +1670,7 @@ impl Screen for GraphicsScreen {
             g::gpu_culling_offer(),
             g::reduced_far_detail_suggested(),
         );
-        shell::stamp_of(&(read(s), s.fullbright_held, offers))
+        shell::stamp_of(&(read(s), offers))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<Page, Item>> {
         let sheet = |(page, groups): (Page, Vec<(&'static str, Vec<Setting>)>)| Sheet {
@@ -1669,8 +1703,18 @@ impl Screen for GraphicsScreen {
             Item::Horizon(H::HdrCalibrate) => vec![Output::Push(OptionsPage::HdrCalibration)],
             Item::Horizon(H::PerfCalibrate) => vec![Output::Push(OptionsPage::PerfCalibration)],
             Item::Horizon(H::GpuDrivers) => vec![Output::Push(OptionsPage::GpuDrivers)],
-            // The list of either kind, as the Shaders page opens it from anywhere.
-            Item::Horizon(H::ShaderPacks) => {
+            Item::Horizon(H::Shaders)
+                if !(s.horizon.shader_pack.is_empty() && s.horizon.last_shader_pack.is_empty()) =>
+            {
+                s.horizon.switch_shaders();
+                vec![
+                    Output::Event(Event::ShaderPack),
+                    Output::Event(Event::Changed),
+                ]
+            }
+            // The list of either kind, as the Shaders page opens it from anywhere; the switch
+            // too, while there is no pack to turn on yet.
+            Item::Horizon(H::ShaderPacks | H::Shaders) => {
                 s.shader_options = None;
                 vec![
                     Output::Event(Event::ListShaderPacks),
@@ -1843,6 +1887,48 @@ mod tests {
             for r in groups.into_iter().flat_map(|(_, rows)| rows) {
                 assert!(!r.text.is_empty() && r.text.len() < 80, "{:?}", r.item);
             }
+        }
+    }
+
+    /// Issue 47: the switches that do nothing on iOS are gone there, and leave no empty group.
+    #[test]
+    fn what_ios_decides_has_no_switch_there() {
+        let mut pages = rows();
+        without(&mut pages, &IOS_DECIDES);
+        let groups: Vec<_> = pages.iter().flat_map(|(_, groups)| groups).collect();
+        for (name, rows) in &groups {
+            assert!(!rows.is_empty(), "{name}");
+            for row in rows {
+                assert!(!IOS_DECIDES.contains(&row.item), "{:?}", row.item);
+            }
+        }
+        let has = |item| {
+            groups
+                .iter()
+                .any(|(_, rows)| rows.iter().any(|r| r.item == item))
+        };
+        assert!(has(Item::Vanilla(Opt::MaxFps)) && has(Item::Horizon(H::Pacing)));
+    }
+
+    /// Issue 47: shaders go off and come back with one press, without the list.
+    #[test]
+    fn the_shaders_switch_turns_the_pack_off_and_on() {
+        let mut screen = GraphicsScreen::default();
+        let mut s = Settings::default();
+        let item = Item::Horizon(H::Shaders);
+        // No pack was ever picked: the list opens to pick one.
+        let list = screen.press(&mut s, item, false);
+        assert_eq!(
+            list,
+            screen.press(&mut s, Item::Horizon(H::ShaderPacks), false)
+        );
+        assert!(list.contains(&Output::Push(OptionsPage::ShaderPacks)));
+        s.horizon.shader_pack = "BSL.zip".into();
+        for on in [true, false, true] {
+            assert_eq!(item.switch(&s, &NONE), Some(on));
+            assert_eq!(s.horizon.shader_pack, if on { "BSL.zip" } else { "" });
+            let outputs = screen.press(&mut s, item, false);
+            assert_eq!(outputs, [Output::Event(Event::ShaderPack), CHANGED]);
         }
     }
 
@@ -2209,12 +2295,11 @@ mod tests {
         assert_eq!(key(&mut ui, &mut s, K::Escape), [Output::Done]);
     }
 
-    /// On another's server Fullbright's row is gone and the screen draws again; its choice is
-    /// kept for the next world that allows it (#3823).
+    /// Horizon PE lets Fullbright light a server's world too: its row is always there, and the
+    /// choice is the player's wherever they play (#46).
     #[test]
-    fn fullbright_row_is_hidden_while_held_and_keeps_its_choice() {
+    fn fullbright_row_is_always_listed() {
         let mut s = Settings::default();
-        s.extras.fullbright = true;
         let screen = GraphicsScreen::default();
         let listed = |s: &Settings, item| {
             let sheets = screen.sheets(s);
@@ -2222,15 +2307,8 @@ mod tests {
             groups.flat_map(|group| group.rows).any(|r| r.id == item)
         };
         let fullbright = Item::Extra(crate::extras::Item::Fullbright);
-        let lights = Item::Extra(crate::extras::Item::DynamicLights);
         assert!(listed(&s, fullbright));
-        let free = screen.stamp(&s);
-        s.fullbright_held = true;
-        assert!(!listed(&s, fullbright));
-        assert!(listed(&s, lights));
-        assert_ne!(screen.stamp(&s), free);
-        assert!(s.extras.fullbright);
-        s.fullbright_held = false;
+        s.extras.fullbright = true;
         assert!(listed(&s, fullbright));
     }
 

@@ -49,6 +49,7 @@ pub mod scoreboard;
 mod sound_order;
 pub mod tracking;
 pub mod viewed_levels;
+pub mod voice;
 pub mod waypoints;
 
 pub use body::Body;
@@ -191,6 +192,10 @@ pub struct OnlineMode {
     pub public_der: Vec<u8>,
     /// prevent-proxy-connections: the session service also checks the address.
     pub prevent_proxy: bool,
+    /// A shared world's host: a player without an account (whose login names the offline
+    /// profile of its name) comes in as that offline profile; every other one is still
+    /// authenticated, so a signed-in player can't be passed for.
+    pub offline_guests: bool,
 }
 
 impl OnlineMode {
@@ -202,7 +207,22 @@ impl OnlineMode {
             public_der: key.public_der(),
             key,
             prevent_proxy,
+            offline_guests: false,
         })
+    }
+    /// A shared world's host (`horizon_client::shared_worlds`), signed in or not: signed-in
+    /// players are authenticated as anywhere (their own UUIDs, whoever hosts), players without
+    /// an account join as the offline profile of their name.
+    pub fn shared_world() -> Option<Arc<Self>> {
+        Self::generate(false)
+            .map_err(|e| log::warn!("The shared world stays in offline mode: {e}"))
+            .ok()
+            .map(|online| {
+                Arc::new(Self {
+                    offline_guests: true,
+                    ..online
+                })
+            })
     }
     /// IntegratedServer.initServer (`setUsesAuthentication(true)`): a LAN or
     /// friends world authenticates its guests when the host is signed in;
@@ -485,6 +505,8 @@ pub struct Shared {
     turned_away: Mutex<(usize, Option<Instant>)>,
     /// A stop waits for a proxy to move the players out (`arrivals::StopWait`): no login comes in.
     shutting_down: AtomicBool,
+    /// Voice chat's relay between the players (a shared world's; off in any other).
+    pub voice: voice::Relay,
 }
 impl Shared {
     /// The registries and tags a new connection is sent.
@@ -757,6 +779,7 @@ impl Lan {
             turned_away: Mutex::new((0, None)),
             shutting_down: AtomicBool::new(false),
             random: Mutex::new(horizon_java_properties::now_millis() as u64 | 1),
+            voice: voice::Relay::new(voice::wanted()),
             config,
         });
         let mut lan = Self {

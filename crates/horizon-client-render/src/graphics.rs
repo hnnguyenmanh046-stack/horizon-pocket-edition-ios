@@ -55,6 +55,108 @@ pub fn forget_start_markers_after_panic() {
     }
 }
 
+/// Written beside it while a shader pack is in use for a world (`gfx::Renderer::watch_pack`):
+/// from the moment it starts loading until it has drawn for [`PACK_STABLE`], and removed at once
+/// when the world, the pack or the app is left, or the app goes to the background (the system
+/// may end it there, which is no fault of the pack's). Found at the next start, the game ended
+/// while the pack ran, as it does when a pack keeps the phone's GPU busy until the system
+/// stops it, or fills its memory: wgpu reports neither as a lost device. That start does not
+/// load the pack ([`Graphics::load`]), so it doesn't end every start after it.
+pub const PACK_MARKER: &str = "horizon-shader-pack-pending";
+/// How long a shader pack draws a world's frames before the game trusts it: the system ends an
+/// app that overloads the GPU within seconds, and one that fills its memory as the world loads.
+pub const PACK_STABLE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What the shader pack is doing in the frame just drawn (`PackWatch::step`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackUse {
+    /// None, or the world isn't drawn (a menu, the app in the background).
+    Idle,
+    /// Its programs are being built.
+    Loading,
+    /// It draws the world.
+    Drawing,
+}
+
+/// What `PackWatch::step` asks of the marker file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkerStep {
+    Keep,
+    Write,
+    Remove,
+}
+
+/// When a shader pack's marker ([`PACK_MARKER`]) is on disk, from what each frame says the pack
+/// is doing. Its writes and removals are the caller's.
+#[derive(Clone, Debug, Default)]
+pub struct PackWatch {
+    written: bool,
+    /// When the pack's first frame was drawn, since it last loaded.
+    drawing_since: Option<std::time::Instant>,
+    /// It drew for [`PACK_STABLE`]: no marker until it loads again.
+    proven: bool,
+}
+
+impl PackWatch {
+    pub fn step(&mut self, using: PackUse, now: std::time::Instant) -> MarkerStep {
+        match using {
+            PackUse::Idle => {
+                self.drawing_since = None;
+                self.proven = false;
+                if std::mem::take(&mut self.written) {
+                    MarkerStep::Remove
+                } else {
+                    MarkerStep::Keep
+                }
+            }
+            // A pack loading again (another dimension's) builds its pipelines anew.
+            PackUse::Loading => {
+                self.drawing_since = None;
+                self.proven = false;
+                self.write()
+            }
+            PackUse::Drawing if self.proven => MarkerStep::Keep,
+            PackUse::Drawing => {
+                let since = *self.drawing_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= PACK_STABLE {
+                    self.proven = true;
+                    self.written = false;
+                    MarkerStep::Remove
+                } else {
+                    self.write()
+                }
+            }
+        }
+    }
+
+    fn write(&mut self) -> MarkerStep {
+        if std::mem::replace(&mut self.written, true) {
+            MarkerStep::Keep
+        } else {
+            MarkerStep::Write
+        }
+    }
+}
+
+/// The shader pack a start found [`PACK_MARKER`] for and turned off, until the game has told the
+/// player ([`take_pack_turned_off`]).
+static PACK_TURNED_OFF: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The pack the start turned off (see [`PACK_MARKER`]), once.
+pub fn take_pack_turned_off() -> Option<String> {
+    PACK_TURNED_OFF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+/// Takes the picked shader pack out of `pack` for a start that found [`PACK_MARKER`], and says
+/// which it was, if any. Only the pick goes: the profile and the pack's own options stay for
+/// when the player picks it again.
+fn pack_turned_off(pack: &mut String) -> Option<String> {
+    Some(std::mem::take(pack)).filter(|name| !name.is_empty())
+}
+
 /// What the system reports for the display HDR output goes to, in nits in HDR output's
 /// scale: where its SDR white sits (the desktop's white) and the peak. Each renderer keeps its
 /// own display's (`gfx::DisplayReading`).
@@ -1034,6 +1136,8 @@ pub struct Graphics {
     /// not `shaderPack`, which versions before the clean-room rewrite saved and which stays
     /// ignored.
     pub shader_pack: String,
+    /// The pack the Shaders switch brings back (`switch_shaders`), while none is picked.
+    pub last_shader_pack: String,
     /// The picked `shaders/` pack's profile (`profile.<name>`): empty for
     /// `HORIZON_SHADER_PROFILE`'s, `default` for the pack's own defaults.
     pub shader_profile: String,
@@ -1149,6 +1253,7 @@ impl Graphics {
             hdr_smooth_gradients: true,
             ray_tracing: false,
             shader_pack: String::new(),
+            last_shader_pack: String::new(),
             shader_profile: String::new(),
         }
     }
@@ -1216,6 +1321,20 @@ impl Graphics {
                 "the last start ended before HDR output showed a frame; HDR output stays off with that graphics driver until the HDR mode is changed (graphics option hdrFailedStart, in {FILE})"
             );
         }
+        // The last start ended while a shader pack ran (`PACK_MARKER`): this one starts without it.
+        // Its pick goes, saved, so the next doesn't load it again either; picking it again turns
+        // it back on.
+        if fs::remove_file(dir.join(PACK_MARKER)).is_ok()
+            && let Some(name) = pack_turned_off(&mut g.shader_pack)
+        {
+            g.save(dir);
+            log::warn!(
+                "the last start ended while the shader pack {name} was running; it is off until it is picked again (pickedShaderPack in {FILE})"
+            );
+            *PACK_TURNED_OFF
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name);
+        }
         let driver_died = fs::remove_file(dir.join(RENDERER_MARKER)).is_ok();
         // The pipelines the driver compiled before (`gfx::vulkan_pipeline_cache`) go too: data a
         // driver dies reading would otherwise end every start that goes back to Vulkan.
@@ -1272,6 +1391,17 @@ impl Graphics {
                 .clone()
                 .filter(|_| self.hdr == before.hdr),
             ..before.clone()
+        }
+    }
+    /// The Shaders switch: turns the picked pack off and keeps it, or turns the kept one on,
+    /// with the profile it had. False when there is none to turn on.
+    pub fn switch_shaders(&mut self) -> bool {
+        if self.shader_pack.is_empty() {
+            self.shader_pack = std::mem::take(&mut self.last_shader_pack);
+            !self.shader_pack.is_empty()
+        } else {
+            self.last_shader_pack = std::mem::take(&mut self.shader_pack);
+            true
         }
     }
     pub fn parse(text: &str) -> Self {
@@ -1392,6 +1522,7 @@ impl Graphics {
                 "shaders" if g.shader_pack.is_empty() && value != "off" => {
                     g.shader_pack = value.to_owned()
                 }
+                "lastShaderPack" => g.last_shader_pack = value.to_owned(),
                 "shadersProfile" => g.shader_profile = value.to_owned(),
                 "overlay" => {
                     g.overlay = match value {
@@ -1480,6 +1611,9 @@ impl Graphics {
             self.parallel_tick.name(),
             bool_text(self.ray_tracing),
         );
+        if !self.last_shader_pack.is_empty() {
+            text += &format!("lastShaderPack:{}\n", self.last_shader_pack);
+        }
         if let Some(driver) = &self.hdr_failed_start {
             text += &format!("hdrFailedStart:{driver}\n");
         }
@@ -1855,6 +1989,94 @@ mod tests {
         dir
     }
 
+    /// A shader pack's marker is on disk from its load until it has drawn for `PACK_STABLE`,
+    /// and goes at once when it is left before that.
+    #[test]
+    fn a_pack_is_marked_from_its_load_until_it_has_drawn_long_enough() {
+        use MarkerStep::{Keep, Remove, Write};
+        use PackUse::{Drawing, Idle, Loading};
+        let second = std::time::Duration::from_secs(1);
+        let start = std::time::Instant::now();
+        let at = |s: u32| start + second * s;
+        let mut watch = PackWatch::default();
+        assert_eq!(watch.step(Idle, at(0)), Keep, "no pack, nothing written");
+        // Written once, from the load on.
+        assert_eq!(watch.step(Loading, at(1)), Write);
+        assert_eq!(watch.step(Loading, at(2)), Keep);
+        // Its time counts from its first drawn frame, not from its load.
+        let drawn = at(10);
+        assert_eq!(watch.step(Drawing, drawn), Keep);
+        assert_eq!(watch.step(Drawing, drawn + PACK_STABLE - second), Keep);
+        assert_eq!(watch.step(Drawing, drawn + PACK_STABLE), Remove);
+        // Trusted from then on: not written again while it keeps drawing.
+        assert_eq!(watch.step(Drawing, drawn + PACK_STABLE * 5), Keep);
+        // The world left, then entered again with a pack that is already built: marked anew.
+        assert_eq!(
+            watch.step(Idle, at(1000)),
+            Keep,
+            "nothing left to take back"
+        );
+        assert_eq!(watch.step(Drawing, at(1001)), Write);
+        // Left before it was trusted (a menu, the world, the app in the background): at once.
+        assert_eq!(watch.step(Idle, at(1005)), Remove);
+        assert_eq!(watch.step(Idle, at(1006)), Keep);
+        // Trusted, then built again (another dimension's): marked anew.
+        assert_eq!(watch.step(Loading, at(2000)), Write);
+        assert_eq!(watch.step(Drawing, at(2001)), Keep);
+        assert_eq!(watch.step(Drawing, at(2001) + PACK_STABLE), Remove);
+        assert_eq!(watch.step(Loading, at(3000)), Write);
+        assert_eq!(watch.step(Drawing, at(3001)), Keep);
+    }
+
+    /// Issue 47: one switch turns shaders off and the same pack back on, over a restart too.
+    #[test]
+    fn the_shaders_switch_brings_the_same_pack_back() {
+        let mut g = Graphics::default();
+        assert!(!g.switch_shaders(), "none was ever picked");
+        assert_eq!(g, Graphics::default());
+        g.shader_pack = "BSL_v10.zip".into();
+        g.shader_profile = "LOW".into();
+        let on = g.clone();
+        assert!(g.switch_shaders());
+        assert_eq!(g.shader_pack, "");
+        let mut g = Graphics::parse(&g.serialize());
+        assert!(g.switch_shaders());
+        assert_eq!(g, on);
+    }
+
+    /// A start that finds the marker (a pack ran when the last one ended) starts without the
+    /// pack, saved so the next does not load it either, with its profile kept, and says which.
+    #[test]
+    fn a_pack_marker_turns_the_pack_off_and_keeps_the_rest() {
+        let dir = scratch("pack-marker");
+        let saved = Graphics {
+            shader_pack: "BSL_v10.zip".into(),
+            shader_profile: "LOW".into(),
+            lod_distance: 5,
+            ..Graphics::default()
+        };
+        saved.save(&dir);
+        fs::write(dir.join(PACK_MARKER), "shader pack\n").unwrap();
+        let g = Graphics::load(&dir);
+        assert_eq!(g.shader_pack, "");
+        assert_eq!((g.shader_profile.as_str(), g.lod_distance), ("LOW", 5));
+        assert!(!dir.join(PACK_MARKER).exists());
+        assert_eq!(take_pack_turned_off().as_deref(), Some("BSL_v10.zip"));
+        assert_eq!(take_pack_turned_off(), None, "told once");
+        // Saved: the next start, without a marker, reads the pack off.
+        assert_eq!(Graphics::load(&dir).shader_pack, "");
+        // Without a pick there is nothing to turn off, and nothing to tell.
+        fs::write(dir.join(PACK_MARKER), "shader pack\n").unwrap();
+        let g = Graphics::load(&dir);
+        assert_eq!(g.shader_pack, "");
+        assert!(!dir.join(PACK_MARKER).exists());
+        assert_eq!(take_pack_turned_off(), None);
+        // No marker: the pick stays.
+        saved.save(&dir);
+        assert_eq!(Graphics::load(&dir).shader_pack, "BSL_v10.zip");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A start that finds the marker (HDR output took the last one down) keeps the mode the
     /// player chose and saves the driver the marker names; HDR Off saves nothing.
     #[test]
@@ -1987,6 +2209,7 @@ mod tests {
             hdr_smooth_gradients: false,
             ray_tracing: true,
             shader_pack: "Golden Hour".into(),
+            last_shader_pack: "BSL_v10.zip".into(),
             shader_profile: "LOW".into(),
         };
         assert_eq!(Graphics::parse(&g.serialize()), g);

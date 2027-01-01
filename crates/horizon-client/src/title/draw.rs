@@ -767,6 +767,9 @@ impl Title {
             Mode::Account(screen) => {
                 screen.draw(atlas, batch, &mut self.caret.borrow_mut(), self.started)
             }
+            Mode::Shared(screen) => {
+                screen.draw(atlas, batch, &mut self.caret.borrow_mut(), self.started)
+            }
             Mode::Multiplayer(screen) => screen.draw(
                 atlas,
                 batch,

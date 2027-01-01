@@ -400,6 +400,15 @@ fn packed_layout_wanted(flat: bool, pack: bool, pack_flat: bool, native: bool, o
     flat && (!pack || pack_flat) && !native && on
 }
 
+/// Whether far tiles keep their plain vertices rather than `lod::packed`'s records
+/// (`Renderer::follow_packed_layout`): sections are laid out compactly (`sections_packed`) and a
+/// shader pack's terrain program draws the tiles (`pack_terrain`). Its vertex stage unpacks a
+/// section's records (`pack_atlas::PULL_FLAT`) but not a far tile's, which it would read from
+/// past the arena page.
+fn far_tiles_plain(sections_packed: bool, pack_terrain: bool) -> bool {
+    sections_packed && pack_terrain
+}
+
 mod adreno;
 pub(crate) mod animate;
 mod arena;
@@ -420,6 +429,7 @@ mod entity_source;
 pub mod external;
 mod flat;
 mod frame_gen;
+pub use frame_gen::Resting;
 mod frustum;
 mod gpu_culling;
 mod hdr;
@@ -462,6 +472,7 @@ mod pack_entities;
 mod pack_hand;
 mod pack_images;
 mod pack_lines;
+mod pack_marker;
 mod pack_post;
 mod pack_shadow;
 mod pack_sky;
@@ -1674,6 +1685,10 @@ pub struct Renderer {
     /// The marker file of a renderer start that has not presented a frame yet
     /// (`graphics::RENDERER_MARKER`), removed with the first frame.
     start_marker: Option<std::path::PathBuf>,
+    /// Where the marker of a shader pack in use goes (`graphics::PACK_MARKER`), and when it is
+    /// on disk (`pack_marker`).
+    pack_marker: Option<std::path::PathBuf>,
+    pack_watch: crate::graphics::PackWatch,
     /// The shader pack's post-processing, and the dimension (legacy id) it was loaded for.
     pack_post: Option<(i32, Option<pack_post::PackPost>)>,
     /// A `shaders/` pack whose pipelines build on a thread of their own (`load_shader_pack`).
@@ -5625,6 +5640,8 @@ impl Renderer {
             // world's before it presents a frame when the game opens a world at once
             // (`--world`), and its marker would stay behind, every next start in OpenGL ES.
             start_marker: previous.and_then(|p| p.start_marker.clone()),
+            pack_marker: previous.and_then(|p| p.pack_marker.clone()),
+            pack_watch: previous.map(|p| p.pack_watch.clone()).unwrap_or_default(),
             pack_post: None,
             pack_loading: None,
             native: None,
@@ -5878,6 +5895,15 @@ impl Renderer {
     /// as the spare (`release_surface`): `resume` would take it back, on a window that is gone,
     /// and draw to nothing (a black screen on the way back from the browser or the file picker).
     pub fn suspend(&mut self) {
+        // The system may end the app in the background, which is no fault of a shader pack's.
+        self.drop_pack_marker();
+        // As `release_surface` does first: frame generation's present thread holds the surface
+        // too (dropping it below would not let go of it, nor of the window on Android) and may
+        // be showing a frame on it, and the last frame may still be on its way to it. Neither
+        // calls the window on iOS (`frame_gen::WINDOW_ON_MAIN_THREAD`), so waiting for them on
+        // the window's thread is what `resume` does already (`recreate_surface`).
+        self.frame_gen.stop();
+        self.queue.wait();
         self.surface = None;
         *self
             .spare_surface
@@ -6445,8 +6471,13 @@ impl Renderer {
         // The solid quads, and the translucent ones after them unless they have
         // an arena of their own. With video and system memory both full, the
         // section is not drawn. The solid ones in the compact layout where the
-        // mesher made it and the passes read it (`packed_quads`).
-        let packed = self.packed_quads && !mesh.packed.is_empty() && solid > 0;
+        // mesher made it and the passes read it (`packed_quads`). A far tile's records meshed
+        // before a pack's terrain program took over go up as the plain vertices they came from
+        // (`far_tiles_plain`).
+        let packed = self.packed_quads
+            && !mesh.packed.is_empty()
+            && solid > 0
+            && !(mesh.packed_far && crate::lod::packed::tiles_plain());
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -7066,9 +7097,13 @@ impl Renderer {
     /// arena's vertices as `TerrainVertex`es: Horizon's own packs' stages, and a `shaders/`
     /// pack's terrain and shadow programs outside flat draws (flat ones unpack the records,
     /// `pack_atlas::PULL_FLAT`). Leaving it drops every section and far tile for the game to
-    /// mesh again, as `follow_translucent_layout` does.
+    /// mesh again, as `follow_translucent_layout` does. Far tiles go back to plain vertices while
+    /// a pack's terrain program draws them, and to records when it no longer does
+    /// (`far_tiles_plain`): the same drop for the tiles that hold the other layout.
     fn follow_packed_layout(&mut self) {
-        let pack = self.pack_post.as_ref().and_then(|p| p.1.as_ref()).is_some();
+        let post = self.pack_post.as_ref().and_then(|p| p.1.as_ref());
+        let pack = post.is_some();
+        let pack_terrain = post.is_some_and(pack_post::PackPost::has_terrain);
         let want = packed_layout_wanted(
             self.flat.is_some(),
             pack,
@@ -7076,20 +7111,37 @@ impl Renderer {
             self.native.is_some(),
             self.packed_on,
         );
-        if want == self.packed_quads {
-            return;
+        if want != self.packed_quads {
+            log::info!(
+                "Horizon: compact solid terrain {}",
+                if want { "on" } else { "off" }
+            );
+            self.packed_quads = want;
+            packed::pack_quads(want);
+            let laid_out = self.sections.values().any(|s| s.packed)
+                || self.lods.values().any(|t| t.drawn().packed);
+            if !want && laid_out {
+                self.sections_dropped = true;
+                self.clear_sections(self.layout);
+            }
         }
-        log::info!(
-            "Horizon: compact solid terrain {}",
-            if want { "on" } else { "off" }
-        );
-        self.packed_quads = want;
-        packed::pack_quads(want);
-        let laid_out = self.sections.values().any(|s| s.packed)
-            || self.lods.values().any(|t| t.drawn().packed);
-        if !want && laid_out {
-            self.sections_dropped = true;
-            self.clear_sections(self.layout);
+        let plain = far_tiles_plain(want, pack_terrain);
+        if plain != crate::lod::packed::tiles_plain() {
+            crate::lod::packed::plain_tiles(plain);
+            // Tiles in the layout no longer wanted: records a pack would misread, or plain
+            // vertices that take four times the room once the pack is gone.
+            let stale = self
+                .lods
+                .values()
+                .any(|t| t.drawn().packed_far == plain && (plain || want));
+            if stale {
+                log::info!(
+                    "Horizon: far tiles meshed again as {}",
+                    if plain { "plain vertices" } else { "records" }
+                );
+                self.sections_dropped = true;
+                self.clear_sections(self.layout);
+            }
         }
     }
     /// Allows the compact layout of solid quads or not, for A/B checks: every section and far
@@ -7466,7 +7518,7 @@ impl Renderer {
     /// native observers of the CPU entity stream retain their existing fallback.
     pub fn skins_entities(&self) -> bool {
         self.entity_skin.is_some()
-            && !self.frame_gen.on
+            && !self.frame_gen.wanted()
             && self.pack_post.as_ref().is_none_or(|(_, post)| {
                 post.as_ref().is_some_and(|post| post.skins_entities())
                     && !native_render::needs().entity_spans
@@ -7483,16 +7535,6 @@ impl Renderer {
         self.skins_entities() && !self.improved_transparency && self.pack_post.is_none()
     }
 
-    pub fn frame_generation_share(&self) -> Option<f32> {
-        self.frame_gen.made_share
-    }
-    /// Frame generation on or off (FSR 3.1's frame interpolation).
-    pub fn set_frame_generation(&mut self, on: bool) {
-        if !on {
-            self.frame_gen.stop();
-        }
-        self.frame_gen.on = on;
-    }
     /// `upscale`: output pixels per rendered pixel, for TAA to rebuild (1: native).
     /// `sharpness`: how much TAA's upscaled picture is sharpened, 0..=1.
     pub fn set_world_post(
@@ -7769,6 +7811,8 @@ impl Renderer {
                     started,
                     _cancel: CancelOnDrop(cancel),
                 });
+                // Marked from here on: building its programs can end the app too.
+                self.watch_pack(true);
             }
             Err(e) => {
                 log::error!("shader pack {label}: no thread to build it on: {e}");
@@ -8497,6 +8541,7 @@ impl Renderer {
             self.follow_translucent_layout();
             self.follow_packed_layout();
         }
+        self.watch_pack(!frame.title);
         let released = self.arena.trim();
         self.graveyard.add(released);
         let left = self.compact_arena();
@@ -8548,7 +8593,7 @@ impl Renderer {
         // Frame generation: its present thread acquires and presents, this frame draws
         // into frames of its own. Not over menus that blur the frame, a shader pack's
         // own post passes, HDR (or the 16-bit frame it was started with) or the title screen.
-        let fg = self.frame_gen.on
+        let fg_fits = self.frame_gen.on
             && !self.frame_gen.paused
             && self.hdr.is_none()
             && self.output.frame.format == self.config.format.remove_srgb_suffix()
@@ -8558,6 +8603,7 @@ impl Renderer {
             && self.native.as_ref().is_none_or(|n| n.post.is_none())
             && (self.surface.is_none()
                 || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
+        let fg = fg_fits && self.frame_gen.wanted();
         if !fg {
             self.frame_gen.stop();
         }
@@ -8628,9 +8674,8 @@ impl Renderer {
         let target_texture = match (&surface_frame, &mut self.hdr) {
             _ if let Some((real, _)) = &fg_frames => real.clone(),
             (_, Some(hdr)) => hdr.frame(&self.device, size),
-            // A screenshot of a swapchain without COPY_SRC (OpenGL), and a 16-bit frame
-            // with HDR off, draw into a texture of their own, then onto the swapchain or
-            // the offscreen target.
+            // A screenshot of a swapchain without COPY_SRC (OpenGL), and a 16-bit frame with HDR
+            // off, draw into a texture of their own, then onto the swapchain or offscreen target.
             (f, None) => {
                 let image = match f {
                     Some(f) => f.texture.clone(),
@@ -8713,6 +8758,7 @@ impl Renderer {
         let hdr_lighting = self.shader_pack_kind().is_none();
         if let Some(hdr) = &mut self.hdr {
             hdr.lighting = hdr_lighting && hdr.look;
+            hdr.blurred = frame.menu_blur.is_some();
         }
         let hdr_gain = no_pack_hdr_gain(
             self.hdr.as_ref().is_some_and(|h| h.layered()),
@@ -9144,6 +9190,12 @@ impl Renderer {
                     .filter_map(|(&key, tile)| tile.visible(key, camera, &view, now)),
             );
             visible_lods.sort_unstable_by_key(|v| (v.distance, v.key));
+            // A pack's fog takes everything past its `far` (the render distance), so far tiles
+            // wholly out there would be shaded for nothing.
+            if pack_terrain {
+                visible_lods
+                    .retain(|v| !lod::beyond_reach(v.origin, v.key.size(), frame.detail_distance));
+            }
         }
         let mut shadow_visible = std::mem::take(&mut self.shadow_visible);
         shadow_visible.clear();
@@ -12712,6 +12764,7 @@ impl Renderer {
         } else if let Some((real, generated)) = fg_frames {
             self.frame_gen.present(real, generated, fg_made);
         }
+        self.frame_gen.shown(fg_fits, &self.window);
         if self.surface.is_none() {
             // No swapchain paces offscreen frames: keep two on the GPU at most.
             self.in_flight.push_back(submission);
@@ -13732,6 +13785,17 @@ mod tests {
         assert!(!wanted(false, false, false, false, true), "not flat");
         assert!(!wanted(true, false, false, true, true), "native");
         assert!(!wanted(true, false, false, false, false), "off");
+    }
+    /// A pack's terrain program unpacks a section's records and not a far tile's, so tiles keep
+    /// their plain vertices exactly while both it and the compact layout are on.
+    #[test]
+    fn far_tiles_go_plain_only_under_a_packs_terrain() {
+        use super::far_tiles_plain as plain;
+        assert!(plain(true, true), "a pack's terrain draws them");
+        assert!(!plain(true, false), "no pack, or one that draws no terrain");
+        // Without the compact layout nothing is laid out as records, so nothing to keep plain.
+        assert!(!plain(false, true), "not compact");
+        assert!(!plain(false, false), "neither");
     }
     #[test]
     fn drawable_size_skips_minimized_and_oversized_windows() {

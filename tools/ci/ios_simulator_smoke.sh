@@ -8,10 +8,11 @@
 #   tools/ci/ios_simulator_smoke.sh path/to/HorizonPE.app [CATALOG_MODS]
 # With CATALOG_MODS (`id@version,id@version`, the mods the app was built with:
 # tools/ios_native_sdk.py), the start must also say it read each mod's package from the bundle.
+#   tools/ci/ios_simulator_smoke.sh --boot
+# only starts that simulator and returns: ios.yml does so while the app is bundled, as a Simulator
+# just started took 2 to 12 minutes more to take the app (installing after its own first start).
+# The check above is the same either way.
 set -euo pipefail
-app=$1
-catalog_mods=${2:-}
-bundle=dev.horizon.pocketedition
 device=$(xcrun simctl list devices available -j | python3 -c '
 import json, sys
 devices = json.load(sys.stdin)["devices"]
@@ -19,12 +20,25 @@ phones = [d for runtime, list_ in devices.items() if "iOS" in runtime for d in l
 print(phones[-1]["udid"] if phones else "")
 ')
 test -n "$device" || { echo '::error::no iPhone simulator on this machine'; exit 1; }
+if [ "${1:-}" = --boot ]; then
+  echo "Simulator: $device, started while the app is bundled"
+  # Not a failure here: the check boots it again and fails there if it cannot.
+  xcrun simctl boot "$device" || echo "::warning::the Simulator did not start now; the check starts it"
+  exit 0
+fi
+app=$1
+catalog_mods=${2:-}
+bundle=dev.horizon.pocketedition
 echo "Simulator: $device"
+# Already started (--boot) or not: either way it is waited for until it has.
 xcrun simctl boot "$device" || true
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 started=$(date +%s)
-xcrun simctl launch "$device" "$bundle"
+# Voice chat's calls into the system are gone through once at the start (the microphone allowed
+# beforehand, so no prompt waits for a tap nobody makes).
+xcrun simctl privacy "$device" grant microphone "$bundle" || true
+SIMCTL_CHILD_HORIZON_VOICE_SELFTEST=1 xcrun simctl launch "$device" "$bundle"
 sleep 120
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 logs="$data/Documents/logs"
@@ -34,7 +48,7 @@ logs="$data/Documents/logs"
 # or five more minutes have gone.
 settled() {
   grep -q 'panicked at' "$logs/stderr.log" 2>/dev/null && return 0
-  grep -qF 'Horizon: loading the title artwork' "$logs/latest.log" 2>/dev/null
+  grep -qF 'Horizon: loading the title artwork' "$logs/latest.log" 2>/dev/null     && grep -qF 'Horizon voice self-test: done' "$logs/latest.log" 2>/dev/null
 }
 waited=120
 until settled || [ $waited -ge 420 ]; do
@@ -67,6 +81,13 @@ if ! grep -qE 'Horizon: loading screen shown|Horizon renderer: creating the pipe
 fi
 if ! grep -q 'Horizon renderer: device ready' "$logs/latest.log" 2>/dev/null; then
   echo "::error::the renderer got no device (latest.log above)"
+  failed=1
+fi
+# Voice chat's self-test went through every call without the system refusing one as unknown
+# (what a machine with no microphone answers is shown, not judged).
+grep -F 'Horizon voice self-test' "$logs/latest.log" 2>/dev/null | sed 's/^/  /' || true
+if ! grep -qF 'Horizon voice self-test: done' "$logs/latest.log" 2>/dev/null; then
+  echo "::error::voice chat's self-test did not finish (latest.log above)"
   failed=1
 fi
 if ! grep -qE 'Horizon: iOS, game folder' "$logs/latest.log" 2>/dev/null; then

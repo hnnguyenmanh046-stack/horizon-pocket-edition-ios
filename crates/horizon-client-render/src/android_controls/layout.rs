@@ -52,9 +52,25 @@ pub enum Control {
     Perspective,
     Offhand,
     Shield,
+    /// Voice chat's microphone, on or muted (a shared world's; shown while voice chat is on).
+    Voice,
+    /// A zoom mod's key, held (shown while one is in the app and on: game/pocket/mod_keys.rs).
+    Zoom,
+    /// A waypoint mod's keys: the list of waypoints, and a new waypoint here (shown while one
+    /// is in the app and on).
+    Waypoints,
+    AddWaypoint,
+    /// Horizon PE: the Bridge button (`pocket::BridgeView`): a tap turns the view for bridging,
+    /// and back off (shown with "Bridge button" on the Touch page).
+    Bridge,
+    /// Horizon PE: the game's own "H" (Control Hub) and "..." buttons, which stand side by side at
+    /// the top left: one entry in the layout, to move, size, fade and show in the editor
+    /// (`TouchControls::menu_buttons_xform`). The game draws them itself; this entry is drawn
+    /// only in the editor, as a box.
+    MenuButtons,
 }
 impl Control {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 20] = [
         Self::Move,
         Self::Sprint,
         Self::Jump,
@@ -69,6 +85,12 @@ impl Control {
         Self::Perspective,
         Self::Offhand,
         Self::Shield,
+        Self::Voice,
+        Self::Zoom,
+        Self::Waypoints,
+        Self::AddWaypoint,
+        Self::Bridge,
+        Self::MenuButtons,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -86,6 +108,12 @@ impl Control {
             Self::Perspective => "Camera perspective (F5)",
             Self::Offhand => "Swap hands",
             Self::Shield => "Raise shield",
+            Self::Voice => "Voice chat microphone",
+            Self::Zoom => "Zoom (hold)",
+            Self::Waypoints => "Waypoints",
+            Self::AddWaypoint => "Add waypoint",
+            Self::Bridge => "Bridge",
+            Self::MenuButtons => "Menu buttons (H, ...)",
         }
     }
 }
@@ -291,6 +319,11 @@ pub struct Placement {
     /// GoyControl Swipeable: sliding a finger from outside onto this button activates it.
     #[serde(default)]
     pub swipeable: bool,
+    /// Horizon PE's Single mode: a touch activates the button once, however long it is kept
+    /// down; it activates again when the finger has left it and come back, or in a new touch.
+    /// Where Toggle is on too, Toggle is the mode (`press_mode`).
+    #[serde(default)]
+    pub single: bool,
     /// Button shape: 0 = Rounded, 1 = Square, 2 = Circle/Pill, 3 = CutOctagon, 4 = Diamond, 5 = Hexagon.
     #[serde(default)]
     pub shape: u8,
@@ -337,6 +370,64 @@ pub struct Placement {
     #[serde(default)]
     pub visible_in_menu: bool,
 }
+/// How a button answers a touch (the Control Hub's "Mode"): held for as long as the finger is on
+/// it, latched on and off by taps, or activated once per touch (Horizon PE's Single).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressMode {
+    Hold,
+    Toggle,
+    Single,
+}
+impl PressMode {
+    /// The mode the Mode button goes to from this one.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Hold => Self::Toggle,
+            Self::Toggle => Self::Single,
+            Self::Single => Self::Hold,
+        }
+    }
+    /// The mode's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hold => "Hold",
+            Self::Toggle => "Toggle",
+            Self::Single => "Single",
+        }
+    }
+    /// The Control Hub's label for its Mode button.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hold => "Mode: Hold",
+            Self::Toggle => "Mode: Toggle",
+            Self::Single => "Mode: Single",
+        }
+    }
+}
+impl Placement {
+    /// How this button answers a touch. A file with both Toggle and Single says Toggle.
+    pub fn press_mode(&self) -> PressMode {
+        if self.toggleable {
+            PressMode::Toggle
+        } else if self.single {
+            PressMode::Single
+        } else {
+            PressMode::Hold
+        }
+    }
+    pub fn set_press_mode(&mut self, mode: PressMode) {
+        self.toggleable = mode == PressMode::Toggle;
+        self.single = mode == PressMode::Single;
+    }
+    /// The Mode button was pressed: Hold, then Toggle, then Single, then Hold again.
+    pub fn cycle_press_mode(&mut self) {
+        self.set_press_mode(self.press_mode().next());
+    }
+    /// Whether a touch activates this button once (Single, and not Toggle as well).
+    pub fn is_single(&self) -> bool {
+        self.press_mode() == PressMode::Single
+    }
+}
 impl Placement {
     pub fn new(x: f32, y: f32, size: f32) -> Self {
         Self {
@@ -346,6 +437,7 @@ impl Placement {
             passthrough: false,
             toggleable: false,
             swipeable: false,
+            single: false,
             shape: 0,
             icon_id: 0,
             width_ratio: 1.0,
@@ -537,6 +629,14 @@ pub struct Settings {
     /// Horizon PE: the slot width the bigger hotbar is asked for, in millimetres
     /// (`pocket::SLOT_MM_RANGE`): "Hotbar size" on the Touch page and in the Control Hub.
     pub hotbar_mm: f32,
+    /// Horizon PE: while a finger slides along the hotbar, the slot under it is shown again above
+    /// it, bigger, with its item (`draw_hotbar_pick`): "Hotbar magnifier" on the Touch page and
+    /// "Hotbar Magnifier" in the Control Hub. Off: nothing is drawn above the hotbar for it.
+    pub hotbar_magnifier: bool,
+    /// Horizon PE: the game's sound plays with the iPhone's silent switch on, beside other apps'
+    /// ("Play sound on silent", at the top of Options > Music & Sounds). Off: the switch silences
+    /// the game, as it always did.
+    pub sound_on_silent: bool,
     /// Horizon PE: a held Use button with a block in hand places only on the side its first
     /// block went on (`pocket::PlaceHold`). Off: on whatever side the crosshair is on.
     pub place_one_way: bool,
@@ -546,6 +646,13 @@ pub struct Settings {
     /// Horizon PE: and on servers that are not the player's own world too, where it can be
     /// taken for cheating. Off: only in their own worlds.
     pub hitbox_on_servers: bool,
+    /// Horizon PE: "Hold Attack speed" (`pocket::HOLD_RATE_RANGE`): on another's server a held
+    /// Attack hits this many times a second instead of waiting for the weapon to recharge (for
+    /// Hypixel, which keeps 1.8's fights). 0: it waits, "Cooldown".
+    pub hold_attack_rate: u32,
+    /// Horizon PE: "Bridge button" on the Touch page: the Bridge button is shown
+    /// (`Control::Bridge`). Off at first.
+    pub bridge_button: bool,
     pub gyroscope: bool,
     pub gyro_sensitivity: f32,
     pub attack_indicator_left: bool,
@@ -568,7 +675,11 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub avoid_cutout: bool,
     #[serde(deserialize_with = "deserialize_visibility")]
-    pub button_visibility: [u8; 14],
+    pub button_visibility: [u8; 20],
+    /// Horizon PE: the player placed the menu buttons (`Control::MenuButtons`) in this layout
+    /// (one flag for each of the three, as `layouts`): until then they stand where the game
+    /// draws them, whatever the GUI scale and the screen.
+    pub menu_buttons_placed: [bool; 3],
     pub horizontal_margin: f32,
     pub vertical_margin: f32,
     /// Which factory defaults this file has had (`DEFAULTS_REV`): older files get the newer
@@ -598,12 +709,15 @@ pub struct Settings {
     #[serde(default)]
     pub snap_to_grid: bool,
     #[serde(deserialize_with = "deserialize_layouts")]
-    pub layouts: [[Placement; 14]; 3],
+    pub layouts: [[Placement; 20]; 3],
 }
 /// The factory defaults' revision. 1: toggle sprint and inventory walk controls on.
 /// 3 (Horizon PE test builds only): Sneak's button was made a switch of its own, which fought
 /// the game's own toggle. 4: that is taken back.
 pub const DEFAULTS_REV: u32 = 4;
+/// How many custom buttons a layout keeps: its file reads no more (`Settings::sanitize`), and the
+/// editors' "Add" says so at this many.
+pub const MAX_CUSTOM_BUTTONS: usize = 32;
 fn default_profile_name() -> String {
     "default".into()
 }
@@ -631,7 +745,7 @@ fn default_res_scale() -> u32 {
 // Append new buttons without resetting a player's existing ten-button layout.
 fn deserialize_layouts<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<[[Placement; 14]; 3], D::Error> {
+) -> Result<[[Placement; 20]; 3], D::Error> {
     let rows = Vec::<Vec<Placement>>::deserialize(deserializer)?;
     // A file with more controls than this app has (another edition's, whose own controls come
     // after these) reads too: the ones this app has are kept as they were placed.
@@ -642,22 +756,43 @@ fn deserialize_layouts<'de, D: serde::Deserializer<'de>>(
     }
     let mut layouts = Settings::default().layouts;
     for (output, input) in layouts.iter_mut().zip(rows) {
+        let bridge_factory = output[Control::Bridge as usize];
         let known = input.len().min(output.len());
         output[..known].copy_from_slice(&input[..known]);
+        // Horizon PE: the Bridge button's first place (1.1.3's first test apps), over the Attack
+        // button, was in the way of looking around: one still exactly there was never placed by
+        // the player, and takes today's, in the top row. The rest of it is kept.
+        let bridge = &mut output[Control::Bridge as usize];
+        if bridge.center == [0.80, 0.45] && bridge.size == 0.105 {
+            bridge.center = bridge_factory.center;
+            bridge.size = bridge_factory.size;
+        }
+        // The Mods edition's first builds of 1.0.0 had the zoom button a little lower under the
+        // hub, on the Coordinates HUD, and then in the top row: one still exactly at either
+        // place was never placed by the player, and takes today's.
+        let zoom = &mut output[Control::Zoom as usize];
+        if (zoom.center == [0.035, 0.17] || zoom.center == [0.34, 0.055]) && zoom.size == 0.075 {
+            zoom.center = [0.0225, 0.135];
+        }
     }
     Ok(layouts)
 }
-fn deserialize_visibility<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 14], D::Error> {
+fn deserialize_visibility<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[u8; 20], D::Error> {
     let old = Vec::<u8>::deserialize(d)?;
     if old.len() < 12 {
         return Err(serde::de::Error::custom(
             "expected 12 or more visibility values",
         ));
     }
-    let mut values = [0; 14];
+    let mut values = [0; 20];
     let known = old.len().min(values.len());
     values[..known].copy_from_slice(&old[..known]);
     Ok(values)
+}
+/// Horizon PE: the layout's entry for the menu buttons (`Control::MenuButtons`) as the factory and
+/// "Reset" leave it: not a place on the screen, the mark of "not placed" (`sync_menu_buttons`).
+pub fn menu_buttons_default() -> Placement {
+    Placement::new(0.041, 0.047, 0.061)
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -676,6 +811,20 @@ impl Default for Settings {
             Placement::new(0.58, 0.055, 0.075),
             Placement::new(0.80, 0.96, 0.075),
             Placement::new(0.92, 0.36, 0.12),
+            // The microphone: the leftmost of the top row, a place left of the debug button.
+            Placement::new(0.38, 0.055, 0.075),
+            // Zoom: at the left edge, its left side in line with the hub button's, close
+            // under it and above the Coordinates HUD (58 GUI pixels down).
+            Placement::new(0.0225, 0.135, 0.075),
+            // The two waypoint buttons: the top row goes on to the right with them.
+            Placement::new(0.62, 0.055, 0.075),
+            Placement::new(0.66, 0.055, 0.075),
+            // The Bridge button: the top row's last, clear of where a thumb looks around
+            // (`TouchControls::placement` stands it next after the row's last button shown).
+            Placement::new(0.70, 0.055, 0.075),
+            // The menu buttons ("H" and "..."): where the game draws them until the player places
+            // them (`TouchControls::menu_buttons_placement`); this is only the entry's mark.
+            menu_buttons_default(),
         ];
         let mut layouts = [base; 3];
         layouts[2][Control::Sneak as usize] = Placement::new(0.13, 0.76, 0.10);
@@ -716,16 +865,20 @@ impl Default for Settings {
             mouse_buttons_pos: None,
             disable_game_animations: false,
             resolution_scale_percent: default_res_scale(),
-            virtual_mouse_sensitivity: 1.0,
+            virtual_mouse_sensitivity: 1.4,
             virtual_mouse_pointer_scale: default_pointer_scale(),
             crosshair_gestures: false,
             attack_button_look: true,
             hold_attack: true,
             big_hotbar: true,
             hotbar_mm: super::pocket::SLOT_MM,
+            hotbar_magnifier: true,
+            sound_on_silent: false,
             place_one_way: true,
             hitbox_scale: 1.0,
             hitbox_on_servers: false,
+            hold_attack_rate: 0,
+            bridge_button: false,
             gyroscope: false,
             gyro_sensitivity: 1.0,
             attack_indicator_left: true,
@@ -737,7 +890,8 @@ impl Default for Settings {
             ui_vibrate: false,
             show_control_hub: true,
             avoid_cutout: true,
-            button_visibility: [0; 14],
+            button_visibility: [0; 20],
+            menu_buttons_placed: [false; 3],
             horizontal_margin: 0.0,
             vertical_margin: 0.0,
             defaults_rev: DEFAULTS_REV,
@@ -813,10 +967,14 @@ impl Settings {
     pub fn load() -> Self {
         Self::load_from(std::path::Path::new("horizon-touch.json"))
     }
+    /// Horizon PE: a settings file read (read.rs).
+    fn parse_file(bytes: &[u8]) -> Option<Self> {
+        super::read::read(bytes).ok()
+    }
     pub fn load_from(path: &std::path::Path) -> Self {
         let mut s: Self = std::fs::read(path)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .and_then(|b| Self::parse_file(&b))
             .unwrap_or_default();
         // Settings saved before toggle sprint and inventory walk controls were on by default get
         // them on once; turned off afterwards, they stay off.
@@ -974,6 +1132,7 @@ impl Settings {
             super::pocket::SLOT_MM
         };
         self.hitbox_scale = super::wide_hits::clean(self.hitbox_scale);
+        self.hold_attack_rate = super::pocket::hold_rate(self.hold_attack_rate);
         self.dynamic_area_x = if self.dynamic_area_x.is_finite() {
             self.dynamic_area_x.clamp(0.0, 1.0)
         } else {
@@ -989,7 +1148,7 @@ impl Settings {
         } else {
             32.0
         };
-        self.custom_buttons.truncate(32);
+        self.custom_buttons.truncate(MAX_CUSTOM_BUTTONS);
         for button in &mut self.custom_buttons {
             if button.key.is_empty() {
                 button.key = "key.keyboard.unknown".into();
@@ -1112,7 +1271,7 @@ impl Settings {
         let needs_default = !default_path.is_file()
             || std::fs::read(&default_path)
                 .ok()
-                .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
+                .and_then(|b| Self::parse_file(&b))
                 .is_none_or(|s| s.control_style != style || s.preset_id != "default");
         if needs_default {
             let def = Self::default_for_style(style);
@@ -1142,7 +1301,7 @@ impl Settings {
                     continue;
                 }
                 if let Ok(bytes) = std::fs::read(entry.path())
-                    && let Ok(mut parsed) = serde_json::from_slice::<Self>(&bytes)
+                    && let Some(mut parsed) = Self::parse_file(&bytes)
                     && parsed.control_style == style
                 {
                     parsed.preset_id = clean.clone();
@@ -1155,6 +1314,81 @@ impl Settings {
                     }
                     parsed.sanitize();
                     let _ = parsed.save_to(&target);
+                }
+            }
+        }
+        // Horizon PE: a preset file whose name is not its id (a layout put in by hand as
+        // "My Layout.json") was listed under the id (`list_presets`) but loaded, saved and deleted
+        // under `<id>.json`, which was not there: it showed in the list and loaded the Default.
+        // Its file takes the id's name, and its own name stays as the preset's.
+        for entry in std::fs::read_dir(&sys_dir).into_iter().flatten().flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            let Some(stem) = fname.strip_suffix(".json") else {
+                continue;
+            };
+            let clean = Self::sanitize_profile_name(stem);
+            if clean == "default" || clean == stem {
+                continue;
+            }
+            let target = sys_dir.join(format!("{clean}.json"));
+            if target.exists() {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(entry.path())
+                && let Some(mut parsed) = Self::parse_file(&bytes)
+            {
+                if parsed.preset_name.trim().is_empty() || parsed.preset_name == "Default" {
+                    parsed.preset_name = stem.to_owned();
+                }
+                parsed.preset_id = clean.clone();
+                parsed.active_profile = clean;
+                parsed.sanitize();
+                if parsed.save_to(&target).is_ok() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+        // Horizon PE: a preset of this style put in the Controls folder itself, or in the other
+        // style's folder, moves to where this style looks: "I added a control to the Controls
+        // folder and it does not show in the game" (issue 43). A file of the other style stays
+        // for the other style's list.
+        let other = match style {
+            ControlStyle::Mcpe => ControlStyle::GoyControl,
+            ControlStyle::GoyControl => ControlStyle::Mcpe,
+        };
+        for dir in [
+            game_home.join("controls"),
+            Self::system_dir(game_home, other),
+        ] {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                let Some(stem) = fname.strip_suffix(".json") else {
+                    continue;
+                };
+                let clean = Self::sanitize_profile_name(stem);
+                let target = sys_dir.join(format!("{clean}.json"));
+                if clean == "default" || target.exists() {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(entry.path())
+                    && let Some(mut parsed) = Self::parse_file(&bytes)
+                    && parsed.control_style == style
+                {
+                    if parsed.preset_name.trim().is_empty() || parsed.preset_name == "Default" {
+                        parsed.preset_name = stem.to_owned();
+                    }
+                    parsed.preset_id = clean.clone();
+                    parsed.active_profile = clean;
+                    parsed.sanitize();
+                    if parsed.save_to(&target).is_ok() {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
                 }
             }
         }
@@ -1190,7 +1424,7 @@ impl Settings {
                 continue;
             }
             if let Ok(bytes) = std::fs::read(entry.path())
-                && let Ok(parsed) = serde_json::from_slice::<Self>(&bytes)
+                && let Some(parsed) = Self::parse_file(&bytes)
             {
                 let name =
                     if parsed.preset_name.trim().is_empty() || parsed.preset_name == "Default" {
@@ -1945,7 +2179,7 @@ impl Settings {
         self.control_style = style;
         match style {
             ControlStyle::Mcpe => {
-                self.button_visibility = [0; 14];
+                self.button_visibility = [0; 20];
                 self.custom_buttons.retain(|b| !b.layouts[0].use_goy_style);
             }
             ControlStyle::GoyControl => {
@@ -2089,12 +2323,23 @@ impl Settings {
         }
         match c {
             Control::Offhand => self.offhand_button,
+            Control::Bridge => self.bridge_button,
             Control::Shield => self.shield_button && !self.visible(Control::Use),
             Control::Attack | Control::Use => self.crosshair(),
             Control::Sprint => {
                 self.sprint_button && self.mode != Mode::Dpad && !self.sprint_with_joystick
             }
             _ => true,
+        }
+    }
+    /// Horizon PE: the Bridge button is wanted, by "Bridge button" on the Touch page or the
+    /// layout editor's list (which [`visible`](Self::visible) also hides under a style that
+    /// draws none of the built-in buttons).
+    pub fn bridge_wanted(&self) -> bool {
+        match self.button_visibility[Control::Bridge as usize] {
+            1 => true,
+            2 => false,
+            _ => self.bridge_button,
         }
     }
     pub fn slot(&self, c: Control) -> usize {
@@ -2114,6 +2359,25 @@ impl Settings {
             p.center[0] = 1.0 - p.center[0];
         }
         p
+    }
+    /// Horizon PE: `c` is the button in the middle of the D-pad (Sneak, or Jump when the two are
+    /// swapped), and it is still in the middle: the player has not placed it anywhere else.
+    pub fn in_dpad_middle(&self, c: Control) -> bool {
+        let row = &self.layouts[Mode::Dpad.index()];
+        self.mode == Mode::Dpad
+            && matches!(c, Control::Jump | Control::Sneak)
+            && self.slot(c) == Control::Sneak as usize
+            && row[Control::Sneak as usize].center == row[Control::Move as usize].center
+    }
+    /// Horizon PE: the D-pad has been moved from `before` (its saved place, as `placement` has it
+    /// unmirrored): the button in its middle goes with it, if it stood there.
+    pub fn follow_dpad(&mut self, before: [f32; 2]) {
+        let row = &mut self.layouts[Mode::Dpad.index()];
+        let dpad = row[Control::Move as usize].center;
+        let middle = &mut row[Control::Sneak as usize];
+        if middle.center == before {
+            middle.center = dpad;
+        }
     }
 }
 pub fn contains([x, y, w, h]: [f32; 4], p: [f32; 2]) -> bool {
@@ -2355,6 +2619,64 @@ mod tests {
         assert!(listed.contains(&"my-custom-pvp".to_owned()));
         let loaded = Settings::load_profile(&tmp, "my-custom-pvp");
         assert_eq!(loaded.active_profile, "my-custom-pvp");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Horizon PE: a layout put into `controls/<style>/` by hand under a name of its own ("My
+    /// Layout.json") is listed by its id and loads as itself, not as the Default.
+    #[test]
+    fn a_preset_put_in_by_hand_loads_under_the_name_it_is_listed_by() {
+        let tmp = std::env::temp_dir().join(format!("horizon-by-hand-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        Settings::ensure_system_storage(&tmp, ControlStyle::Mcpe);
+        let dir = tmp.join("controls/mcpe");
+        let mine = Settings {
+            button_scale: 1.4,
+            ..Settings::default()
+        };
+        mine.save_to(&dir.join("My Layout.json")).unwrap();
+        let listed = Settings::list_presets(&tmp, ControlStyle::Mcpe);
+        let found = listed.iter().find(|p| p.id == "my-layout").expect("listed");
+        assert_eq!(found.name, "My Layout");
+        let loaded = Settings::load_preset(&tmp, ControlStyle::Mcpe, "my-layout");
+        assert_eq!(loaded.button_scale, 1.4, "its own layout, not the Default");
+        assert!(dir.join("my-layout.json").is_file());
+        assert!(!dir.join("My Layout.json").exists());
+        // A second listing keeps one of it.
+        let again = Settings::list_presets(&tmp, ControlStyle::Mcpe);
+        assert_eq!(again.iter().filter(|p| p.id == "my-layout").count(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Issue 43: a layout put in the Controls folder, or sent by an app that writes a
+    /// byte-order mark, showed nowhere.
+    #[test]
+    fn a_preset_in_the_controls_folder_or_with_a_byte_order_mark_is_listed() {
+        let tmp = std::env::temp_dir().join(format!("horizon-misplaced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let goy = Settings {
+            control_style: ControlStyle::GoyControl,
+            button_scale: 1.3,
+            ..Settings::default()
+        };
+        // In the Controls folder itself, and in the other style's folder.
+        goy.save_to(&tmp.join("controls/Pad Layout.json")).unwrap();
+        goy.save_to(&tmp.join("controls/mcpe/Strayed.json"))
+            .unwrap();
+        // With a byte-order mark, as Notepad writes it.
+        let mut marked = b"\xEF\xBB\xBF".to_vec();
+        marked.extend(serde_json::to_vec(&goy).unwrap());
+        std::fs::create_dir_all(tmp.join("controls/goycontrol")).unwrap();
+        std::fs::write(tmp.join("controls/goycontrol/Marked.json"), marked).unwrap();
+        let listed = Settings::list_presets(&tmp, ControlStyle::GoyControl);
+        for id in ["pad-layout", "strayed", "marked"] {
+            assert!(listed.iter().any(|p| p.id == id), "{id}: {listed:?}");
+        }
+        let loaded = Settings::load_preset(&tmp, ControlStyle::GoyControl, "pad-layout");
+        assert_eq!(loaded.button_scale, 1.3);
+        // The other style's list is not given them.
+        let mcpe = Settings::list_presets(&tmp, ControlStyle::Mcpe);
+        assert!(mcpe.iter().all(|p| p.id == "default"), "{mcpe:?}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

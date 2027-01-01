@@ -1753,7 +1753,9 @@ struct Game<'a> {
     /// The offer of the Starling folder in shared storage (game/files_offer.rs).
     #[cfg(target_os = "android")]
     files_offer: files_offer::FilesOffer,
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    /// The mods' keys a touch button or a controller holds (game/mod_keys.rs).
+    mod_keys: mod_keys::ModKeys,
+    #[cfg(target_os = "android")]
     update_offer: update_offer::UpdateOffer,
     #[cfg(target_os = "android")]
     native_builds: native_builds::NativeBuilds,
@@ -1870,6 +1872,14 @@ struct Game<'a> {
     /// The open world is shared behind an invite code (game/network/friends.rs).
     #[cfg(feature = "friends")]
     friends: Option<friends::Sharing>,
+    /// A shared world this window plays, hosts or waits on (game/shared_worlds.rs).
+    shared: Option<shared_worlds::Shared>,
+    /// Voice chat in a shared world (`game/voice.rs`).
+    voice: voice::Voice,
+    /// A shared world's server thread: its checkpoints and its freeze (game/shared_worlds.rs).
+    shared_host: Option<std::sync::Arc<horizon_shared_worlds::session::Hosting>>,
+    /// A shared world's server thread: guests' messages for the window.
+    shared_inbox: Option<shared_worlds::Inbox>,
     /// The Social Interactions screen and the players whose chat is hidden (game/network/social.rs).
     social: social::Social,
     world_options: Option<lan_screen::WorldOptions>,
@@ -4675,13 +4685,34 @@ impl Game<'_> {
         // MinecraftServer.tickServer's countdown, then autoSave: three
         // hundred seconds of ticks at the rate the server runs at now.
         self.ticks_until_autosave -= 1;
+        // A shared world's owner chose another pace for its backups: the wait under way is
+        // worked out again (never longer than what is left of the new one).
+        if self
+            .shared_host
+            .as_ref()
+            .is_some_and(|hosting| hosting.backup_every_changed())
+        {
+            self.ticks_until_autosave = self.next_autosave_interval();
+        }
         self.autosaving = self.ticks_until_autosave <= 0;
         if let Some(serving) = &self.serving {
             serving.set_saving(self.autosaving);
         }
         if self.autosaving {
-            span("autosave", || self.save_game_with(false))?;
-            self.ticks_until_autosave = self.next_autosave_interval();
+            // A shared world's host takes a checkpoint instead: saved, copied and uploaded.
+            let soon = match self.shared_host.clone() {
+                Some(hosting) => !self.shared_checkpoint(&hosting)?,
+                None => {
+                    span("autosave", || self.save_game_with(false))?;
+                    false
+                }
+            };
+            // A checkpoint put off is tried again in ten seconds.
+            self.ticks_until_autosave = if soon {
+                200
+            } else {
+                self.next_autosave_interval()
+            };
             if let Some(serving) = &self.serving {
                 serving.set_saving(false);
             }
@@ -4922,14 +4953,16 @@ impl Game<'_> {
         self.draw_native_builds(batch);
     }
     // iOS: the catalog, as on Android, and the prompt of a newer release of this app's edition
-    // (game/update_offer.rs). Its game folder needs no offer (the Files app shows it), and it
+    // (game/pocket/updates.rs). Its game folder needs no offer (the Files app shows it), and it
     // runs no code built elsewhere (no native builds).
     #[cfg(target_os = "ios")]
     fn draw_phone_offers(&mut self, batch: &mut HudBatch) {
         // What this release brought, once; under the offer of a newer one.
         self.draw_whats_new(batch);
-        self.draw_update_offer(batch);
+        self.draw_updates(batch);
         self.draw_catalog(batch);
+        // Horizon PE: the virtual mouse's pointer, over them.
+        self.draw_pointer_over_cards(batch);
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn draw_phone_offers(&mut self, _batch: &mut HudBatch) {}
@@ -5034,10 +5067,7 @@ impl Game<'_> {
                 self.draw_debug_options(&mut batch);
             }
             self.draw_screen_with_post_hook(&mut batch);
-            self.draw_toasts(&mut batch, false);
-            self.draw_tutorial_toasts(&mut batch, false);
-            self.draw_pack_toasts(&mut batch, false);
-            self.draw_music_toast(&mut batch, false);
+            self.draw_toast_stack(&mut batch, false);
             menus.finish(&mut batch);
             return batch;
         }
@@ -5060,18 +5090,15 @@ impl Game<'_> {
             self.draw_title_player(&mut batch);
             // Horizon PE: the title's Catalog button, on iOS (own_skin.rs).
             self.draw_title_catalog(&mut batch);
-            // Horizon PE: and the button that shows this release's notes again (whats_new.rs).
+            // Horizon PE: and What's New and Updates above it (whats_new.rs, updates.rs).
             #[cfg(target_os = "ios")]
-            self.draw_title_whats_new(&mut batch);
+            self.draw_title_notes_and_updates(&mut batch);
             self.draw_build_badge(&mut batch);
             // ScreenEvent.Render.Post over the title's own screens: a mod draws
             // over them here (a pack browser over Create New World, say), and the
             // toasts still come after, as over any screen.
             self.draw_title_screen_with_post_hook(&mut batch);
-            self.draw_toasts(&mut batch, false);
-            self.draw_tutorial_toasts(&mut batch, false);
-            self.draw_pack_toasts(&mut batch, false);
-            self.draw_music_toast(&mut batch, false);
+            self.draw_toast_stack(&mut batch, false);
             menus.finish(&mut batch);
             return batch;
         }
@@ -5080,8 +5107,10 @@ impl Game<'_> {
         // The ToastManager draws over every screen: a server's packs
         // download while the connection screen shows.
         if self.remote_overlay(&mut batch) {
-            self.draw_pack_toasts(&mut batch, false);
-            self.draw_music_toast(&mut batch, false);
+            self.raised_layer(horizon_client::raised::TOASTS, &mut batch, |g, batch| {
+                g.draw_pack_toasts(batch, false);
+                g.draw_music_toast(batch, false);
+            });
             menus.finish(&mut batch);
             return batch;
         }
@@ -5134,6 +5163,8 @@ impl Game<'_> {
         let hotbar_lift = hud_room::hotbar_lift(hotbar_zoom);
         batch.height -= hotbar_lift;
         let (w, h) = (batch.width, batch.height);
+        // Horizon PE: Raised's editor measures what each layer draws in this area.
+        self.raised_note_area(margins, [w, h]);
         let (wi, hi) = (w as i32, h as i32);
         self.ui.room = self.hud_room(w, h, show_hud);
         if show_hud {
@@ -5157,12 +5188,14 @@ impl Game<'_> {
                         offhand_pop: (f32::from(g.hotbar_pop[9]) - partial).max(0.0),
                         attack: (indicator == 2).then_some(strength),
                     };
-                    let draws = hud_layout::hotbar_with_attack_side(
+                    let mut draws = hud_layout::hotbar_with_attack_side(
                         wi,
                         hi,
                         &inputs,
                         MOBILE_PLATFORM.then_some(g.settings.touch.attack_indicator_left),
                     );
+                    // Horizon PE: Raised's selection indicator.
+                    g.raised_mend_hotbar(&mut draws);
                     hud_layout::paint(batch, &g.gui.atlas, &draws);
                     for d in &draws {
                         if let hud_layout::GuiDraw::Item { slot, x, y, .. } = *d {
@@ -5360,6 +5393,7 @@ impl Game<'_> {
             batch.text(atlas, text, (w - tw) / 2.0, h - 59.0, u32::MAX, true);
         }
         // The chat screen draws the focused chat itself; F1 hides the rest.
+        let mut tab_list_drawn = false;
         if self.screen == Screen::Chat {
             // The mod layers under the chat stay under the focused chat.
             self.draw_mod_gui_layers(Some("minecraft:chat"), &mut batch);
@@ -5367,9 +5401,16 @@ impl Game<'_> {
             if !self.overlay_holds_view() {
                 self.gui_layer("minecraft:chat", &mut batch, |g, batch| g.draw_chat(batch));
             }
-            self.gui_layer("minecraft:tab_list", &mut batch, |g, batch| {
-                g.draw_tab_list(batch);
-            });
+            tab_list_drawn = self
+                .gui_layer("minecraft:tab_list", &mut batch, |g, batch| {
+                    g.draw_tab_list(batch);
+                })
+                .is_some();
+        }
+        // The player list's layer polls the skins as it draws. A frame without it (the chat
+        // screen, F1, a mod hiding the layer) polls them here, so skins keep coming.
+        if !tab_list_drawn {
+            self.poll_skins_without_tab_list();
         }
         // The mod layers above the last vanilla layer drawn.
         self.draw_mod_gui_layers(None, &mut batch);
@@ -9694,6 +9735,9 @@ impl Game<'_> {
                         if self.screen == Screen::WorldOptions {
                             self.world_options_drag();
                         }
+                        if self.screen == Screen::Friends {
+                            self.voice_page_drag();
+                        }
                         if self.screen == Screen::Creative {
                             let (_, oy) = Self::creative_origin(&b);
                             self.creative_screen.drag_scrollbar(self.cursor.1 - oy);
@@ -10143,6 +10187,8 @@ impl Game<'_> {
                         Screen::Friends if pressed && button == MouseButton::Left => {
                             self.friends_screen_click()
                         }
+                        // A slider of voice chat's page let go.
+                        Screen::Friends if button == MouseButton::Left => self.voice_page_release(),
                         Screen::Social if pressed && button == MouseButton::Left => {
                             self.social_click()
                         }
@@ -11332,7 +11378,8 @@ impl<'a> Game<'a> {
             imports: Default::default(),
             #[cfg(target_os = "android")]
             files_offer: Default::default(),
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            mod_keys: Default::default(),
+            #[cfg(target_os = "android")]
             update_offer: Default::default(),
             #[cfg(any(target_os = "android", target_os = "ios"))]
             native_builds: Default::default(),
@@ -11387,6 +11434,10 @@ impl<'a> Game<'a> {
             game_tests: game_tests::GameTests::default(),
             #[cfg(feature = "friends")]
             friends: None,
+            shared: None,
+            voice: voice::Voice::new(),
+            shared_host: None,
+            shared_inbox: None,
             social: Default::default(),
             debug_keys: Default::default(),
             debug_charts: Default::default(),
@@ -11627,11 +11678,8 @@ pub(crate) fn run_with(
     // came without them (prepared on a computer, or no network then): drawn from the next start,
     // or this one's if they come before its GUI atlas.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    if options.execution_role.is_client()
-        && vanilla_root.join("horizon-resources.json").is_file()
-        && let Err(e) = horizon_client::android_control_assets::fetch(&vanilla_root, |_, _| {})
-    {
-        log::warn!("Original Android control textures: {e}");
+    if options.execution_role.is_client() && vanilla_root.join("horizon-resources.json").is_file() {
+        horizon_client::android_control_assets::fetch_at_start(&vanilla_root);
     }
     if options.execution_role.is_client() && !horizon_client::bedrock_touch::present(&vanilla_root)
     {

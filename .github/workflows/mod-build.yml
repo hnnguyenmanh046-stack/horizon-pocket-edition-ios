@@ -57,6 +57,7 @@ jobs:
       key: ${{ steps.request.outputs.key }}
       mods: ${{ steps.request.outputs.mods }}
       built_in: ${{ steps.request.outputs.built_in }}
+      older_mods: ${{ steps.request.outputs.older_mods }}
       done: ${{ steps.request.outputs.done }}
     steps:
       - uses: actions/checkout@v4
@@ -93,8 +94,29 @@ jobs:
             python3 tools/mod_build_key.py "$TAG" "$MODS" > request.txt
           fi
           key=$(head -n 1 request.txt)
+          # The older-format mods among them (packaging/ios/older-mods.json, the release's own list)
+          # are applied to the source with the edition's own, the rest are the catalog's.
+          python3 - request.txt <<'PY' > split.txt
+          import json, os, sys
+          listed = {}
+          if os.path.exists('packaging/ios/older-mods.json'):
+              listed = json.load(open('packaging/ios/older-mods.json', encoding='utf-8'))['mods']
+          older, catalog = [], []
+          for line in open(sys.argv[1], encoding='utf-8').read().splitlines()[1:]:
+              mod, version = line.split(' ', 1)
+              if mod in listed:
+                  if listed[mod]['version'] != version:
+                      sys.exit(f"::error::this release builds {mod} {listed[mod]['version']}, not {version}")
+                  older.append(mod)
+              else:
+                  catalog.append(f'{mod} {version}')
+          print(' '.join(older))
+          print('\n'.join(catalog))
+          PY
+          older=$(head -n 1 split.txt)
+          tail -n +2 split.txt | grep . > catalog-asked.txt || true
           # The mods as the key has them: sorted, one version an id.
-          mods=$(tail -n +2 request.txt | sed 's/ /@/' | paste -sd, -)
+          mods=$(sed 's/ /@/' catalog-asked.txt | paste -sd, -)
           # The catalog has each of them, as native mods a build can take (their files are fetched
           # and read by the build itself; here only the catalog's list).
           # Horizon's registry, else this port's copy of its index (packaging/ios/registry).
@@ -111,12 +133,22 @@ jobs:
           if version not in [v.get("version") for v in projects[mod].get("versions", [])]:
               sys.exit(f"::error::the catalog has no {mod} {version}")
           PY
-          done < <(tail -n +2 request.txt)
-          # The mods this edition is always built with (the Mods edition's), in the old format.
+          done < catalog-asked.txt
+          # The mods this edition is always built with (the Mods edition's), in the old format,
+          # and the player's older-format mods with them.
           built_in=""
           if [ -f native-mods/built-in.txt ]; then
             built_in=$(grep -v '^#' native-mods/built-in.txt | tr -s ' \n' ' ' | sed 's/^ *//; s/ *$//')
           fi
+          # The player's older mods: applied with them (ios.yml `mods`), and named apart
+          # (`older_mods`), so the app lists them as the player's.
+          older_mods=""
+          for mod in $older; do
+            case " $built_in " in
+              *" $mod "*) ;;
+              *) older_mods="${older_mods:+$older_mods }$mod"; built_in="${built_in:+$built_in }$mod" ;;
+            esac
+          done
           # Built already and still kept: nothing to do (the same request, asked again). The
           # workflow's own test builds every time.
           done=false
@@ -129,9 +161,10 @@ jobs:
             echo "key=$key"
             echo "mods=$mods"
             echo "built_in=$built_in"
+            echo "older_mods=$older_mods"
             echo "done=$done"
           } >> "$GITHUB_OUTPUT"
-          echo "::notice::build $key of $TAG with $mods${built_in:+ (and $built_in)}"
+          echo "::notice::build $key of $TAG with ${mods:-no catalog mod}${older_mods:+, older mods $older_mods}${built_in:+ (and $built_in)}"
 
   build:
     name: Build the app
@@ -145,6 +178,7 @@ jobs:
     with:
       deliver: true
       mods: ${{ needs.check.outputs.built_in }}
+      older_mods: ${{ needs.check.outputs.older_mods }}
       catalog_mods: ${{ needs.check.outputs.mods }}
       artifact: mod-build-${{ needs.check.outputs.key }}
       # The longest GitHub keeps a build's file: the same mods asked for again within that time

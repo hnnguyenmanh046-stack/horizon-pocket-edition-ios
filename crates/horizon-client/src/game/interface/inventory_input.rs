@@ -402,7 +402,9 @@ impl Game<'_> {
         }
     }
     /// The open screen's window (`leftPos`, `topPos`, `imageWidth`, `imageHeight`): the touch
-    /// slots' and the mods' name for `container_image`.
+    /// slots' and the mods' name for `container_image`. (Its one caller placed a picked slot's
+    /// tooltip by the window; this edition puts that beside the slot: starling/touch/slots.rs.)
+    #[allow(dead_code)]
     pub(super) fn window_image(&self, batch: &HudBatch) -> horizon_client::container_screen::Image {
         self.container_image(batch)
     }

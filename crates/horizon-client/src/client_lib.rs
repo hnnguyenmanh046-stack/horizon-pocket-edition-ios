@@ -24,24 +24,24 @@ mod test_log;
 #[cfg(test)]
 mod test_resources;
 pub use horizon_client_render::{
-    assets, atlas_sources, audio, auth, autotune, ban_notice, bidi, biome, block_edit,
-    block_entities, block_entity_anim, block_entity_render, block_sprites, block_states, bluemap,
-    bluemap_detect, border_render, breaking, brewing, camera, chat, chunk, chunk_map, cit,
-    cit_armor, cit_assets, cit_glint, client_resources, clouds, collisions, command_block,
-    containers, controller_ui, crash, custom_sky, datapack, dynamic_light, dynamic_resolution,
-    effects, elyby, environment, extras, fast_hash, fluid_models, fluid_render, fog, font, gfx,
-    gpu_drivers, graphics, graphics_style, graphics_ui, hdr_calibration, hud, hud_kit, hud_layout,
-    hud_overlays, inventory_effects, java_text, jigsaw_block, json_folder, level_loading, light,
-    lod, logging, mark_sprite, menu_blur, menu_style, mesher, minimap, mipmap, mod_browser,
-    mod_chunk_tickets, mod_list, mod_pipelines, model_library, models, mods_screen, monitor,
-    multiline_edit, native_emissive, offline_name, options_file, options_fixes, options_ui,
-    overlay, own_buttons, own_skin, pack_browser, pack_formats, pack_hooks, pack_palette,
-    pack_screen, packs, pad_cursor, pad_glyph, par, particles, poi_sections,
-    polytone_creative_tabs, polytone_post, post_chain, potent_sulfur, preedit, providers, pvp,
-    pvp_hud, random_source, resource_source, screen_draw, screen_effects, sculk, section_mask,
-    server_terrain, settings, shader_options, shader_pack_list, signs, skins, social, sound_engine,
-    sound_events, sound_preview, spans, split_layout, split_map, split_profiles, sprites,
-    streaming, structure_block, system_stats, tab_list, terrain_model, test_block,
+    assets, atlas_sources, audio, audio_capture, auth, autotune, ban_notice, bidi, biome,
+    block_edit, block_entities, block_entity_anim, block_entity_render, block_sprites,
+    block_states, bluemap, bluemap_detect, border_render, breaking, brewing, camera, chat, chunk,
+    chunk_map, cit, cit_armor, cit_assets, cit_glint, client_resources, clouds, collisions,
+    command_block, containers, controller_ui, crash, custom_sky, datapack, dynamic_light,
+    dynamic_resolution, effects, elyby, environment, extras, fast_hash, fluid_models, fluid_render,
+    fog, font, gfx, gpu_drivers, graphics, graphics_style, graphics_ui, hdr_calibration, hud,
+    hud_kit, hud_layout, hud_overlays, inventory_effects, java_text, jigsaw_block, json_folder,
+    level_loading, light, lod, logging, mark_sprite, menu_blur, menu_style, mesher, minimap,
+    mipmap, mod_browser, mod_chunk_tickets, mod_list, mod_pipelines, model_library, models,
+    mods_screen, monitor, multiline_edit, native_emissive, offline_name, options_file,
+    options_fixes, options_ui, overlay, own_buttons, own_skin, pack_browser, pack_formats,
+    pack_hooks, pack_palette, pack_screen, packs, pad_cursor, pad_glyph, par, particles,
+    poi_sections, polytone_creative_tabs, polytone_post, post_chain, potent_sulfur, preedit,
+    providers, pvp, pvp_hud, random_source, resource_source, screen_draw, screen_effects, sculk,
+    section_mask, server_terrain, settings, shader_options, shader_pack_list, signs, skins, social,
+    sound_engine, sound_events, sound_preview, spans, split_layout, split_map, split_profiles,
+    sprites, streaming, structure_block, system_stats, tab_list, terrain_model, test_block,
     test_instance_block, testgen, title_edition, trims, ui, vault, weather, widgets, world,
     worldborder, zip,
 };
@@ -50,7 +50,7 @@ pub mod attribute_updates;
 pub mod auto_jump;
 pub mod banner;
 pub mod bedrock_touch;
-pub use horizon_client_render::{android_controls, android_display, keypad};
+pub use horizon_client_render::{android_controls, android_display, keypad, raised};
 pub mod android_control_assets;
 pub mod android_control_keyboard;
 pub mod android_control_text;
@@ -64,6 +64,8 @@ pub mod block_transform;
 pub mod boss_overlay;
 pub mod breathing;
 pub mod catalog_page;
+pub mod catalog_shelves;
+pub mod catalog_view;
 pub mod cauldron;
 pub mod chunk_io;
 pub mod client_perf;
@@ -147,6 +149,8 @@ pub mod neoforge_mob_maps;
 pub mod net;
 pub mod nether_portal;
 pub mod no_resources;
+// Horizon PE: an older-format mod's settings, kept as files (game/starling/native_compat.rs).
+pub mod old_mod_settings;
 pub mod old_world;
 pub mod osk;
 pub mod patrol;
@@ -184,12 +188,16 @@ pub mod social_screen;
 pub mod starling_mod_api;
 pub mod starling_releases;
 pub mod starling_store;
+pub mod voice_net;
+pub mod voice_screen;
 pub mod world_geometry;
 pub use horizon_server_files as server;
 pub mod controller_notice;
 pub mod server_packs;
 pub mod server_perf;
 pub mod shadows;
+pub mod shared_screen;
+pub mod shared_worlds;
 pub mod spear;
 pub mod spectator_menu;
 pub mod splashes;
@@ -210,6 +218,10 @@ pub mod ticket_levels;
 pub mod title;
 pub mod toasts;
 pub mod touch;
+// Horizon PE: the keys the touch buttons hold for the mods (game/pocket/touch_mod_keys.rs).
+pub mod touch_mod_keys;
+// Horizon PE: what takes an iPhone keyboard's characters first (game/runtime/control.rs).
+pub mod typed_text;
 pub mod ui_theme;
 pub mod vanillagen;
 pub mod viewed_levels_net;
@@ -219,6 +231,10 @@ pub mod voxel_occlusion;
 pub use voxel_occlusion as entity_culling;
 // Horizon PE: a release's notes, shown once (game/pocket/whats_new.rs).
 pub mod whats_new;
+// Horizon PE: the update card on iOS (game/pocket/updates.rs), and what it hands to which app.
+pub mod store_links;
+pub mod update_card;
+pub mod update_card_view;
 pub mod win_screen;
 pub mod world_primitives;
 pub mod world_spawn;

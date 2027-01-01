@@ -4,6 +4,8 @@
 //! loop, which is the one winit runs, so reading a pad is reading properties: no event queue to drain.
 //! Elsewhere the functions report no controllers.
 
+pub mod voice;
+
 /// One controller iOS has paired.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Controller {
@@ -228,7 +230,8 @@ mod uikit {
         encode::{Encode, Encoding},
         msg_send,
         rc::Retained,
-        runtime::AnyObject,
+        runtime::{AnyObject, Bool},
+        sel,
     };
     use objc2_foundation::NSString;
     use std::ffi::c_void;
@@ -327,6 +330,13 @@ mod uikit {
         static NSRunLoopCommonModes: *mut AnyObject;
     }
 
+    thread_local! {
+        /// The display link `request_high_frame_rate` made and the screen's highest rate:
+        /// `prefer_frame_rate` asks it for another, `display_frame_rate` reads its own.
+        static LINK: std::cell::RefCell<Option<(Retained<AnyObject>, f32)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     /// Asks Core Animation for the screen's highest frame rate, once, for the whole run: a
     /// display link whose preferred frame rate range is the screen's maximum. Without one in
     /// the app an iPhone with a 120 Hz screen shows it at 60 whatever the game draws
@@ -365,8 +375,54 @@ mod uikit {
             let run_loop: Option<Retained<AnyObject>> = msg_send![class!(NSRunLoop), mainRunLoop];
             let run_loop = run_loop?;
             let _: () = msg_send![&*link, addToRunLoop: &*run_loop, forMode: NSRunLoopCommonModes];
+            LINK.with(|slot| *slot.borrow_mut() = Some((link, rate)));
             Some(max.max(60) as i64)
         }
+    }
+
+    /// Asks the display link for `rate` frames a second instead, the screen's highest at
+    /// most: a ProMotion screen refreshes at it, or at the nearest rate above it that it has.
+    /// False before `request_high_frame_rate` made the link, or off the main thread.
+    pub fn prefer_frame_rate(rate: f32) -> bool {
+        if MainThreadMarker::new().is_none() || !rate.is_finite() {
+            return false;
+        }
+        LINK.with(|slot| {
+            let slot = slot.borrow();
+            let Some((link, max)) = slot.as_ref() else {
+                return false;
+            };
+            let rate = rate.clamp(1.0, *max);
+            // Never below the rate: the cap is a most, and a screen slower than it would be
+            // a lower cap.
+            let range = FrameRateRange {
+                minimum: rate,
+                maximum: *max,
+                preferred: rate,
+            };
+            // SAFETY: the live display link's documented setter with the struct it takes, on
+            // the main thread.
+            unsafe {
+                let _: () = msg_send![&**link, setPreferredFrameRateRange: range];
+            }
+            true
+        })
+    }
+
+    /// The display link's rate as it runs, frames a second: the time from its last refresh to
+    /// its next. `None` before it has run once, without one, or off the main thread.
+    pub fn display_frame_rate() -> Option<f64> {
+        MainThreadMarker::new()?;
+        LINK.with(|slot| {
+            let slot = slot.borrow();
+            let (link, _) = slot.as_ref()?;
+            // SAFETY: a `CFTimeInterval` property of the live display link, on the main thread.
+            let at: f64 = unsafe { msg_send![&**link, timestamp] };
+            // SAFETY: as above.
+            let next: f64 = unsafe { msg_send![&**link, targetTimestamp] };
+            let period = next - at;
+            (period > 0.001 && period < 1.0).then(|| 1.0 / period)
+        })
     }
 
     pub fn screen_scale() -> Option<f64> {
@@ -455,30 +511,63 @@ mod uikit {
         }
     }
 
+    fn ns_url(url: &str) -> Option<Retained<AnyObject>> {
+        let text = NSString::from_str(url);
+        // SAFETY: a Foundation call with a live string; nil for what is no address.
+        unsafe { msg_send![class!(NSURL), URLWithString: &*text] }
+    }
+
     pub fn open_url(url: &str) -> bool {
-        let Some(app) = application() else {
+        open_app(url, Box::new(|_| {}))
+    }
+
+    pub fn open_app(url: &str, opened: Box<dyn FnOnce(bool)>) -> bool {
+        let (Some(app), Some(url)) = (application(), ns_url(url)) else {
             return false;
         };
-        let text = NSString::from_str(url);
-        // SAFETY: main-thread UIKit calls with live objects; openURL accepts a nil completion.
+        let opened = std::cell::Cell::new(Some(opened));
+        let handler = block2::RcBlock::new(move |ok: Bool| {
+            if let Some(opened) = opened.take() {
+                opened(ok.as_bool());
+            }
+        });
+        // SAFETY: main-thread UIKit calls with live objects; UIKit copies the handler, and calls
+        // it on the main thread.
         unsafe {
-            let url: Option<Retained<AnyObject>> = msg_send![class!(NSURL), URLWithString: &*text];
-            let Some(url) = url else {
-                return false;
-            };
             let options: Option<Retained<AnyObject>> = msg_send![class!(NSDictionary), dictionary];
             let Some(options) = options else {
                 return false;
             };
-            let completion: *const c_void = std::ptr::null();
             let _: () = msg_send![
                 &*app,
                 openURL: &*url,
                 options: &*options,
-                completionHandler: completion
+                completionHandler: &*handler
             ];
         }
         true
+    }
+
+    pub fn can_open(url: &str) -> bool {
+        let (Some(app), Some(url)) = (application(), ns_url(url)) else {
+            return false;
+        };
+        // SAFETY: a main-thread UIKit call with live objects.
+        unsafe { msg_send![&*app, canOpenURL: &*url] }
+    }
+
+    pub fn live_container_scheme() -> Option<String> {
+        // SAFETY: LiveContainer adds this method to NSUserDefaults, which gives an NSString; it is
+        // asked only where the class says it answers it.
+        unsafe {
+            let class = class!(NSUserDefaults);
+            let answers: bool = msg_send![class, respondsToSelector: sel!(lcAppUrlScheme)];
+            if !answers {
+                return None;
+            }
+            let scheme: Option<Retained<NSString>> = msg_send![class, lcAppUrlScheme];
+            scheme.map(|s| s.to_string())
+        }
     }
 
     #[link(name = "UIKit", kind = "framework")]
@@ -916,6 +1005,28 @@ pub fn request_high_frame_rate() -> Option<i64> {
     None
 }
 
+/// Asks iOS to show the game at `rate` frames a second (the screen's highest at most), once
+/// `request_high_frame_rate` has asked for the highest: false before that, off the main thread
+/// or iOS.
+pub fn prefer_frame_rate(rate: f32) -> bool {
+    #[cfg(target_os = "ios")]
+    return uikit::prefer_frame_rate(rate);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = rate;
+        false
+    }
+}
+
+/// The rate iOS shows the game at now, frames a second: `None` before it is known, off the
+/// main thread or iOS.
+pub fn display_frame_rate() -> Option<f64> {
+    #[cfg(target_os = "ios")]
+    return uikit::display_frame_rate();
+    #[cfg(not(target_os = "ios"))]
+    None
+}
+
 /// UIKit's screen scale: points to pixels at full resolution. `None` off the main thread or iOS.
 pub fn screen_scale() -> Option<f64> {
     #[cfg(target_os = "ios")]
@@ -979,6 +1090,39 @@ pub fn open_url(url: &str) -> bool {
         let _ = url;
         false
     }
+}
+
+/// Open `url` in the app it belongs to, and tell `opened` whether iOS did, on the main thread and
+/// maybe before this returns: false when no app on the phone takes it, or the player said no.
+/// False, and `opened` never told, when it could not be asked (off the main thread, no address).
+pub fn open_app(url: &str, opened: Box<dyn FnOnce(bool)>) -> bool {
+    #[cfg(target_os = "ios")]
+    return uikit::open_app(url, opened);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (url, opened);
+        false
+    }
+}
+
+/// Whether an app on the phone takes `url`: only for the schemes the Info.plist names
+/// (`LSApplicationQueriesSchemes`), and only on the main thread.
+pub fn can_open(url: &str) -> bool {
+    #[cfg(target_os = "ios")]
+    return uikit::can_open(url);
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = url;
+        false
+    }
+}
+
+/// The URL scheme of the LiveContainer the app runs in, where one says so.
+pub fn live_container_scheme() -> Option<String> {
+    #[cfg(target_os = "ios")]
+    return uikit::live_container_scheme();
+    #[cfg(not(target_os = "ios"))]
+    None
 }
 
 /// Add the image at `path` to the photo library (asking for permission the first time).
