@@ -91,6 +91,8 @@ fn real_mods_in_a_scripted_session() {
         health: 20.0,
         food: 20,
         saturation: 5.0,
+        exhaustion: 0.0,
+        selected: 0,
         permission: 4,
         sneaking: false,
         input: 0,
