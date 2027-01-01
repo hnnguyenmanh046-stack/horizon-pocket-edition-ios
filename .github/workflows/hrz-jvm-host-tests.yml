@@ -19,7 +19,7 @@ on:
   # workflow_dispatch needs the file on the default branch; push lets the arena
   # branch run the matrix before anything merges.
   push:
-    branches: [arena/7347e79a-horizon-pocket-edition-ios]
+    branches: [arena/7347e79a-horizon-pocket-edition-ios, arena/8425a5e3-horizon-pocket-edition-ios]
     paths:
       - '.github/workflows/hrz-jvm-host-tests.yml'
       - 'crates/horizon-jvm/**'
