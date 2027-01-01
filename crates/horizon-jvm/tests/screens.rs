@@ -121,6 +121,29 @@ fn texts(frame: &str) -> Vec<TextOp> {
     out
 }
 
+/// The frame's drawn extent (its background blit): click points outside it are on
+/// scrolled-off content a headless click cannot reach either.
+fn frame_bounds(frame: &str) -> (f64, f64) {
+    let Ok(serde_json::Value::Array(ops)) = serde_json::from_str::<serde_json::Value>(frame) else {
+        return (0.0, 0.0);
+    };
+    let (mut w, mut h) = (0.0f64, 0.0f64);
+    for op in &ops {
+        let Some(o) = op.as_object() else {
+            continue;
+        };
+        if let (Some(x1), Some(y1)) = (
+            o.get("x1").and_then(|v| v.as_f64()),
+            o.get("y1").and_then(|v| v.as_f64()),
+        ) {
+            let (bx, by) = posed(o, x1, y1);
+            w = w.max(bx);
+            h = h.max(by);
+        }
+    }
+    (w, h)
+}
+
 fn is_toggle(text: &str) -> bool {
     matches!(
         text.trim().to_ascii_lowercase().as_str(),
@@ -302,8 +325,12 @@ fn mod_settings_screens_open_click_and_persist() {
         };
         println!("== SCREEN {id} screen opened");
         dump(&format!("{id} frame 1"), &frame);
-        let Some(toggle) = texts(&frame).into_iter().find(|t| is_toggle(&t.text)) else {
-            let head: String = frame.chars().take(3000).collect();
+        let (bw, bh) = frame_bounds(&frame);
+        let Some(toggle) = texts(&frame)
+            .into_iter()
+            .find(|t| is_toggle(&t.text) && t.cx <= bw && t.cy <= bh)
+        else {
+            let head: String = frame.chars().take(700).collect();
             println!("== SCREEN {id} has no boolean toggle text; frame head: {head}");
             send(STEVE_UUID, &ScreenCommand::Close);
             pump(&steve, &world, &mut tick, &mut frames, 2);
@@ -315,10 +342,15 @@ fn mod_settings_screens_open_click_and_persist() {
         pump(&steve, &world, &mut tick, &mut frames, 3);
         let after_click = frames.last().cloned().unwrap_or_default();
         dump(&format!("{id} frame after toggle"), &after_click);
+        let (bw2, bh2) = frame_bounds(&after_click);
         let Some(done) = texts(&after_click)
             .into_iter()
-            .find(|t| is_done(&t.text))
-            .or_else(|| texts(&frame).into_iter().find(|t| is_done(&t.text)))
+            .find(|t| is_done(&t.text) && t.cx <= bw2 && t.cy <= bh2)
+            .or_else(|| {
+                texts(&frame)
+                    .into_iter()
+                    .find(|t| is_done(&t.text) && t.cx <= bw && t.cy <= bh)
+            })
         else {
             failures.push(format!("{id}: no Done button in its settings screen"));
             send(STEVE_UUID, &ScreenCommand::Close);

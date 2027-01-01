@@ -327,8 +327,13 @@ jobs:
         screen_lines = [l.strip() for l in out.splitlines()
                         if l.startswith("== SCREEN") or "panicked" in l
                         or "Fabric did not start" in l]
-        text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:80]
-        joined = " | ".join(screen_lines + text_lines)
+        # Verdict lines first: the toggle/dump lines can exceed the cap before
+        # the failure reasons at the end are reached.
+        key = [l for l in screen_lines if any(k in l for k in
+               ("FAILED", "persisted", "changed by Done", "Mods page", "Err", "error"))]
+        rest = [l for l in screen_lines if l not in key]
+        text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:40]
+        joined = " | ".join(key + rest + text_lines)
         print("::warning::SCREENS-DETAIL " + joined[:7000], flush=True)
         PY
     - name: Facade demand (stub calls per mod, natives queue)
