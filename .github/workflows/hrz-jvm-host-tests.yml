@@ -110,7 +110,11 @@ jobs:
         (out / "mods").mkdir(parents=True, exist_ok=True)
         (out / "logs").mkdir(exist_ok=True)
         # inputs.mods is empty on push events: the small-mod set is the default either way.
-        default_slugs = "appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark"
+        # Slugs past spark were found by the DISCOVER step (Modrinth search, 26.3+fabric):
+        # they put a sound mod, a first-person animation mod family and Meteor in the
+        # benchmark. Any slug without a 26.3 Fabric build records that state and is
+        # skipped by both the matrix and facade-demand steps.
+        default_slugs = "appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark,punchy-fpa,not-enough-animations,ambientsounds,sound-physics-remastered,better-combat,entity-model-features,meteor-client"
         slugs = [s.strip() for s in (os.environ.get("MODS") or default_slugs).split(",") if s.strip()]
         summary = []
         for slug in slugs:
