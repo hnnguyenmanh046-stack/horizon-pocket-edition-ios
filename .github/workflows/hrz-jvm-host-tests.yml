@@ -106,7 +106,9 @@ jobs:
         out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
         (out / "mods").mkdir(parents=True, exist_ok=True)
         (out / "logs").mkdir(exist_ok=True)
-        slugs = [s.strip() for s in os.environ.get("MODS", "").split(",") if s.strip()]
+        # inputs.mods is empty on push events: the small-mod set is the default either way.
+        default_slugs = "appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark"
+        slugs = [s.strip() for s in (os.environ.get("MODS") or default_slugs).split(",") if s.strip()]
         summary = []
         for slug in slugs:
             entry = {"slug": slug, "state": "no-26.3-fabric-build", "file": "", "version": "", "sha1_ok": False}
