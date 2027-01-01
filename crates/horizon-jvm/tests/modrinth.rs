@@ -57,7 +57,7 @@ fn real_mods_in_a_scripted_session() {
     // jar is built once (HORIZON_TEST_FACADE_JAR or .local/bridge/facade-26.3.jar) and
     // reused; the real game libraries (gson, fastutil, ...) stay on the class path.
     let facade_mode = std::env::var_os("HORIZON_TEST_FACADE").is_some();
-    let (game_jar, platform) = if facade_mode {
+    let (game_jar, platform, add_mods, class_path) = if facade_mode {
         let jar = std::env::var_os("HORIZON_TEST_FACADE_JAR")
             .map(PathBuf::from)
             .unwrap_or_else(|| work.join("facade-26.3.jar"));
@@ -71,9 +71,20 @@ fn real_mods_in_a_scripted_session() {
             )
             .unwrap();
         }
-        (jar, false)
+        // Fabric API as a classpath library, not a mod: its own mixins target
+        // instructions inside real game bodies, which facade stubs no longer have
+        // ("Scanned 0 target(s)" on Bootstrap). As a library its classes still
+        // resolve for mods (a stand-in mod jar in the mods folder provides the ids
+        // their depends name; see the host workflow's facade-demand step), and every
+        // game call Fabric API forwards still lands in the stub counter.
+        (jar, false, Vec::new(), vec![fabric_api])
     } else {
-        (horizon_jvm::facade::game_jar(&root).unwrap(), true)
+        (
+            horizon_jvm::facade::game_jar(&root).unwrap(),
+            true,
+            vec![fabric_api],
+            Vec::new(),
+        )
     };
     horizon_jvm::set_log_sink(Some(record));
     let started = std::time::Instant::now();
@@ -81,12 +92,12 @@ fn real_mods_in_a_scripted_session() {
         home,
         work,
         jars: horizon_jvm::jars(&mods),
-        class_path: Vec::new(),
+        class_path,
         class_archive: None,
         fabric: Some(horizon_jvm::Fabric {
             game_jar,
             libraries: horizon_jvm::facade::game_libraries(&root).unwrap(),
-            add_mods: vec![fabric_api],
+            add_mods,
             platform,
             mods: mods.clone(),
             game_dir: dir.clone(),
