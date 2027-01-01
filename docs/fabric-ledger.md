@@ -1949,3 +1949,32 @@ mods.
   iPhone run; host evidence covers boot/entrypoints/ticks/chat only.
   Integrated runs in flight: 53139306182 (zipfs), 53140128551 (zipfs +
   hand bridge), 53142456567 (all of the above at a78a22d; probes green).
+
+### Self-implemented this pass (mission authority a-f)
+
+- Step 4 pose capture (Java side done, Rust side pending; fidelity:
+  **một phần** overall — exact capture, application not yet wired).
+  `HorizonEntityRender.posePatched()` detects mods patching
+  `PlayerModel.setupAnim` (NEA/EMF/PAL) through the mixin table;
+  `poseOf` then reads every named `ModelPart` field's transform
+  (x, y, z, xRot, yRot, zRot, xScale, yScale, zScale — resolved by
+  reflection from the real 26.3 classes, snake_case part names) after
+  the real `setupAnim` ran, and `modParts` attaches it to the player
+  entry as `pose`. Why: the existing detection counted quads
+  (`drawnByMod`), which pure pose changes never alter, so pose mods
+  were invisible on every player. Still missing: the Rust consumer
+  applying `pose` into `Poses` (mobs/anim.rs) for mirrored players,
+  and unit verification against Pal/NEA on device. Until then the
+  field is inert — logged once per session when capture first fires
+  (`Java mods: captured player part poses (N parts)...`), which is
+  the host/device proof the Java side ran.
+- Player Animation Library in the benchmark: no 26.3 Modrinth build, so
+  the host fetch takes the GitHub release instead
+  (`PlayerAnimationLibMerged-1.2.10+mc.26.3.jar`, MIT,
+  PlayerAnimationLibrary/PlayerAnimationLibrary v1.2.10+26.3), and
+  better-combat's alone-run gets its companions (PAL + cloth-config)
+  copied beside it, as a user would install them together. Test
+  inputs only; nothing added to the IPA. Fidelity: full (real jar).
+  Modrinth/GitHub availability checked 2027-01-01: Meteor has neither
+  a 26.3 Modrinth build nor GitHub releases (newest branch 1.21.11) —
+  step 7 stays blocked at availability, recorded in Bị kẹt above.
