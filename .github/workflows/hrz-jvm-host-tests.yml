@@ -178,6 +178,8 @@ jobs:
                     row["boot"] = "unknown"
                 row["failures"] = f.group(1) if f else ""
                 row["exit_code"] = proc.returncode
+                tail = [l.strip() for l in out.splitlines() if l.strip()][-4:]
+                row["log_tail"] = " | ".join(tail)[:700]
                 stubs = base / "logs" / f"{slug}-stubs.txt"
                 if stubs.exists():
                     row["stubs_top"] = [line for line in stubs.read_text().splitlines() if line.strip()][:10]
@@ -193,7 +195,7 @@ jobs:
         (base / "matrix.md").write_text("\n".join(lines) + "\n")
         # Annotations are the readable channel where artifact downloads are not.
         for r in rows:
-            print(f"::warning::MATRIX {r['slug']} boot={r['boot']} started_ms={r.get('started_ms','')} failures={r.get('failures','')} version={r.get('version','')} state={r.get('state','')} file={r.get('file','')}")
+            print(f"::warning::MATRIX {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} started_ms={r.get('started_ms','')} failures={r.get('failures','')} version={r.get('version','')} state={r.get('state','')} file={r.get('file','')} error={r.get('error','')} logtail={r.get('log_tail','')}")
             for top in r["stubs_top"][:3]:
                 print(f"::warning::MATRIX-STUB {r['slug']} {top}")
         PY
