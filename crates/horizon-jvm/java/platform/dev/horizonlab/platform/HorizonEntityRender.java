@@ -844,7 +844,7 @@ public final class HorizonEntityRender {
             if (!(dispatcher.getRenderer(a) instanceof net.minecraft.client.renderer.entity.LivingEntityRenderer renderer)) return null;
             // Mods that draw the first-person arm or its item themselves (TACZ's guns, at
             // submitArmWithItem's head) need its drawing whether or not they add layers.
-            if (!modLayers(renderer) && !modelPartsPatched() && !firstPersonHooked()) return null;
+            if (!modLayers(renderer) && !modelPartsPatched() && !posePatched() && !firstPersonHooked()) return null;
             JsonArray out = new JsonArray();
             JsonArray held = new JsonArray();
             net.minecraft.client.renderer.entity.state.LivingEntityRenderState[] made =
@@ -861,7 +861,7 @@ public final class HorizonEntityRender {
                 CameraRenderState camera = new CameraRenderState();
                 camera.orientation = new org.joml.Quaternionf();
                 camera.pos = net.minecraft.world.phys.Vec3.ZERO;
-                capturePlayer = modelPartsPatched();
+                capturePlayer = modelPartsPatched() || posePatched();
                 playerSubmit = null;
                 var c = collector(out);
                 renderer.submit(made[0], pose, c, camera);
@@ -871,9 +871,9 @@ public final class HorizonEntityRender {
                 capturePlayer = false;
                 items = null;
             }
-            modParts(out, p, a);
+            JsonObject pose = modParts(out, p, a);
             firstPerson(p, a, made[0]);
-            if (out.isEmpty() && held.isEmpty()) return null;
+            if (out.isEmpty() && held.isEmpty() && pose == null) return null;
             StringBuilder e = new StringBuilder(256);
             int id = 0x7ff00000 | (p.getId() & 0xfffff);
             e.append("{\"x\":");
@@ -900,6 +900,7 @@ public final class HorizonEntityRender {
             o.addProperty("h", p.getBbHeight());
             o.addProperty("block", true);
             o.add("models", out);
+            if (pose != null) o.add("pose", pose);
             if (!held.isEmpty()) o.add("items", held);
             e.append(",\"e\":");
             HorizonJson.write(o, e);
@@ -930,6 +931,92 @@ public final class HorizonEntityRender {
         return modelPartsPatched;
     }
 
+    private static Boolean posePatched;
+
+    /**
+     * Mods patch the player model's setupAnim (Not Enough Animations, Entity Model
+     * Features, the Player Animation Library): they move parts without changing what a
+     * part draws, so the quad-count check in {@link #drawnByMod} cannot see them. Their
+     * part transforms after setupAnim are captured instead ({@link #poseOf}).
+     */
+    private static boolean posePatched() {
+        if (posePatched == null) {
+            posePatched = HorizonMixinTable.patchedAnywhere(
+                    net.minecraft.client.model.player.PlayerModel.class, java.util.Set.of("setupAnim"));
+            if (posePatched) {
+                Natives.log("Java mods: mods pose player models in setupAnim ("
+                        + HorizonMixinTable.mods("net/minecraft/client/model/player/PlayerModel", "setupAnim")
+                        + "): part transforms are captured for Horizon's renderer");
+            }
+        }
+        return posePatched;
+    }
+
+    /** PlayerModel's ModelPart fields by snake_case part name, resolved once. */
+    private static java.util.List<java.util.Map.Entry<String, Field>> poseParts;
+    /** ModelPart's transform fields (x, y, z, rotations, scales), or null per missing one. */
+    private static Field[] poseValueFields;
+    private static final float[] POSE_DEFAULTS = {0, 0, 0, 0, 0, 0, 1, 1, 1};
+    private static final String[] POSE_VALUE_NAMES = {"x", "y", "z", "xRot", "yRot", "zRot", "xScale", "yScale", "zScale"};
+
+    /**
+     * Every named part's transform after setupAnim, as {@code name: [x,y,z,xRot,yRot,zRot,
+     * xScale,yScale,zScale]} with ModelPart's own values (model pixels, radians) — the same
+     * nine numbers Horizon's Poses holds per part. Null when no part field resolves.
+     */
+    private static JsonObject poseOf(net.minecraft.client.model.player.PlayerModel model) {
+        try {
+            if (poseParts == null) {
+                poseParts = new java.util.ArrayList<>();
+                for (Field f : net.minecraft.client.model.player.PlayerModel.class.getFields()) {
+                    if (f.getType() == ModelPart.class) {
+                        poseParts.add(new java.util.AbstractMap.SimpleEntry<>(snake(f.getName()), f));
+                    }
+                }
+                poseValueFields = new Field[POSE_VALUE_NAMES.length];
+                for (int i = 0; i < POSE_VALUE_NAMES.length; i++) {
+                    try {
+                        poseValueFields[i] = ModelPart.class.getField(POSE_VALUE_NAMES[i]);
+                    } catch (NoSuchFieldException e) {
+                        poseValueFields[i] = null;
+                    }
+                }
+            }
+            if (poseParts.isEmpty()) return null;
+            JsonObject pose = new JsonObject();
+            for (var entry : poseParts) {
+                Object value = entry.getValue().get(model);
+                if (!(value instanceof ModelPart part)) continue;
+                JsonArray t = new JsonArray();
+                for (int i = 0; i < POSE_VALUE_NAMES.length; i++) {
+                    float v = POSE_DEFAULTS[i];
+                    Field f = poseValueFields[i];
+                    if (f != null) {
+                        float got = f.getFloat(part);
+                        if (Float.isFinite(got)) v = got;
+                    }
+                    t.add(v);
+                }
+                pose.add(entry.getKey(), t);
+            }
+            return pose.size() > 0 ? pose : null;
+        } catch (Throwable t) {
+            if (FAILED.add("pose capture")) Natives.log("Java mods: player part poses couldn't be captured: " + t);
+            return null;
+        }
+    }
+
+    /** CamelCase to snake_case (leftArm -> left_arm), the part naming Horizon's Poses uses. */
+    private static String snake(String name) {
+        StringBuilder out = new StringBuilder(name.length() + 4);
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (Character.isUpperCase(c) && i > 0) out.append('_');
+            out.append(Character.toLowerCase(c));
+        }
+        return out.toString();
+    }
+
     private static boolean capturePlayer;
     /** The player's own model as its renderer submitted it: model, state, pose, render type, light, overlay. */
     private static Object[] playerSubmit;
@@ -944,11 +1031,12 @@ public final class HorizonEntityRender {
      * player, the camera on it: mods build their parts' look there, near the camera).
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static void modParts(JsonArray out, net.minecraft.server.level.ServerPlayer p,
+    private static JsonObject modParts(JsonArray out, net.minecraft.server.level.ServerPlayer p,
                                  net.minecraft.client.player.RemotePlayer a) {
         Object[] submit = playerSubmit;
         playerSubmit = null;
-        if (submit == null) return;
+        if (submit == null) return null;
+        JsonObject pose = null;
         try {
             if (cubes == null) {
                 Field c = ModelPart.class.getDeclaredField("cubes"), ch = ModelPart.class.getDeclaredField("children");
@@ -971,6 +1059,12 @@ public final class HorizonEntityRender {
             } finally {
                 if (camera != null) mc.setCameraEntity(camera);
             }
+            // Pose mods move parts in setupAnim without changing their quads: capture the
+            // transforms themselves, whatever the quad check below decides.
+            pose = posePatched() ? poseOf(model) : null;
+            if (pose != null && FAILED.add("pose captured")) {
+                Natives.log("Java mods: captured player part poses (" + pose.size() + " parts) for Horizon's renderer");
+            }
             ModelPart root = model.root();
             java.util.List<ModelPart> parts = root.getAllParts();
             java.util.List<ModelPart> skipped = new java.util.ArrayList<>();
@@ -992,7 +1086,7 @@ public final class HorizonEntityRender {
                 }
             }
             try {
-                if (!any) return;
+                if (!any) return pose;
                 Recorder recorder = new Recorder();
                 root.render((PoseStack) submit[2], recorder, light, overlay, -1);
                 int n = recorder.vertices.size() / 4 * 4;
@@ -1019,8 +1113,10 @@ public final class HorizonEntityRender {
                 for (ModelPart part : skipped) part.skipDraw = false;
                 for (ModelPart part : shown) part.visible = false;
             }
+            return pose;
         } catch (Throwable t) {
             if (FAILED.add("mod parts")) Natives.log("Java mods: the player's model parts mods draw couldn't be drawn: " + t);
+            return pose;
         }
     }
 
