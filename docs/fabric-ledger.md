@@ -2020,3 +2020,75 @@ mods.
   to the same file ran in one parallel block (pose rename half,
   `ModsPage` to_json arm, pause row, `mods` input kind). All restored
   in a76f011 and grepped in place. Same-file edits are now sequential.
+
+### 0b made measurable: the stub report now says who answers each call (run 46, commit `0cc9c18`)
+
+The counter wrote `count<TAB>class.method(desc)` for every Minecraft call
+that still returns a default, but not whether Horizon answers it — and the
+mission's 90% is read from exactly that. The bridge's method table
+(`dev.horizonlab.bridge.fabric.HorizonMethodTable`) already knew the answer
+per class and method; the report did not carry it. Now it does.
+
+- `crates/horizon-jvm/src/stub_report.rs` (new): the report as data. The
+  sides (`rust`, `routed`, `fired`, `java`), the share of the calls that go
+  through Horizon's own implementation, the queue of the ones nothing of
+  Horizon answers (most called first), and the connected / not-connected
+  lists. Its own text says the share is an **estimate (xấp xỉ)**: the sides
+  are the method table's rules (by class and method), not a proof that every
+  body is implemented. The bridge's Java counts as *not* connected: it is
+  Horizon's, but it is the game's own code the bridge sits on.
+- `Bridge::stub_report_classified()` asks the method table through the
+  loader that holds the bridge jar (Fabric's game loader when Fabric runs,
+  the system loader otherwise), so the 0b report and the platform's mixin
+  table (`HorizonMixinTable.where`, which delegates to the same table) read
+  one rule set and cannot drift.
+- On iOS the classified report lands in `logs/java-stub-calls.txt` (the
+  counter's own lines stay in `logs/java-stub-calls-raw.txt`) and the
+  measure in `logs/java-mods-status.json`; the launcher's "Java mods"
+  screen shows the share of the last run.
+- The table's rules were corrected **against the demand the host matrix
+  measured** (below), not guessed: `SharedConstants`, the registry
+  `Bootstrap` and `CreativeModeTabs` are the game's own data and run in the
+  bridge's Java, not in Horizon's Rust. The platform mod itself calls
+  `SharedConstants.getCurrentVersion()` and
+  `CreativeModeTabs.tryRebuildTabContents(...)` from Java, which is the
+  same fact from the other side.
+- `crates/horizon-jvm/tests/method_table.rs` (new) compiles the table with
+  `javac` alone (no game jar needed) and asks it about one id per side,
+  including the ones that must not be mistaken for Horizon's.
+
+#### Host evidence (run 53163786440, "HRZ JVM host tests · run 46", green)
+
+| | |
+|---|---|
+| Mods fetched (26.3 Fabric) | 17 of 18 (`FETCH-ALL`) |
+| Real-game matrix | 17 started, 0 failures, 12.0–13.8 s each (`MATRIX-ALL`) |
+| Facade demand | 17 started, 0 failures; 9 distinct stubs / 9 calls each, architectury-api 14/15, better-combat 12/46 (`FACADE-DEMAND-ALL`) |
+| Mods skipped | `meteor-client` (no 26.3 Fabric build on Modrinth: the version endpoint 404s) |
+
+The most-called facade stubs across the whole benchmark
+(`STUB-DEMAND-TOP`): `Identifier.fromNamespaceAndPath` 25x (architectury-api,
+better-combat); then 17x each of `SharedConstants.<clinit>` /
+`tryDetectVersion`, `BuiltInRegistries.<clinit>` / `bootStrap`,
+`Bootstrap.<clinit>` / `bootStrap` / `validate` and the creative-tab
+clinit — the game's own startup path, hit once by every mod;
+`ParticleType.<init>(Z)V` 12x (better-combat); `Identifier.<clinit>` 2x;
+`CustomPacketPayload$Type.<init>` / `.id` / `.codec` 1–2x (architectury-api).
+
+**The share is still not a claim of 90%.** These are boot-path calls into
+the game's own startup (registry bootstrap, version constants, creative
+tabs) plus two registration-path families. Classified by the table, they
+are the bridge's Java — the game's own code — and the measure therefore
+reads *low*, not high: the honest reading of this run is that the mods'
+demand so far is startup data, not gameplay calls. The gameplay demand
+(render, sound, screen, pose, entity) is still unmeasured because the
+facade's stand-in Fabric API fires no events; that needs a device run or a
+facade with Fabric API's own mixins loaded.
+
+#### Still owed (0b)
+
+- The measure must be read from a **device** run (real game jar, real
+  Fabric API events), not from the facade's boot path. Until then the
+  share in the ledger is labelled xấp xỉ and the 90% is unclaimed.
+- The 20 most-used stubs to wire to Rust (step 5) must be picked from the
+  *gameplay* demand, which the facade harness still cannot see.
