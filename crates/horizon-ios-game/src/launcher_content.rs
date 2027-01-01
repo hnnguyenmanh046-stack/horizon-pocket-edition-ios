@@ -126,6 +126,10 @@ fn list(home:&Path,bundle:&Path,kind:&str)->Result<serde_json::Value,String> {
             let mut rows=Vec::new();
             #[cfg(feature="java-fabric-experimental")]
             rows.push(serde_json::json!({"id":crate::java_fabric_launch::status(),"kind":"java-warning"}));
+            // Mission constraint, stated on this screen: cheat-style modules (Meteor and
+            // alike) are for single-player worlds and the user's own server only — never
+            // public servers — and nothing here bypasses any server's anti-cheat.
+            rows.push(serde_json::json!({"id":"Mod kiểu gian lận (như Meteor): chỉ dùng ở thế giới đơn hoặc server của riêng bạn — không dùng trên server công cộng; Horizon không né cơ chế chống gian lận của server nào.", "kind":"java-warning"}));
             if inventory.truncated { rows.push(serde_json::json!({"id":"Danh sách giới hạn 512 JAR", "kind":"java-warning"})); }
             let heavy_enabled: Vec<String>=inventory.entries.iter()
                 .filter(|e| e.state==crate::java_mod_manager::ModState::EnabledFile)
