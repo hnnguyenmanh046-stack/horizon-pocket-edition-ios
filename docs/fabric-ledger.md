@@ -1803,3 +1803,32 @@ original instruction anchors preserved in mixin-targeted methods.
   the next failure, if any, costs one probe cycle instead of a full build.
   A host-side check was tried and removed: every module of the crate is
   cfg(target_os = "ios"), so it type-checked an empty main.
+
+### Step 1 complete: integrated IPA workflow green (run 53123584308)
+
+Both jobs passed on commit `365adb6`: stage (lockfile resolve on the committed
+tree, native mods applied) and ipa (bridge JAR built from this tree's Java
+sources with StubCounter, lobby Obj-C + ios-game type-check probes, full game
+build, `JIMAGE_*` symbol check, wasm std, game-file preparation, host tools
+and expanded Java modules via jlink, bundle, no-Mojang-files check). Artifact
+`HRZ-integrated-WIP-unsigned` (109649788 bytes) is attached to the run. The
+workflow notes the resolved Cargo.lock changed during the build (native mods
+can add dependencies after staging); the lock artifact is uploaded with the
+run by design.
+
+### Remaining steps, final state
+
+- Step 5 (wire natives from the stub report) stays partially blocked as
+  recorded above: on the real-game path the platform mod already routes
+  Fabric events/registries/commands/HUD/screens to Rust natives and all 10
+  matrix mods boot; the facade-only demand list could not be completed for
+  Fabric-API-dependent mods (Knot game-library visibility under a facade jar).
+- Steps 2, 3, 4 and 7 are in the built IPA: bridge log + status/stub files in
+  `Documents/logs`, the launcher "Java mods" screen with per-mod
+  state/reason/heavy mark and toggles, `modload` preflight (fabric.mod.json,
+  nested jars, depends/breaks, access widener and mixin configs recorded),
+  the counted facade stubs, and heap tiers (192 MiB under low headroom,
+  256 MiB default, 512 MiB opt-in) with heavy mods skippable by flag.
+  On-device behaviour (actual phone boot, RAM/time measurements on an
+  iPhone XS/XR) still needs a physical device run; everything verifiable
+  without one is green in CI.
