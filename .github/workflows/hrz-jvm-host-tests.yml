@@ -61,23 +61,20 @@ jobs:
         test -d .local/minecraft/26.3/libraries/client
     - name: Probe the prepared 26.3 jar's names the platform compiles against
       run: |
-        set -euo pipefail
         JAR=.local/minecraft/26.3/jars/client.jar
         probe() {
-          echo "::warning::javap $1 ::"
-          "$JAVA_HOME/bin/javap" -cp "$JAR" "$1" 2>&1 | grep -E "Frame|Delta|Anim|firstPerson|Hands" | head -15 | while IFS= read -r line; do echo "::warning::$line"; done
+          out=$("$JAVA_HOME/bin/javap" -cp "$JAR" "$1" 2>&1 | grep -iE "$2" | head -10 | paste -sd'|' - || true)
+          echo "::warning::PROBE $1 :: ${out}"
         }
-        "$JAVA_HOME/bin/jar" tf "$JAR" | grep -cE '^net/minecraft/client/Minecraft\.class$' | while IFS= read -r n; do echo "::warning::named Minecraft.class entries: $n"; done
-        probe net.minecraft.client.Minecraft
-        probe net.minecraft.world.entity.LivingEntity
-        probe net.minecraft.world.entity.player.Player
-        probe net.minecraft.client.player.LocalPlayer
-        probe net.minecraft.client.DeltaTracker
-        probe 'net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState'
-        echo "::warning::swing scan LivingEntity/Player ::"
-        for cls in net.minecraft.world.entity.LivingEntity net.minecraft.world.entity.player.Player; do
-          "$JAVA_HOME/bin/javap" -cp "$JAR" "$cls" 2>&1 | grep -i "swing" | head -8 | while IFS= read -r line; do echo "::warning::$cls :: $line"; done
-        done
+        n=$("$JAVA_HOME/bin/jar" tf "$JAR" 2>/dev/null | grep -cE '^net/minecraft/client/Minecraft\.class$' || true)
+        echo "::warning::PROBE named Minecraft.class entries: $n"
+        probe net.minecraft.client.Minecraft "DeltaTracker|FrameTime"
+        probe net.minecraft.client.DeltaTracker "Partial|DeltaTicks"
+        probe net.minecraft.world.entity.LivingEntity "swing|WalkAnim|attackAnim"
+        probe net.minecraft.world.entity.player.Player "swing"
+        probe net.minecraft.client.player.LocalPlayer "firstPerson|Hands"
+        probe 'net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState' "Hand|Height|Bob|Rot|Scoping|swap|Duration|charge|Remaining"
+        true
     - name: Unit, facade and fixture-mod tests
       run: |
         set -euo pipefail
