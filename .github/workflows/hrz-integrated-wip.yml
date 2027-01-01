@@ -560,6 +560,12 @@ jobs:
       run: |
         echo '::error::the build with native mods failed. A mod made for another game version may not apply (native-stage.log) or compile (the build step names its file): build again without it.'
         tail -40 "$RUNNER_TEMP/staged/native-stage.log" 2>/dev/null || true
+        # Surface the cargo errors as annotations too (readable where raw logs are not).
+        if [ -f "$RUNNER_TEMP/hrz-cargo-build.log" ]; then
+          grep -E "^error(\[|:)|^warning: unused|panicked" "$RUNNER_TEMP/hrz-cargo-build.log" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::--- tail of the cargo log ---'
+          tail -20 "$RUNNER_TEMP/hrz-cargo-build.log" | while IFS= read -r line; do echo "::error::$line"; done
+        fi
     - name: Preserve the Xcode log
       if: failure()
       uses: actions/upload-artifact@v4
