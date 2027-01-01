@@ -2110,6 +2110,69 @@ pub fn entities() -> Result<String, String> {
     Ok(json.unwrap_or_else(|| "{}".into()))
 }
 
+/// The part transforms the Java mods' player models finished with, by player id: the
+/// `pose` object of each player entry in [`entities`] (`HorizonEntityRender`'s capture of
+/// every named `ModelPart` after the mods' `setupAnim` patches ran). Ids are the raw entry
+/// ids (Java's `0x7ff00000` tag included); the caller masks. Empty when no pose-patching
+/// mod drew a player this tick.
+pub fn player_poses(
+) -> Result<std::collections::HashMap<u32, std::collections::HashMap<String, [f32; 9]>>, String> {
+    Ok(parse_player_poses(&entities()?))
+}
+
+/// `player_poses` from a snapshot string: its `dims` entries' `pose` objects, part name to
+/// `[x, y, z, xRot, yRot, zRot, xScale, yScale, zScale]`. A missing or non-finite slot keeps
+/// `ModelPart`'s rest value (0 for translation/rotation, 1 for scale).
+fn parse_player_poses(
+    json: &str,
+) -> std::collections::HashMap<u32, std::collections::HashMap<String, [f32; 9]>> {
+    use std::collections::HashMap;
+    let mut out: HashMap<u32, HashMap<String, [f32; 9]>> = HashMap::new();
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
+        return out;
+    };
+    let Some(dims) = root.get("dims").and_then(|d| d.as_object()) else {
+        return out;
+    };
+    for entries in dims.values() {
+        let Some(list) = entries.as_array() else {
+            continue;
+        };
+        for entry in list {
+            let e = entry.get("e").unwrap_or(entry);
+            let Some(id) = e
+                .get("id")
+                .and_then(|i| i.as_u64())
+                .and_then(|i| u32::try_from(i).ok())
+            else {
+                continue;
+            };
+            let Some(pose) = e.get("pose").and_then(|p| p.as_object()) else {
+                continue;
+            };
+            let mut parts: HashMap<String, [f32; 9]> = HashMap::new();
+            for (name, v) in pose {
+                let Some(values) = v.as_array() else {
+                    continue;
+                };
+                let mut t = [0.0f32; 9];
+                for (i, slot) in t.iter_mut().enumerate() {
+                    match values.get(i).and_then(|x| x.as_f64()) {
+                        Some(f) if (f as f32).is_finite() => *slot = f as f32,
+                        _ if i >= 6 => *slot = 1.0,
+                        _ => {}
+                    }
+                }
+                parts.insert(name.clone(), t);
+            }
+            if !parts.is_empty() {
+                out.insert(id, parts);
+            }
+        }
+    }
+    out
+}
+
 /// Horizon's item entities near its players this tick, for the mods' blocks and machines
 /// (`HorizonItems.update`): `{"<dimension>": [[id, x, y, z, vx, vy, vz, on_ground, age,
 /// pickup_delay, "stack snbt"], ...]}`.
@@ -2982,4 +3045,32 @@ pub fn worldgen_locate_structure(
         Ok(Some(parsed))
     })?;
     Ok(found.flatten())
+}
+
+#[cfg(test)]
+mod player_pose_tests {
+    use super::parse_player_poses;
+
+    #[test]
+    fn poses_parse_from_the_routed_snapshot_shape() {
+        // id 2146435136 = 0x7ff00000 | 64: Java's tagged player entry id.
+        let json = r#"{"dims":{"minecraft:overworld":[
+            {"x":1.0,"y":2.0,"z":3.0,"e":{"id":2146435136,"type":"minecraft:player","pose":{"head":[1,2,3,0.1,0.2,0.3,1,1,1],"left_arm":[0,0,0,0,0,0]}}},
+            {"x":0.0,"y":0.0,"z":0.0,"e":{"id":42,"type":"minecraft:zombie"}}
+        ]}}"#;
+        let poses = parse_player_poses(json);
+        assert_eq!(poses.len(), 1);
+        let head = poses[&2146435136]["head"];
+        assert_eq!((head[0], head[3], head[6]), (1.0, 0.1, 1.0));
+        // A short array keeps ModelPart's scale rest of 1, not 0.
+        let arm = poses[&2146435136]["left_arm"];
+        assert_eq!((arm[3], arm[6], arm[8]), (0.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn no_pose_no_entry() {
+        assert!(parse_player_poses("{}").is_empty());
+        assert!(parse_player_poses("not json").is_empty());
+        assert!(parse_player_poses(r#"{"dims":{}}"#).is_empty());
+    }
 }

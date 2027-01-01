@@ -90,11 +90,61 @@ impl JavaTickDriver {
         match game.java_tick_captured(&mut self.adapter) {
             Ok(None) => { self.faulted = false; Ok(DriveOutcome::Disabled) }
             Ok(Some(batch)) => {
+                // The mods' captured player poses (their setupAnim patches):
+                // landed before the actions, so this tick's frame already
+                // wears them. Best-effort: a pose that fails to read leaves
+                // the vanilla pose standing.
+                if let Ok(poses) = horizon_jvm::events::player_poses() {
+                    game.apply_java_player_poses(&poses);
+                }
                 let outcome = self.store_batch(batch);
                 self.faulted = false;
                 Ok(outcome)
             }
             Err(error) => Err(error),
+        }
+    }
+}
+
+/// How many players wore a captured pose at the last tick, for the log line
+/// below: logged on change only, never per tick.
+static POSE_LANDED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+impl Game<'_> {
+    /// Lands the Java bridge's captured player poses (`events::player_poses`:
+    /// the part transforms the mods' `setupAnim` patches left) on this
+    /// window's mirrored players, and clears poses a tick no longer brings —
+    /// a stopped capture must not freeze a player in its last pose. Entry ids
+    /// carry Java's `0x7ff00000` tag, masked off here as `engine_codes` does.
+    fn apply_java_player_poses(
+        &mut self,
+        poses: &std::collections::HashMap<u32, std::collections::HashMap<String, [f32; 9]>>,
+    ) {
+        use std::collections::HashSet;
+        let wanted: HashSet<u32> = poses.keys().map(|raw| raw & 0x000f_ffff).collect();
+        let mut landed = 0usize;
+        let mut cleared = 0usize;
+        for mob in &mut self.mobs {
+            if mob.java_pose.is_some() && !wanted.contains(&mob.id) {
+                mob.java_pose = None;
+                cleared += 1;
+            }
+        }
+        for (raw, parts) in poses {
+            let id = raw & 0x000f_ffff;
+            if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) {
+                mob.java_pose = Some(std::sync::Arc::new(
+                    horizon_client::mobs::anim::JavaBodyPose(parts.clone()),
+                ));
+                landed += 1;
+            }
+        }
+        let previous =
+            POSE_LANDED.swap(landed, std::sync::atomic::Ordering::Relaxed);
+        if landed != previous || cleared > 0 {
+            log::info!(
+                "Horizon's Java bridge: player poses from the mods' models on {landed} player(s), cleared on {cleared}"
+            );
         }
     }
 }

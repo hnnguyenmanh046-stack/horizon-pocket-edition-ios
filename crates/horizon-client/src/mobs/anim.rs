@@ -880,12 +880,57 @@ pub fn setup(
     p: &mut Poses,
     w_anims: &HashMap<String, super::keyframes::Animation>,
 ) {
-    let Some(over) = &m.emote else {
+    if m.emote.is_none() && m.java_pose.is_none() {
         return vanilla_setup(m, s, p, w_anims);
-    };
+    }
     let rest = BODY_PARTS.map(|b| p.has(b).then(|| *p.get(b)));
     vanilla_setup(m, s, p, w_anims);
-    body_pose(&**over, s.age, rest, p);
+    // The Java bridge's captured part transforms and a Horizon emote contend
+    // for the same overlay slot; the bridge's live capture wins. The emote is
+    // cosmetic content for this client; the capture is what the mods' model
+    // actually finished posing this tick.
+    if let Some(captured) = &m.java_pose {
+        captured.apply_to(p);
+    } else if let Some(over) = &m.emote {
+        body_pose(&**over, s.age, rest, p);
+    }
+}
+
+/// Part transforms captured from the Java mods' own player model: every named
+/// part's `[x, y, z, xRot, yRot, zRot, xScale, yScale, zScale]` (model pixels,
+/// radians) as the mods' `PlayerModel.setupAnim` patches left it (captured by
+/// the bridge's `HorizonEntityRender`, handed over by `events::player_poses`).
+/// The capture is the *finished* pose — vanilla walk cycle and mod patches
+/// together — so applying it replaces each named part wholesale instead of
+/// layering over the animation.
+#[derive(Debug, Default)]
+pub struct JavaBodyPose(pub std::collections::HashMap<String, [f32; 9]>);
+
+impl BodyPose for JavaBodyPose {
+    fn pose(&self, _age: f32, _at_rest: &[[f32; 9]; 6], poses: &mut [[f32; 9]; 6]) -> bool {
+        let mut applied = false;
+        for (i, name) in BODY_PARTS.iter().enumerate() {
+            if let Some(captured) = self.0.get(*name) {
+                poses[i] = *captured;
+                applied = true;
+            }
+        }
+        applied
+    }
+}
+
+impl JavaBodyPose {
+    /// Writes every captured part onto `p` by name ([`Poses::get`]); parts the
+    /// model lacks drop out, parts the capture lacks keep the animation's pose.
+    /// Layer models (cape, ears, armour) take the same call: their shared part
+    /// names follow the body, the rest no-op.
+    pub fn apply_to(&self, p: &mut Poses) {
+        for (name, captured) in &self.0 {
+            if p.has(name) {
+                *p.get(name) = *captured;
+            }
+        }
+    }
 }
 
 /// Poses the parts `rest` names (those the model has; at rest) as `over` has them at `age`.
@@ -1206,6 +1251,61 @@ mod body_pose_tests {
         body_pose(&raise, 30.0, at_rest, &mut p);
         assert_eq!(p.version(), version);
         assert_eq!(p.get("right_arm")[5], 1.5);
+    }
+}
+
+#[cfg(test)]
+mod java_body_pose_tests {
+    use super::*;
+
+    fn rest(x: f32, y: f32) -> [f32; 9] {
+        [x, y, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    }
+
+    fn two_part_poses() -> Poses {
+        Poses {
+            map: [("head", rest(0.0, 0.0)), ("right_arm", rest(-5.0, 2.0))]
+                .into_iter()
+                .map(|(n, pose)| (key(n), pose))
+                .collect(),
+            dummy: [0.0; 9],
+            skipped: Default::default(),
+            hidden: Default::default(),
+            version: 0,
+        }
+    }
+
+    #[test]
+    fn a_captured_pose_replaces_the_body_parts_the_model_has_only() {
+        let captured = [1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 1.0, 1.0, 1.0];
+        let mut pose = JavaBodyPose::default();
+        pose.0.insert("head".into(), captured);
+        pose.0.insert("left_leg".into(), captured);
+        pose.0.insert("cloak".into(), captured);
+        // BodyPose surface: head (index 0) lands; left_leg the model lacks is
+        // still written into the array (the caller drops it), cloak is not a
+        // body part and never lands here.
+        let mut poses = [[0.0; 9]; 6];
+        assert!(pose.pose(0.0, &[[0.0; 9]; 6], &mut poses));
+        assert_eq!(poses[0], captured);
+        assert_eq!(poses[5], captured);
+        // Part surface: apply_to writes only parts the model has, adds nothing.
+        let mut p = two_part_poses();
+        pose.apply_to(&mut p);
+        assert_eq!(p.map.len(), 2);
+        assert_eq!(*p.get("head"), captured);
+        assert_eq!(*p.get("right_arm"), rest(-5.0, 2.0));
+    }
+
+    #[test]
+    fn a_capture_with_no_body_parts_poses_nothing() {
+        // Only a cape part: the BodyPose hook must not claim a pose, or an emote
+        // caller would mistake the capture for a body overlay.
+        let mut pose = JavaBodyPose::default();
+        pose.0.insert("cape".into(), [0.0; 9]);
+        let mut poses = [[0.0; 9]; 6];
+        assert!(!pose.pose(0.0, &[[0.0; 9]; 6], &mut poses));
+        assert!(!JavaBodyPose::default().pose(0.0, &[[0.0; 9]; 6], &mut poses));
     }
 }
 
