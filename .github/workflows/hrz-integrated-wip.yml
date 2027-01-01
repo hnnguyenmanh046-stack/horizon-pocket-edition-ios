@@ -56,6 +56,14 @@ jobs:
         git diff --cached --check
         git commit -m 'Temporary integrated build (lockfile)' || true
         if [[ -n "$(git status --porcelain)" ]]; then echo 'checkout not clean' >&2; exit 1; fi
+    - name: Check the launcher crate (java_mods_page.rs compiles)
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The launcher is its own workspace (excluded from the root Cargo.toml),
+        # so its crate is not covered by the root cargo check. Verify it here:
+        # java_mods_page.rs, the "Java mods" screen, must compile.
+        cargo check --manifest-path launcher/Cargo.toml --locked
     - name: Fetch and check the native mods
       env:
         MODS: viahorizon,voicechat

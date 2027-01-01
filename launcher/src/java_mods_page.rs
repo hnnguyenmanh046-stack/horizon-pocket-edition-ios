@@ -14,6 +14,7 @@ use crate::glass_ui::{self as ui, white};
 use horizon_theme::glass::{ink, radius};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// `logs/java-mods-status.json` under the game folder.
