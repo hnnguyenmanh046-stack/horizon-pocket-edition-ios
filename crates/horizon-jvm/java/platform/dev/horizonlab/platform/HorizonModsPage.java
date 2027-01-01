@@ -26,7 +26,7 @@ public final class HorizonModsPage extends net.minecraft.client.gui.screens.Scre
         }
         addRenderableWidget(net.minecraft.client.gui.components.Button.builder(
                 net.minecraft.network.chat.Component.translatable("gui.done"),
-                b -> minecraft.setScreen(null))
+                b -> HorizonClient.setScreen(null))
                 .bounds(width / 2 - 100, height - 32, 200, 20).build());
     }
 }
