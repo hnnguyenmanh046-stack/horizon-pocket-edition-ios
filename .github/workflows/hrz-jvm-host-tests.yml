@@ -49,13 +49,27 @@ jobs:
         # The committed Cargo.lock predates the bridge workspace members; resolving in-job
         # (like the integrated workflow's stage) keeps every later --locked call honest.
         cargo generate-lockfile
-        cargo run -p horizon-prepare -- --prepare 2>&1 | tee prepare.log
+        # horizon-prepare imports from an existing game copy; ios_prepare.py downloads the
+        # pinned files from Mojang and runs the preparer over them (the ipa job's path),
+        # landing .local/minecraft/26.3/jars/client.jar + libraries/client for the tests.
+        if ! python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
+            --minecraft .local/ios-cache/minecraft --work .local/ios-prepare-work 2>&1 | tee prepare.log; then
+          tail -30 prepare.log | while IFS= read -r line; do echo "::error::$line"; done
+          exit 1
+        fi
         test -f .local/minecraft/26.3/jars/client.jar
+        test -d .local/minecraft/26.3/libraries/client
     - name: Unit, facade and fixture-mod tests
       run: |
         set -euo pipefail
-        cargo test --locked -p horizon-jvm --lib 2>&1 | tee results-lib.log
-        cargo test --locked -p horizon-jvm --test facade --test facade_stress --test fabric -- --nocapture 2>&1 | tee results-fixtures.log
+        if ! cargo test --locked -p horizon-jvm --lib 2>&1 | tee results-lib.log; then
+          grep -E "^error" results-lib.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+          exit 1
+        fi
+        if ! cargo test --locked -p horizon-jvm --test facade --test facade_stress --test fabric -- --nocapture 2>&1 | tee results-fixtures.log; then
+          grep -E "^error|FAILED|panicked" results-fixtures.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+          exit 1
+        fi
     - name: Fetch the mods (Modrinth, Fabric loader, game version 26.3)
       id: fetch
       env:
