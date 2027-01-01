@@ -26,6 +26,9 @@ struct TextOp {
     text: String,
     cx: f64,
     cy: f64,
+    /// The text's own origin (its baseline start), for a retry click on the glyphs.
+    ox: f64,
+    oy: f64,
 }
 
 /// The plain text of a component JSON value (`text`/`extra` trees), as `plainText` in
@@ -116,6 +119,8 @@ fn texts(frame: &str) -> Vec<TextOp> {
             text,
             cx: click.0,
             cy: click.1,
+            ox: tx,
+            oy: ty,
         });
     }
     out
@@ -342,11 +347,32 @@ fn mod_settings_screens_open_click_and_persist() {
             continue;
         };
         let (before_text, (tx, ty)) = (toggle.text.clone(), (toggle.cx, toggle.cy));
+        let (ox, oy) = (toggle.ox, toggle.oy);
         println!("== SCREEN {id} toggle {before_text:?} @ ({tx:.0},{ty:.0}); clicking it");
         click(STEVE_UUID, tx, ty);
         pump(&steve, &world, &mut tick, &mut frames, 3);
-        let after_click = frames.last().cloned().unwrap_or_default();
+        let mut after_click = frames.last().cloned().unwrap_or_default();
         dump(&format!("{id} frame after toggle"), &after_click);
+        // Did the click flip it in the UI? (Separates a missed click from a
+        // save that never landed.) If not, click the glyphs themselves once.
+        let flipped_at = |f: &str| {
+            texts(f)
+                .into_iter()
+                .find(|t| is_toggle(&t.text) && (t.cx - tx).abs() < 8.0 && (t.cy - ty).abs() < 8.0)
+                .map(|t| t.text)
+        };
+        let now = flipped_at(&after_click);
+        println!("== SCREEN {id} toggle after click: {now:?} (was {before_text:?})");
+        if now.as_deref() == Some(before_text.as_str()) {
+            println!("== SCREEN {id} first click missed; clicking the text itself @ ({ox:.0},{oy:.0})");
+            click(STEVE_UUID, ox + 2.0, oy + 4.0);
+            pump(&steve, &world, &mut tick, &mut frames, 3);
+            if let Some(f) = frames.last().cloned() {
+                let now2 = flipped_at(&f);
+                println!("== SCREEN {id} toggle after origin click: {now2:?}");
+                after_click = f;
+            }
+        }
         let (bw2, bh2) = frame_bounds(&after_click);
         let done = texts(&after_click)
             .into_iter()
