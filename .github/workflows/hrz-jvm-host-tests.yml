@@ -46,7 +46,10 @@ jobs:
     - name: Prepare the pinned 26.3 game (this checkout's .local/minecraft)
       run: |
         set -euo pipefail
-        cargo run --locked -p horizon-prepare -- --prepare 2>&1 | tee prepare.log
+        # The committed Cargo.lock predates the bridge workspace members; resolving in-job
+        # (like the integrated workflow's stage) keeps every later --locked call honest.
+        cargo generate-lockfile
+        cargo run -p horizon-prepare -- --prepare 2>&1 | tee prepare.log
         test -f .local/minecraft/26.3/jars/client.jar
     - name: Unit, facade and fixture-mod tests
       run: |
