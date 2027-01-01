@@ -258,6 +258,24 @@ jobs:
         "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'dev/horizonlab/bridge/StubCounter.class'
         "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'META-INF/services/net.fabricmc.loader.impl.game.GameProvider'
         echo '::notice::bridge JAR built from this tree (with StubCounter)'
+    - name: Probe the lobby Obj-C compile (fast fail)
+      run: |
+        set -uo pipefail
+        # The full game build takes ~50 min to reach horizon-gamecontroller's build
+        # script; compiling that crate alone surfaces the same clang error in minutes.
+        # Dump the compiler output as annotations (readable where raw logs are not).
+        unset SDKROOT
+        if ! cargo build -p horizon-gamecontroller --target "$IOS_TARGET" > "$RUNNER_TEMP/gc-probe.log" 2>&1; then
+          echo '::error::--- lobby probe: compiler error lines ---'
+          grep -E "error:|fatal error" "$RUNNER_TEMP/gc-probe.log" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::--- lobby probe: context around first error ---'
+          grep -B5 -A30 "error:" "$RUNNER_TEMP/gc-probe.log" | head -90 | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::--- lobby probe: tail ---'
+          tail -30 "$RUNNER_TEMP/gc-probe.log" | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::lobby Obj-C probe failed (see above)'
+          exit 1
+        fi
+        echo 'lobby Obj-C probe ok'
     - name: Build game with native mods and experimental Java
       id: build
       env:
@@ -563,6 +581,7 @@ jobs:
         # Surface the cargo errors as annotations too (readable where raw logs are not).
         if [ -f "$RUNNER_TEMP/hrz-cargo-build.log" ]; then
           grep -E "^error(\[|:)|^warning: unused|panicked" "$RUNNER_TEMP/hrz-cargo-build.log" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+          grep -E "error:|fatal error" "$RUNNER_TEMP/hrz-cargo-build.log" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
           echo '::error::--- custom build output blocks ---'
           grep -B60 -A25 "process didn't exit successfully" "$RUNNER_TEMP/hrz-cargo-build.log" | head -120 | while IFS= read -r line; do echo "::error::$line"; done
           echo '::error::--- tail of the cargo log ---'
