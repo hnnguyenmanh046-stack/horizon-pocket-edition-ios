@@ -232,7 +232,10 @@ impl Game<'_> {
     }
     /// The block outline, hurt overlay and glint colours the renderer draws with.
     pub(in crate::game) fn pvp_render_frame(&self) -> Frame {
-        self.settings.extras.pvp.frame()
+        let pvp = &self.settings.extras.pvp;
+        let mut frame = pvp.frame();
+        frame.outline = pvp.outline.stroke_at(self.started.elapsed().as_secs_f64());
+        frame
     }
     /// The enchantment glint's colour texel, 0 for vanilla's.
     pub(in crate::game) fn pvp_glint_texel(&self) -> u32 {
@@ -332,7 +335,7 @@ impl Game<'_> {
         let server = (hud.server && self.pvp.server.next.as_deref() != server)
             .then(|| server.map(str::to_owned));
         let now = self.started.elapsed().as_secs_f64();
-        let fps = self.fps.round() as u32;
+        let fps = self.hud_fps_reading().round() as u32;
         let position = self.player.as_ref().map(|p| (p.position.x, p.position.z));
         if hud.keys {
             let held = Key::ALL.map(|k| self.binding_held(k.mapping()));

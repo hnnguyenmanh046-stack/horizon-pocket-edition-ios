@@ -1,4 +1,8 @@
 //! GPU renderer: terrain, sky, block outline and HUD. Camera-relative section origins keep world coordinates precise.
+#[cfg(target_os = "ios")]
+mod hrz_backend_selection;
+#[cfg(target_os = "ios")]
+mod hrz_renderer_recovery;
 use crate::{
     Result,
     block_entity_render::{StaticCacheFrameStats, StaticSectionRevision, StaticSectionSnapshot},
@@ -2293,8 +2297,12 @@ fn backend_order(
     wgpu_backend: bool,
 ) -> Vec<wgpu::Backends> {
     use wgpu::Backends;
-    if os == "macos" || os == "ios" || wgpu_backend {
+    if wgpu_backend || os == "macos" {
         return vec![Backends::default()];
+    }
+    if os == "ios" {
+        // MoltenVK must never silently replace the native Metal default.
+        return vec![Backends::METAL];
     }
     let windows = os == "windows";
     match api {
@@ -2513,13 +2521,58 @@ async fn open_device(
         api = GraphicsApi::OpenGl;
     }
     let mut first = None;
-    for (order, allow_cpu) in device_search(
+    let mut tries = device_search(
         api,
         std::env::consts::OS,
         // The machine's: the x64 build emulated on a Windows ARM64 PC has its GPU too (#7513).
         horizon_system::machine_arch(),
         wgpu_backend,
-    ) {
+    );
+    // Evaluate legacy flags once; never silently let Vulkan override ANGLE.
+    #[cfg(target_os = "ios")]
+    {
+        use hrz_backend_selection::{Selection, select};
+        let home = std::env::var_os("HORIZON_HOME").map(std::path::PathBuf::from);
+        let angle = home.as_ref().is_some_and(|h| h.join("HRZGLESBeta.enable").is_file());
+        let vulkan = home.as_ref().is_some_and(|h| h.join("HRZVulkanBeta.enable").is_file());
+        // A selected renderer is only attempted when its framework files exist.
+        // This check is not proof of signing, backend initialization, or a drawn frame.
+        let bundle = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        let has = |path: &str| bundle.as_ref().is_some_and(|root| root.join(path).is_file());
+        let angle_bundled = has("Frameworks/libEGL.framework/libEGL") && has("Frameworks/libGLESv2.framework/libGLESv2");
+        let vk_bundled = has("Frameworks/MoltenVK.framework/MoltenVK");
+        let chosen = select(wgpu_backend, angle, vulkan, angle_bundled, vk_bundled);
+        let order = match chosen {
+            Selection::Angle => { log::warn!("HRZ experimental ANGLE/GLES requested; trying GL then Metal; not GL4Metal"); Some(wgpu::Backends::GL) },
+            Selection::Vulkan => { log::warn!("HRZ experimental MoltenVK requested; trying Vulkan then Metal; native crashes cannot be caught"); Some(wgpu::Backends::VULKAN) },
+            Selection::Conflict => { log::warn!("HRZ renderer conflict: both experimental markers exist; using Metal default"); None },
+            Selection::AngleMissing => { log::warn!("HRZ ANGLE requested but EGL/GLES frameworks missing; using Metal default"); None },
+            Selection::VulkanMissing => { log::warn!("HRZ Vulkan requested but MoltenVK framework missing; using Metal default"); None },
+            Selection::EnvironmentOverride => { if angle || vulkan { log::warn!("WGPU_BACKEND overrides experimental renderer markers"); } None },
+            Selection::Default => None,
+        };
+        if let Some(backend) = order {
+            // A native driver crash cannot be caught. Leave a marker until a game
+            // present call returns; an incomplete previous start falls back to Metal.
+            let try_experimental = match home.as_deref().map(hrz_renderer_recovery::start) {
+                Some(Ok(hrz_renderer_recovery::Start::TryExperimental)) => true,
+                Some(Ok(hrz_renderer_recovery::Start::PreviousStartIncomplete)) => {
+                    log::warn!("HRZ renderer: previous experimental start did not finish; using Metal for this launch");
+                    false
+                },
+                Some(Err(error)) => {
+                    log::warn!("HRZ renderer: cannot write recovery marker ({error}); using Metal");
+                    false
+                },
+                None => false,
+            };
+            if try_experimental {
+                tries = vec![(vec![backend, wgpu::Backends::METAL], false),
+                             (vec![backend, wgpu::Backends::METAL], true)];
+            }
+        }
+    }
+    for (order, allow_cpu) in tries {
         match open_device_with(window, offscreen, &order, layers, allow_cpu).await {
             Ok(opened) => {
                 if let Some(first) = &first {
@@ -6011,6 +6064,21 @@ impl Renderer {
             Some(PresentMode::Immediate) => wgpu::PresentMode::Immediate,
             _ => wgpu::PresentMode::Fifo,
         };
+        // Report the negotiated mode rather than claiming that disabling VSync unlocked it.
+        // On iOS the surface may only expose Fifo and the display may still limit delivery.
+        #[cfg(target_os = "ios")]
+        {
+            use std::sync::atomic::{AtomicU8, Ordering};
+            static LAST_REPORT: AtomicU8 = AtomicU8::new(u8::MAX);
+            let key = (if vsync { 8 } else { 0 }) | match mode {
+                wgpu::PresentMode::Mailbox => 1,
+                wgpu::PresentMode::Immediate => 2,
+                _ => 0,
+            };
+            if LAST_REPORT.swap(key, Ordering::Relaxed) != key {
+                log::info!("iOS frame pacing: vsync={vsync}, supported={:?}, chosen={mode:?}; display and system may still limit FPS", self.present_modes);
+            }
+        }
         if self.config.present_mode != mode && self.surface.is_some() {
             self.config.present_mode = mode;
             self.configure_surface();
@@ -8578,7 +8646,12 @@ impl Renderer {
         // Only real world frames. Never count an interpolated frame or a cached menu.
         let measuring = self.render_rate.active() && self.surface.is_some()
             && !frame.title && !self.paced_elsewhere && frame.menu_blur.is_none();
-        let fg = !measuring && self.frame_gen.on
+        // Keep the first recovery present on this path, not the frame-generator thread.
+        #[cfg(target_os = "ios")]
+        let renderer_recovery_pending = hrz_renderer_recovery::pending();
+        #[cfg(not(target_os = "ios"))]
+        let renderer_recovery_pending = false;
+        let fg = !measuring && !renderer_recovery_pending && self.frame_gen.on
             && !self.frame_gen.paused
             && self.hdr.is_none()
             && self.output.frame.format == self.config.format.remove_srgb_suffix()
@@ -12618,7 +12691,8 @@ impl Renderer {
         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
         // finish.
         // Submit here so the completion callback belongs to this exact frame.
-        let (encoder, surface_frame, after) = if !measuring && readback.is_none()
+        // The first recovery frame also stays here to observe its present call.
+        let (encoder, surface_frame, after) = if !measuring && !renderer_recovery_pending && readback.is_none()
             && frame.pack.frame_timing.is_none()
             && fg_frames.is_none()
             && hdr_readback.is_none()
@@ -12746,7 +12820,10 @@ impl Renderer {
                 startup_step(format_args!("presenting the first frame"));
             }
             self.queue.present(surface_frame);
+            #[cfg(target_os = "ios")]
+            hrz_renderer_recovery::first_present_returned();
             if measuring {
+                self.render_rate.record_present_call(Instant::now());
                 self.render_rate.presented(acquire);
             }
             if self.hdr.is_some()
@@ -14230,7 +14307,7 @@ mod tests {
                 [Backends::default()]
             );
             assert_eq!(order(api, "macos", "aarch64"), [Backends::default()]);
-            assert_eq!(order(api, "ios", "aarch64"), [Backends::default()]);
+            assert_eq!(order(api, "ios", "aarch64"), [Backends::METAL]);
         }
     }
     #[test]

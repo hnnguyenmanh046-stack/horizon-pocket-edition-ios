@@ -13,7 +13,7 @@ fn main() {
         .flag("-fblocks")
         .compile("horizon_screen_recording_ios");
 
-    for framework in ["AVFoundation", "AudioToolbox", "CoreMedia", "CoreVideo", "ReplayKit", "UIKit"] {
+    for framework in ["AVFoundation", "AudioToolbox", "CoreMedia", "CoreVideo", "ReplayKit", "UIKit", "SceneKit"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

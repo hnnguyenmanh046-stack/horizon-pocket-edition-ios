@@ -1793,6 +1793,29 @@ struct Game<'a> {
     native_input: native_claimed_items::ModInput,
     /// The native lifecycle bookkeeping.
     native_lifecycle: native_lifecycle::NativeLifecycle,
+    /// Pending Java events for this world; not active in normal builds.
+    #[cfg(feature = "java-world-view-wip")]
+    java_event_capture: horizon_jvm::events::collector::Collector,
+    /// The last validated Java HUD frame of this client game.
+    #[cfg(feature = "java-world-view-wip")]
+    java_hud_frame: Option<java_hud_wip::JavaHudFrame>,
+    /// This client's Java mod-screen session (open state, drawn frame, queued input),
+    /// made when the bridge opens a screen and retired when the world or player changes.
+    #[cfg(feature = "java-world-view-wip")]
+    java_screen: Option<horizon_jvm::events::screen_session::ScreenSession<java_hud_wip::JavaHudFrame>>,
+    /// A mod's overlay over the HUD (REI's, JEI's list), on its own session: it is
+    /// drawn but never takes the pointer.
+    #[cfg(feature = "java-world-view-wip")]
+    java_overlay: Option<horizon_jvm::events::screen_session::ScreenSession<java_hud_wip::JavaHudFrame>>,
+    /// The first-person hand as Java's client holds it, from `Natives.handPose`.
+    #[cfg(feature = "java-world-view-wip")]
+    java_hand: Option<java_hud_wip::JavaHandPose>,
+    /// What the mods reported that belongs on this screen: player-list names, ability
+    /// flags, the last hurt, the chunks their loaders keep alive.
+    java_feedback: Option<java_hud_wip::JavaModFeedback>,
+    /// When the hand pose arrived. A pose that stops being sent would otherwise leave the
+    /// hand frozen where the mod last put it, so it is only trusted while it is fresh.
+    java_hand_at: Option<std::time::Instant>,
     resident_entities: resident_state::ResidentEntities,
     /// The mobs lent to the hook calls running now, before they join a level
     /// (game/modding/native_unspawned_mob.rs).
@@ -8906,6 +8929,8 @@ impl Game<'_> {
         self.custom_sky_frame([camera.x, camera.y, camera.z], &sky, (rain, thunder), title);
         pr.lap("pr_celestial");
         let (mut hand, hand_items) = if title || self.scoping() {
+            #[cfg(feature = "java-live-tick-wip")]
+            if horizon_jvm::events::live_enabled() { horizon_jvm::hand_input::clear(); }
             Default::default()
         } else {
             self.hand_geometry(camera_alpha)
@@ -10787,8 +10812,11 @@ impl Game<'_> {
                         self.fps_frames += 1;
                         horizon_client::crash::debug_crash_tick();
                         if self.fps_at.elapsed() >= Duration::from_secs(1) {
-                            self.fps = self.renderer.as_ref().and_then(|r| r.render_rate.fps())
-                                .map_or_else(|| self.fps_frames as f32 / self.fps_at.elapsed().as_secs_f32(), |n| n as f32);
+                            #[cfg(target_os = "ios")]
+                            let rate = self.renderer.as_ref().and_then(|r| if self.hrz_render_bench_enabled() { r.render_rate.present_calls_per_second() } else { r.render_rate.fps() });
+                            #[cfg(not(target_os = "ios"))]
+                            let rate = self.renderer.as_ref().and_then(|r| r.render_rate.fps());
+                            self.fps = rate.map_or_else(|| self.fps_frames as f32 / self.fps_at.elapsed().as_secs_f32(), |n| n as f32);
                             self.fps_frames = 0;
                             self.fps_at = Instant::now();
                         }
@@ -11392,6 +11420,18 @@ impl<'a> Game<'a> {
             native_shaders: Default::default(),
             native_input: Default::default(),
             native_lifecycle: Default::default(),
+            #[cfg(feature = "java-world-view-wip")]
+            java_event_capture: Default::default(),
+            #[cfg(feature = "java-world-view-wip")]
+            java_hud_frame: None,
+            #[cfg(feature = "java-world-view-wip")]
+            java_screen: None,
+            #[cfg(feature = "java-world-view-wip")]
+            java_overlay: None,
+            #[cfg(feature = "java-world-view-wip")]
+            java_hand: None,
+            java_hand_at: None,
+            java_feedback: None,
             resident_entities: Default::default(),
             lent_mobs: Default::default(),
             held_out: Vec::with_capacity(4),
@@ -11849,10 +11889,12 @@ pub(crate) fn run_with(
     // which lays its tables out again from them after an update of the app).
     #[cfg(not(target_os = "ios"))]
     horizon_client::preparer::drop_downloads(&vanilla_root);
+    // The audio root carries Fabric's published sound layers (append-only under native).
+    let sound_root = java_sound_root::with_mods(&loaded.pack.source);
     let audio = if !options.execution_role.is_client() || options.headless {
-        Audio::silent(&loaded.pack.source)
+        Audio::silent(&sound_root)
     } else {
-        Audio::with_device(&loaded.pack.source, &early_settings.sound_device)
+        Audio::with_device(&sound_root, &early_settings.sound_device)
     };
     let resources = loaded.resources;
     let game = start_game(

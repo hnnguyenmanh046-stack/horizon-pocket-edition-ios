@@ -15,7 +15,43 @@ mod built_mods;
 #[cfg(target_os = "ios")]
 mod dns;
 #[cfg(target_os = "ios")]
+mod account_skin_preview;
+#[cfg(target_os = "ios")]
+mod launcher_account;
+#[cfg(target_os = "ios")]
 mod launcher_content;
+#[cfg(target_os = "ios")]
+mod launcher_skin;
+#[cfg(target_os = "ios")]
+mod launcher_import;
+#[cfg(target_os = "ios")]
+mod modrinth_catalog;
+#[cfg(target_os = "ios")]
+mod modrinth_install;
+#[cfg(all(target_os = "ios", feature = "java-mod-diagnostics"))]
+mod java_diagnostics;
+#[cfg(all(target_os = "ios", feature = "java-mod-diagnostics"))]
+mod java_mod_switch;
+#[cfg(all(target_os = "ios", feature = "java-mod-diagnostics"))]
+mod java_mod_manager;
+#[cfg(all(target_os = "ios", feature = "java-mod-diagnostics"))]
+mod java_bridge_log;
+#[cfg(all(target_os = "ios", feature = "java-mod-diagnostics"))]
+mod java_temp;
+#[cfg(all(target_os = "ios", feature = "java-bridge-probe", feature = "java-fabric-experimental"))]
+compile_error!("java-bridge-probe and java-fabric-experimental cannot run in the same process");
+#[cfg(all(target_os = "ios", feature = "java-bridge-probe"))]
+mod java_bridge_probe;
+#[cfg(all(target_os = "ios", feature = "java-fabric-experimental"))]
+mod java_fabric_inputs;
+#[cfg(all(target_os = "ios", feature = "java-fabric-experimental"))]
+mod java_fabric_lock;
+#[cfg(all(target_os = "ios", feature = "java-fabric-experimental"))]
+mod java_fabric_memory;
+#[cfg(all(target_os = "ios", feature = "java-fabric-experimental"))]
+mod java_fabric_recovery;
+#[cfg(all(target_os = "ios", feature = "java-fabric-experimental"))]
+mod java_fabric_launch;
 
 fn main() {
     #[cfg(target_os = "ios")]

@@ -5,6 +5,9 @@
 //! (streams on a worker thread) and OpenAL Soft's mixing: mono sources panned
 //! and attenuated, multi-channel buffers (stereo music and records) played
 //! direct as OpenAL does.
+pub mod sonoro_pcm;
+pub mod sonoro_pcm_registry;
+
 use crate::Result;
 use crate::sound_engine::{
     Attenuation, Backend, Bound, ChannelId, InstanceId, PlayResult, SoundEngine, SoundInstance,
@@ -352,6 +355,8 @@ pub struct MixerBackend {
 impl Drop for MixerBackend {
     fn drop(&mut self) {
         if self.owner == 0 {
+            sonoro_pcm::set_output_available(false);
+            sonoro_pcm::mixer().stop_all();
             return;
         }
         self.shares
@@ -1200,6 +1205,15 @@ fn mix_with(
     if let Some(extra) = extra {
         extra.render(data, channels, rate);
     }
+    // Experimental PCM clips are mixed independently of voice chat, before the limiter.
+    let (forward, up, right) = basis(mixer.listener_yaw, mixer.listener_pitch);
+    let listener = mixer.listener;
+    sonoro_pcm::render_if_initialized(data, channels, rate, |at, range| {
+        let d = [at[0] - listener[0], at[1] - listener[1], at[2] - listener[2]];
+        let gain = distance_gain(Some(range), dot(d, d).sqrt());
+        let [left, right_gain] = stereo_gains(dot(d, right), dot(d, up), dot(d, forward));
+        [left * gain, right_gain * gain, gain]
+    });
     // Limit the whole buffer together, preserving waveform and stereo balance
     // instead of flattening each overloaded sample; release over 200 ms
     // (OpenAL Soft's output limiter, `ALC_OUTPUT_LIMITER_SOFT`, releases
@@ -1540,6 +1554,7 @@ impl Audio {
                 (None, false)
             }
         };
+        sonoro_pcm::set_output_available(live);
         let mut engine = SoundEngine::new(registry);
         engine.loaded = live;
         #[cfg(feature = "audio")]
@@ -1772,6 +1787,11 @@ impl Audio {
         for (i, v) in volumes.iter_mut().enumerate().skip(1) {
             *v = crate::settings::source_volume(i);
         }
+        // Keep the separate PCM stream bus under the same master/category sliders.
+        if self.backend.owner == 0 {
+            sonoro_pcm::set_output_available(self.backend.live);
+            sonoro_pcm::mixer().set_categories(volumes);
+        }
         for source in 0..11 {
             if self.engine.source_volumes[source] != volumes[source] {
                 self.engine.source_volumes[source] = volumes[source];
@@ -1992,6 +2012,7 @@ impl Audio {
     /// `SoundManager.stop()`: every sound.
     pub fn stop_all(&mut self) {
         self.engine.stop_all(&mut self.backend);
+        if self.backend.owner == 0 { sonoro_pcm::mixer().stop_all(); }
     }
     /// `SoundManager.reload` (resource packs changed): stop every sound, then
     /// read sound events and sound files from the new resource root.

@@ -285,7 +285,19 @@ impl Game<'_> {
             return;
         };
         let (respawned, name) = (host.hub.guests[i].uuid, host.hub.guests[i].name.clone());
-        self.as_guest(conn, |g| g.native_player_respawned(respawned, &name));
+        #[cfg(feature = "java-world-view-wip")]
+        let java_network = host.hub.guests[i].participates_online();
+        let notified = self.as_guest(conn, |g| g.native_player_respawned(respawned, &name));
+        #[cfg(feature = "java-world-view-wip")]
+        if notified.is_some() {
+            self.java_capture_respawn(respawned, java_network);
+        } else if java_network && self.is_logical_server() && horizon_jvm::events::live_enabled() {
+            // Without the guest turn we cannot assert a completed, synchronized respawn.
+            self.java_event_capture.invalidate();
+            log::warn!("Java respawn event capture incomplete: player turn unavailable");
+        }
+        #[cfg(not(feature = "java-world-view-wip"))]
+        let _ = notified;
         // The player left another level for the respawn point's: placed for
         // good they tell the mods now, else the trip that is still carrying
         // them (a bed or anchor in another level, the world spawn's free
@@ -318,6 +330,11 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
+        // Capture the damage type before the death path consumes its cause/combat state.
+        #[cfg(feature = "java-world-view-wip")]
+        let java_death = (dying && host.hub.guests[gi].participates_online()
+            && horizon_jvm::events::live_enabled())
+            .then(|| (host.hub.guests[gi].uuid, self.guest_damage_source(conn).0));
         if host.hub.guests[gi].health <= 0.0 && !host.hub.guests[gi].dead {
             self.guest_forget_digging(conn);
             // FishingHook.shouldStopFishing: its owner is dead.
@@ -512,6 +529,11 @@ impl Game<'_> {
                 && mod_api::__private::listened(mod_api::HookId::LivingDeathPost)
             {
                 self.native_living_death_post(id as u32, damage_type, *attacker);
+            }
+            // Queue only after death/drop processing; Java observes the post-death state.
+            #[cfg(feature = "java-world-view-wip")]
+            if let Some((uuid, damage)) = java_death {
+                self.java_capture_death(uuid, true, damage);
             }
         }
     }

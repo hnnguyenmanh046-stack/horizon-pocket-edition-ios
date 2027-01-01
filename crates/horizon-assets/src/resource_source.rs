@@ -77,6 +77,24 @@ enum ResourceStorage {
         name: String,
     },
     Bytes(Arc<[u8]>),
+    Deferred(DeferredResource),
+}
+
+/// A resource whose contents are fetched only when read. Identity is the reader instance,
+/// not its output. No persistent cache fingerprint is inferred from a callback.
+#[derive(Clone)]
+struct DeferredResource(Arc<dyn Fn(Option<u64>) -> io::Result<Vec<u8>> + Send + Sync>);
+impl std::fmt::Debug for DeferredResource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeferredResource(..)")
+    }
+}
+impl PartialEq for DeferredResource {
+    fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+}
+impl Eq for DeferredResource {}
+impl Hash for DeferredResource {
+    fn hash<H: Hasher>(&self, state: &mut H) { (Arc::as_ptr(&self.0) as *const ()).hash(state); }
 }
 impl Resource {
     pub fn file(source: ResourceSource, name: String) -> Self {
@@ -85,10 +103,26 @@ impl Resource {
     pub fn bytes(bytes: Vec<u8>) -> Self {
         Self(ResourceStorage::Bytes(bytes.into()))
     }
+    /// Read on demand from a bounded provider. The callback must itself enforce its own
+    /// input-size and concurrency limits; callers cannot infer those from this wrapper.
+    pub fn deferred(read: impl Fn() -> io::Result<Vec<u8>> + Send + Sync + 'static) -> Self {
+        Self::deferred_bounded(move |limit| {
+            let mut bytes = read()?;
+            if let Some(limit) = limit { bytes.truncate(usize::try_from(limit).unwrap_or(usize::MAX)); }
+            Ok(bytes)
+        })
+    }
+    /// A lazy provider supporting prefix reads. `Some(n)` must return the first
+    /// min(n, length) bytes; `None` must return the complete resource, subject to
+    /// its own resource-size cap. Errors must not be treated as missing bytes.
+    pub fn deferred_bounded(read: impl Fn(Option<u64>) -> io::Result<Vec<u8>> + Send + Sync + 'static) -> Self {
+        Self(ResourceStorage::Deferred(DeferredResource(Arc::new(read))))
+    }
     pub fn read(&self) -> io::Result<Vec<u8>> {
         match &self.0 {
             ResourceStorage::File { source, name } => source.read(name),
             ResourceStorage::Bytes(bytes) => Ok(bytes.to_vec()),
+            ResourceStorage::Deferred(reader) => (reader.0)(None),
         }
     }
 }
@@ -408,7 +442,7 @@ impl ResourceSource {
             Storage::Prefix { source, prefix } => source.folder_of(&format!("{prefix}{name}")),
             Storage::Index(files) => match &files.get(name)?.0 {
                 ResourceStorage::File { source, name } => source.folder_of(name),
-                ResourceStorage::Bytes(_) => None,
+                ResourceStorage::Bytes(_) | ResourceStorage::Deferred(_) => None,
             },
         }
     }
@@ -438,6 +472,12 @@ impl ResourceSource {
             {
                 ResourceStorage::File { source, name } => source.copy_to(name, out, budget),
                 ResourceStorage::Bytes(bytes) => copy_resource_bytes(bytes, out, budget),
+                ResourceStorage::Deferred(reader) => {
+                    // Probe one byte beyond the current budget. The subsequent atomic
+                    // debit still handles other copies consuming the budget concurrently.
+                    let max = budget.load(std::sync::atomic::Ordering::Relaxed).saturating_add(1);
+                    copy_resource_bytes(&(reader.0)(Some(max))?, out, budget)
+                },
             },
             Storage::Directory(root) => copy_resource_bytes(
                 &horizon_core::prepared_files::read(&root.join(name))?,
@@ -474,6 +514,11 @@ impl ResourceSource {
                 ResourceStorage::Bytes(bytes) => Ok(bytes
                     [..bytes.len().min(usize::try_from(max).unwrap_or(usize::MAX))]
                     .to_vec()),
+                ResourceStorage::Deferred(reader) => {
+                    let mut bytes = (reader.0)(Some(max))?;
+                    bytes.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+                    Ok(bytes)
+                }
             },
         }
     }
@@ -528,6 +573,7 @@ impl ResourceSource {
                         "resource exceeds the size limit",
                     ));
                 }
+                ResourceStorage::Deferred(reader) => (reader.0)(Some(max.saturating_add(1)))?,
             },
         };
         if bytes.len() as u64 > max {
@@ -666,6 +712,9 @@ impl ResourceSource {
                     bytes.hash(&mut hash);
                     Some(hash.finish())
                 }
+                // Provider contents may change without a stable cross-process stamp. Refuse
+                // persistent cache reuse instead of deriving a false identity from a pointer.
+                ResourceStorage::Deferred(_) => None,
             },
         }
     }
@@ -680,6 +729,29 @@ mod tests {
     };
 
     struct Fixture(PathBuf);
+
+    #[test]
+    fn deferred_resources_are_lazy_bounded_and_not_persistently_fingerprinted() {
+        let calls = Arc::new(AtomicU64::new(0));
+        let reader_calls = calls.clone();
+        let path = "assets/example/sounds/test.ogg";
+        let resource = Resource::deferred(move || {
+            reader_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![1, 2, 3])
+        });
+        assert_eq!(resource, resource.clone());
+        let source = ResourceSource::indexed(BTreeMap::from([(path.to_owned(), resource)]));
+        assert!(source.contains(path));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(source.read_head(path, 2).unwrap(), [1, 2]);
+        assert!(source.read_limited(path, 2).is_err());
+        assert_eq!(source.read_limited(path, 3).unwrap(), [1, 2, 3]);
+        assert_eq!(source.folder_of(path), None);
+        assert_eq!(source.fingerprint_under("assets", &["sounds"]), None);
+        let mut output = Vec::new();
+        assert!(source.copy_to(path, &mut output, &AtomicU64::new(2)).is_err());
+        assert!(output.is_empty());
+    }
 
     #[test]
     fn runtime_textures_join_the_asset_generation_without_changing_data() {

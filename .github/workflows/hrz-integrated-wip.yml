@@ -37,86 +37,24 @@ jobs:
           printf '%s  %s\n' "$hash" "$source" | sha256sum -c -
           cp "$source" "$RUNNER_TEMP/hrz-inputs/$file"
         done
-    - name: Checkout pinned game source
-      uses: actions/checkout@v4
-      with:
-        ref: d16f1f1da3a5071ae056050c5d0ca9873e5c5e79
-        persist-credentials: false
-        clean: true
     - name: Install Rust 1.97
       uses: dtolnay/rust-toolchain@master
       with:
         toolchain: 1.97.0
-    - name: Verify, apply and commit WIP before native mods
+    - name: Resolve the lockfile on the committed tree
       shell: bash
       run: |
         set -euo pipefail
-        base64 -d > "$RUNNER_TEMP/apply_snapshot.py" <<'HRZ_PY'
-        IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJBcHBseSBhIHZlcmlmaWVkIFdJUCBzbmFwc2hvdCB0byBhIGNsZWFuIHBpbm5lZCBj
-        aGVja291dCBiZWZvcmUgbmF0aXZlIHN0YWdpbmcuCgpUaGlzIGNoYW5nZXMgYSBjaGVja291dC4gSXQgaW50ZW50aW9uYWxseSBk
-        b2VzIG5vdCBjb21taXQgb3IgaW52b2tlIHRoZSBidWlsZC4KIiIiCmltcG9ydCBhcmdwYXJzZQppbXBvcnQgaGFzaGxpYgppbXBv
-        cnQganNvbgppbXBvcnQgb3MKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoLCBQdXJlUG9zaXhQYXRoCmltcG9ydCByZQppbXBvcnQg
-        c3VicHJvY2VzcwppbXBvcnQgc3lzCmltcG9ydCB6aXBmaWxlCgoKZGVmIGRpZ2VzdChkYXRhKToKICAgIHJldHVybiBoYXNobGli
-        LnNoYTI1NihkYXRhKS5oZXhkaWdlc3QoKQoKCmRlZiBnaXQocm9vdCwgKmFyZ3MpOgogICAgcmV0dXJuIHN1YnByb2Nlc3MuY2hl
-        Y2tfb3V0cHV0KFsnZ2l0JywgJy1DJywgc3RyKHJvb3QpLCAqYXJnc10sIHRleHQ9VHJ1ZSkuc3RyaXAoKQoKCmRlZiBzYWZlX3Bh
-        dGgobmFtZSk6CiAgICBpZiBub3QgaXNpbnN0YW5jZShuYW1lLCBzdHIpIG9yIG5vdCBuYW1lIG9yICdcXCcgaW4gbmFtZSBvciAn
-        XHgwMCcgaW4gbmFtZToKICAgICAgICByYWlzZSBWYWx1ZUVycm9yKCdpbnZhbGlkIHBhdGgnKQogICAgcCA9IFB1cmVQb3NpeFBh
-        dGgobmFtZSkKICAgIGlmIHAuaXNfYWJzb2x1dGUoKSBvciBhbnkoYyBpbiAoJycsICcuJywgJy4uJywgJy5naXQnKSBmb3IgYyBp
-        biBuYW1lLnNwbGl0KCcvJykpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ3Vuc2FmZSBwYXRoOiAnICsgbmFtZSkKICAgIHJl
-        dHVybiBwCgoKZGVmIG5vX3N5bWxpbmtzKHJvb3QsIHJlbCk6CiAgICBwID0gcm9vdAogICAgZm9yIHBhcnQgaW4gcmVsLnBhcnRz
-        OgogICAgICAgIHAgPSBwIC8gcGFydAogICAgICAgIGlmIHAuaXNfc3ltbGluaygpOgogICAgICAgICAgICByYWlzZSBWYWx1ZUVy
-        cm9yKCdzeW1saW5rIGluIHRhcmdldDogJyArIHN0cihyZWwpKQogICAgcmV0dXJuIHAKCgpkZWYgYXBwbHkocm9vdCwgYXJjaGl2
-        ZSwgZXhwZWN0ZWQpOgogICAgcm9vdCA9IHJvb3QucmVzb2x2ZShzdHJpY3Q9VHJ1ZSkKICAgIGlmIG5vdCByZS5mdWxsbWF0Y2go
-        cidbMC05YS1mXXs2NH0nLCBleHBlY3RlZCk6CiAgICAgICAgcmFpc2UgVmFsdWVFcnJvcignZXhwZWN0ZWQgU0hBLTI1NiBtdXN0
-        IGJlIGxvd2VyY2FzZSBoZXhhZGVjaW1hbCcpCiAgICBpZiBkaWdlc3QoYXJjaGl2ZS5yZWFkX2J5dGVzKCkpICE9IGV4cGVjdGVk
-        OgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ3NuYXBzaG90IFNIQS0yNTYgbWlzbWF0Y2gnKQogICAgaWYgZ2l0KHJvb3QsICdy
-        ZXYtcGFyc2UnLCAnLS1zaG93LXRvcGxldmVsJykgIT0gc3RyKHJvb3QpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ3Jvb3Qg
-        aXMgbm90IHRoZSBjaGVja291dCByb290JykKICAgIGlmIGdpdChyb290LCAnc3RhdHVzJywgJy0tcG9yY2VsYWluJywgJy0tdW50
-        cmFja2VkLWZpbGVzPWFsbCcpOgogICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ2NoZWNrb3V0IGlzIG5vdCBjbGVhbicpCiAgICB3
-        aXRoIHppcGZpbGUuWmlwRmlsZShhcmNoaXZlKSBhcyB6OgogICAgICAgIG5hbWVzID0gei5uYW1lbGlzdCgpCiAgICAgICAgaWYg
-        bGVuKG5hbWVzKSAhPSBsZW4oc2V0KG5hbWVzKSk6CiAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ2R1cGxpY2F0ZSBhcmNo
-        aXZlIGVudHJ5JykKICAgICAgICBtYW5pZmVzdCA9IGpzb24ubG9hZHMoei5yZWFkKCdtYW5pZmVzdC5qc29uJykpCiAgICAgICAg
-        aWYgZ2l0KHJvb3QsICdyZXYtcGFyc2UnLCAnSEVBRCcpICE9IG1hbmlmZXN0WydjaGVja291dCddOgogICAgICAgICAgICByYWlz
-        ZSBWYWx1ZUVycm9yKCdjaGVja291dCByZXZpc2lvbiBtaXNtYXRjaCcpCiAgICAgICAgZmlsZXMgPSBtYW5pZmVzdFsnZmlsZXMn
-        XQogICAgICAgIGlmIG5vdCBpc2luc3RhbmNlKGZpbGVzLCBkaWN0KSBvciBub3QgZmlsZXM6CiAgICAgICAgICAgIHJhaXNlIFZh
-        bHVlRXJyb3IoJ2VtcHR5IG9yIGludmFsaWQgbWFuaWZlc3QnKQogICAgICAgIGlmIHNldChuYW1lcykgIT0geydtYW5pZmVzdC5q
-        c29uJ30gfCB7J2ZpbGVzLycgKyBuIGZvciBuIGluIGZpbGVzfToKICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigndW5leHBl
-        Y3RlZCBvciBtaXNzaW5nIGFyY2hpdmUgbWVtYmVycycpCiAgICAgICAgcHJlcGFyZWQgPSBbXQogICAgICAgIGZvciBuYW1lLCBt
-        ZXRhZGF0YSBpbiBmaWxlcy5pdGVtcygpOgogICAgICAgICAgICByZWwgPSBzYWZlX3BhdGgobmFtZSkKICAgICAgICAgICAgdGFy
-        Z2V0ID0gbm9fc3ltbGlua3Mocm9vdCwgcmVsKQogICAgICAgICAgICBpZiB0YXJnZXQuZXhpc3RzKCkgYW5kIG5vdCB0YXJnZXQu
-        aXNfZmlsZSgpOgogICAgICAgICAgICAgICAgcmFpc2UgVmFsdWVFcnJvcigndGFyZ2V0IGlzIG5vdCBhIGZpbGU6ICcgKyBuYW1l
-        KQogICAgICAgICAgICBiYXNlID0gbWV0YWRhdGFbJ2Jhc2Vfc2hhMjU2J10KICAgICAgICAgICAgaWYgYmFzZSBpcyBOb25lOgog
-        ICAgICAgICAgICAgICAgaWYgdGFyZ2V0LmV4aXN0cygpOgogICAgICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ25l
-        dyBwYXRoIGFscmVhZHkgZXhpc3RzOiAnICsgbmFtZSkKICAgICAgICAgICAgZWxpZiBub3QgdGFyZ2V0LmlzX2ZpbGUoKSBvciBk
-        aWdlc3QodGFyZ2V0LnJlYWRfYnl0ZXMoKSkgIT0gYmFzZToKICAgICAgICAgICAgICAgIHJhaXNlIFZhbHVlRXJyb3IoJ2Jhc2Ug
-        bWlzbWF0Y2g6ICcgKyBuYW1lKQogICAgICAgICAgICBpbmZvID0gei5nZXRpbmZvKCdmaWxlcy8nICsgbmFtZSkKICAgICAgICAg
-        ICAgaWYgaW5mby5pc19kaXIoKSBvciBpbmZvLmZpbGVfc2l6ZSA+IDE2ICogMTAyNCAqIDEwMjQ6CiAgICAgICAgICAgICAgICBy
-        YWlzZSBWYWx1ZUVycm9yKCdpbnZhbGlkIG1lbWJlciBzaXplOiAnICsgbmFtZSkKICAgICAgICAgICAgZGF0YSA9IHoucmVhZChp
-        bmZvKQogICAgICAgICAgICBpZiBkaWdlc3QoZGF0YSkgIT0gbWV0YWRhdGFbJ3NoYTI1NiddOgogICAgICAgICAgICAgICAgcmFp
-        c2UgVmFsdWVFcnJvcignZmlsZSBTSEEtMjU2IG1pc21hdGNoOiAnICsgbmFtZSkKICAgICAgICAgICAgcHJlcGFyZWQuYXBwZW5k
-        KCh0YXJnZXQsIGRhdGEpKQogICAgICAgICMgQWxsIGNoZWNrcyBwcmVjZWRlIHdyaXRlcy4gSS9PIGZhaWx1cmVzIGNhbiBzdGls
-        bCBsZWF2ZSBhIHBhcnRpYWwgY2hlY2tvdXQ6CiAgICAgICAgIyB0aGUgY2FsbGVyIG11c3QgZGlzY2FyZCB0aGlzIGRpc3Bvc2Fi
-        bGUgY2hlY2tvdXQgb24gYW55IGZhaWx1cmUuCiAgICAgICAgZm9yIHRhcmdldCwgZGF0YSBpbiBwcmVwYXJlZDoKICAgICAgICAg
-        ICAgdGFyZ2V0LnBhcmVudC5ta2RpcihwYXJlbnRzPVRydWUsIGV4aXN0X29rPVRydWUpCiAgICAgICAgICAgIHRhcmdldC53cml0
-        ZV9ieXRlcyhkYXRhKQogICAgcHJpbnQoZidBcHBsaWVkIHtsZW4ocHJlcGFyZWQpfSB2ZXJpZmllZCBmaWxlcy4gQ29tbWl0IHRo
-        ZW0gdGVtcG9yYXJpbHkgYmVmb3JlIG5hdGl2ZV9zdGFnZS5zaC4nKQoKCmRlZiBtYWluKCk6CiAgICBwID0gYXJncGFyc2UuQXJn
-        dW1lbnRQYXJzZXIoZGVzY3JpcHRpb249X19kb2NfXykKICAgIHAuYWRkX2FyZ3VtZW50KCdjaGVja291dCcsIHR5cGU9UGF0aCkK
-        ICAgIHAuYWRkX2FyZ3VtZW50KCdhcmNoaXZlJywgdHlwZT1QYXRoKQogICAgcC5hZGRfYXJndW1lbnQoJy0tc2hhMjU2JywgcmVx
-        dWlyZWQ9VHJ1ZSkKICAgIGEgPSBwLnBhcnNlX2FyZ3MoKQogICAgdHJ5OgogICAgICAgIGFwcGx5KGEuY2hlY2tvdXQsIGEuYXJj
-        aGl2ZSwgYS5zaGEyNTYpCiAgICBleGNlcHQgKFZhbHVlRXJyb3IsIE9TRXJyb3IsIEtleUVycm9yLCB6aXBmaWxlLkJhZFppcEZp
-        bGUsIHN1YnByb2Nlc3MuQ2FsbGVkUHJvY2Vzc0Vycm9yKSBhcyBlOgogICAgICAgIHByaW50KCdTVE9QOiAnICsgc3RyKGUpLCBm
-        aWxlPXN5cy5zdGRlcnIpCiAgICAgICAgcmV0dXJuIDEKICAgIHJldHVybiAwCgoKaWYgX19uYW1lX18gPT0gJ19fbWFpbl9fJzoK
-        ICAgIHN5cy5leGl0KG1haW4oKSkK
-        HRZ_PY
-        python3 "$RUNNER_TEMP/apply_snapshot.py" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/hrz-inputs/hrz-aggregate-wip.zip" --sha256 41d3c3bd2103d3dd3838e455f71367e136f878e4d097b009d91a7e9d90f897af
-        # Resolve the newly introduced workspace dependencies before native_stage's --locked calls.
+        # The tree is the game source with the Java bridge WIP committed (the former
+        # hrz-aggregate-wip.zip snapshot, promoted into git): resolve its workspace
+        # dependencies before native_stage's --locked calls.
         cargo generate-lockfile
         # This is a disposable checkout. native_stage uses git archive HEAD, not the working tree.
         git config user.name 'HRZ temporary build'
         git config user.email 'hrz-build@users.noreply.github.com'
         git add -A
         git diff --cached --check
-        git commit -m 'Temporary integrated WIP build'
+        git commit -m 'Temporary integrated build (lockfile)' || true
         if [[ -n "$(git status --porcelain)" ]]; then echo 'checkout not clean' >&2; exit 1; fi
     - name: Fetch and check the native mods
       env:
@@ -281,6 +219,45 @@ jobs:
         printf '%s  %s\n' '720bfd3cf5ca614d02915377e2caab3c4495b66ddfbc7cfd4c508edaa56f3b88' "$RUNNER_TEMP/zero.zip" | shasum -a 256 -c -
         unzip -q "$RUNNER_TEMP/zero.zip" 'iphoneos/lib/libwebhtvjvm.a' 'iphoneos/Resources/lib/*' -d "$RUNNER_TEMP/zero"
         lipo "$RUNNER_TEMP/zero/iphoneos/lib/libwebhtvjvm.a" -verify_arch arm64
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '25'
+    - name: Build the bridge JAR from this tree's Java sources
+      run: |
+        set -euo pipefail
+        # The prebuilt bridge.jar in hrz-java-inputs-wip.zip stays the fallback record, but
+        # the bridge we ship is compiled here from crates/horizon-jvm/java/dev (it carries
+        # StubCounter, which the facade's counted stubs call). Loader libs are pinned by
+        # SHA-256 in fabric-libs.tsv, downloaded and checked like libs.rs does.
+        python3 - <<'PYLIBS'
+        import hashlib, pathlib, subprocess
+        libs = pathlib.Path(".local/bridge/lib")
+        libs.mkdir(parents=True, exist_ok=True)
+        for line in open("crates/horizon-jvm/fabric-libs.tsv", encoding="utf-8"):
+            if not line.strip() or line.startswith("#"):
+                continue
+            file, url, sha = line.rstrip("\n").split("\t")
+            dest = libs / file
+            if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == sha:
+                continue
+            subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(dest), url], check=True)
+            got = hashlib.sha256(dest.read_bytes()).hexdigest()
+            assert got == sha, f"{file}: sha256 {got} != {sha}"
+        print("Fabric Loader libs ready")
+        PYLIBS
+        test -n "${JAVA_HOME:-}" && test -x "$JAVA_HOME/bin/javac"
+        rm -rf "$RUNNER_TEMP/bridge-classes"
+        mkdir -p "$RUNNER_TEMP/bridge-classes"
+        find crates/horizon-jvm/java/dev -name '*.java' | sort > "$RUNNER_TEMP/bridge-sources.txt"
+        CP=$(ls .local/bridge/lib/*.jar | paste -sd: -)
+        "$JAVA_HOME/bin/javac" --release 21 -encoding UTF-8 -nowarn -proc:none -cp "$CP" -d "$RUNNER_TEMP/bridge-classes" "@$RUNNER_TEMP/bridge-sources.txt"
+        mkdir -p "$RUNNER_TEMP/bridge-classes/META-INF/services"
+        printf 'dev.horizonlab.bridge.fabric.HorizonGameProvider\n' > "$RUNNER_TEMP/bridge-classes/META-INF/services/net.fabricmc.loader.impl.game.GameProvider"
+        (cd "$RUNNER_TEMP/bridge-classes" && "$JAVA_HOME/bin/jar" cf "$GITHUB_WORKSPACE/bridge-built.jar" .)
+        "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'dev/horizonlab/bridge/StubCounter.class'
+        "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'META-INF/services/net.fabricmc.loader.impl.game.GameProvider'
+        echo '::notice::bridge JAR built from this tree (with StubCounter)'
     - name: Build game with native mods and experimental Java
       id: build
       env:
@@ -292,7 +269,7 @@ jobs:
         export HORIZON_IOS_BUILD_COMMIT="$(cat "$RUNNER_TEMP/staged/build-id.txt")"
         export HORIZON_GAME_BUILD_ID="$HORIZON_IOS_BUILD_COMMIT"
         export HRZ_IOS_JVM_ARCHIVE="$RUNNER_TEMP/zero/iphoneos/lib/libwebhtvjvm.a"
-        export HRZ_IOS_BRIDGE_JAR="$RUNNER_TEMP/hrz-real-inputs/bridge.jar"
+        export HRZ_IOS_BRIDGE_JAR="$GITHUB_WORKSPACE/bridge-built.jar"
         export HRZ_IOS_PLATFORM_JAR="$RUNNER_TEMP/hrz-real-inputs/platform.jar"
         # cc-rs needs to select macOS SDK for host dependencies and iPhoneOS SDK for target.
         unset SDKROOT

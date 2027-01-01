@@ -60,6 +60,46 @@ pub fn rust_edition(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
     (fingerprint(width, height, pixels) == VANILLA).then(|| compose(pixels))
 }
 
+/// Combine the generated RUST with the player's original JAVA EDITION sprite.
+/// A resource-pack override is left untouched, just as with `rust_edition`.
+pub fn rust_java_edition(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
+    if fingerprint(width, height, pixels) != VANILLA { return None; }
+    Some(compose_rust_java(pixels))
+}
+
+fn compose_rust_java(pixels: &[u8]) -> Vec<u8> {
+    const PLUS: usize = 32;
+    const GAP: usize = 12;
+    const WIDE: usize = EDITION_START + PLUS + GAP + WIDTH;
+    let rust = compose(pixels);
+    let palette = Palette::sample(pixels);
+    let mut wide = vec![0u8; WIDE * HEIGHT * 4];
+    for y in 0..HEIGHT {
+        for x in 0..WIDE {
+            let p = if x < EDITION_START {
+                pixel(&rust, x, y)
+            } else if x < EDITION_START + PLUS {
+                let xx = x - EDITION_START;
+                if ((12..20).contains(&xx) && (12..36).contains(&y))
+                    || ((4..28).contains(&xx) && (20..28).contains(&y)) { palette.face } else { [0;4] }
+            } else if x < EDITION_START + PLUS + GAP {
+                [0;4]
+            } else {
+                pixel(pixels, x - EDITION_START - PLUS - GAP, y)
+            };
+            wide[(y * WIDE + x) * 4..][..4].copy_from_slice(&p);
+        }
+    }
+    let mut out = vec![0u8; WIDTH * HEIGHT * 4];
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let source = (y * WIDE + x * WIDE / WIDTH) * 4;
+            out[(y * WIDTH + x) * 4..][..4].copy_from_slice(&wide[source..source + 4]);
+        }
+    }
+    out
+}
+
 fn fingerprint(width: u32, height: u32, pixels: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let bytes = width.to_le_bytes().into_iter().chain(height.to_le_bytes());

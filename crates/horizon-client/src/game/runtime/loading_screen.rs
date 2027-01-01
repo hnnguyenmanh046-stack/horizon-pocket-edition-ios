@@ -1067,17 +1067,20 @@ impl Loading {
         // Audio is made on the main thread: the menu's since its first frame, read again from the
         // resource packs' root where they change it, else made now.
         let audio_step = startup::step("handoff.audio");
+        // The audio root carries Fabric's published sound layers (append-only under native);
+        // the menu's own audio above never took mod layers, and does not start here either.
+        let sound_root = super::java_sound_root::with_mods(&loaded.pack.source);
         let audio = if !options.execution_role.is_client() {
-            Audio::silent(&loaded.pack.source)
+            Audio::silent(&sound_root)
         } else {
             match self.audio.take() {
                 Some(mut audio) => {
                     if options.resources != self.vanilla_root {
-                        audio.reload(&loaded.pack.source);
+                        audio.reload(&sound_root);
                     }
                     audio
                 }
-                None => Audio::with_device(&loaded.pack.source, &self.settings.sound_device),
+                None => Audio::with_device(&sound_root, &self.settings.sound_device),
             }
         };
         drop(audio_step);

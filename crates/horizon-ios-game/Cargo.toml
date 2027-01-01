@@ -17,6 +17,10 @@ path = "src/main.rs"
 # `horizon-extras`, as Starling's Android library: Options' Horizon Settings and Mods, Play with
 # Friends and the cosmetics, which 0.8.0 had before Horizon put them behind the feature.
 horizon-client = { path = "../horizon-client", default-features = false, features = ["horizon-extras"] }
+# Explicit diagnostic only; it does not connect Fabric or game events.
+horizon-jvm = { path = "../horizon-jvm", optional = true }
+# Experimental Fabric input preparation uses the existing pinned downloader.
+starling-account = { path = "../starling-account", optional = true }
 # What the desktop's mod host installs before the engine starts (app.rs `install_platform`), as
 # Starling's Android library does (crates/horizon-android).
 horizon-engine-slots = { path = "../horizon-engine-slots" }
@@ -36,10 +40,18 @@ horizon-hooks = { path = "../horizon-hooks" }
 horizon-gamecontroller = { path = "../horizon-gamecontroller" }
 # SRV records through iOS's resolver (dns.rs).
 horizon-protocol = { path = "../horizon-protocol" }
+# Identify Horizon shader packages by the same manifest identity as the renderer.
+horizon-shader-api = { path = "../horizon-shader-api" }
 # Free memory given back when iOS warns (`memory_warning`).
 horizon-threads = { path = "../horizon-threads" }
 winit = "0.30.13"
 serde_json = "1"
+# Verify Modrinth file integrity before importing.
+sha2 = "0.10"
+# Download public Minecraft account skin textures asynchronously; no credentials are sent.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# Validate imported ZIP structure before offering resource and shader packs.
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 # The 16 MB stack every event-loop callback runs on: iOS gives its main thread 1 MB.
 stacker = "0.1"
 # Standard error into the game folder's logs (`capture_stderr`).
@@ -48,6 +60,15 @@ log = "0.4"
 
 [features]
 default = ["audio"]
+# Records discovered JAR filenames as NOT LOADED. Does not enable Java or Fabric.
+java-mod-diagnostics = []
+# One-shot Zero/bridge boot probe, separately gated by a user-created sentinel file.
+java-bridge-probe = ["java-mod-diagnostics", "dep:horizon-jvm"]
+# Opt-in startup experiment only: no game hooks or proven GPU/device compatibility.
+# Must not be built together with java-bridge-probe (a process can create only one JVM).
+java-fabric-experimental = ["java-mod-diagnostics", "dep:horizon-jvm", "dep:starling-account"]
+# Adds unfinished end-of-tick bridge; opt-in switch and app restart are required.
+java-live-bridge-wip = ["java-fabric-experimental", "horizon-client/java-live-tick-wip"]
 # Sound: cpal over CoreAudio.
 audio = ["horizon-client/audio"]
 

@@ -1594,3 +1594,134 @@ Pinned Fabric revision `2065040b236a0d5ac011bd6a45625dc49579b222` (`fabric-26.3/
 | `wind_burst` | **Gap:** none | `wind_burst` runs server-side after the explosion game event, the knockback and the shuffle, and offers the shuffled candidate block positions to `native_wind_burst` so positions can be removed, only when mob griefing lets a breeze interact with blocks. The pinned Fabric event index has no wind-burst or explosion event firing at that point with a mutable position list and no other change to knockback or random draws. No key. |
 | `window_resize` | **Gap:** none | `notify_window_resize` fires client-side only when the physical or scaled dimensions change, passing physical width/height and scaled GUI width/height. The pinned Fabric event index has no window, fullscreen or GUI-scale event, and no candidate is proven to match that change-only moment with those four arguments. No key. |
 | `xp_orb_targeting` | **Gap:** none | `orb_target` runs server-side on every orb tick, recomputes the nearest living non-spectator player within the scan distance, and lets `native_xp_orb_targeting` replace or clear the `following` player reference. The pinned Fabric event index has no experience-orb targeting event for that per-tick moment with an orb `EntityRef`, a scan distance and a mutable `PlayerRef`. No key. |
+
+## Fabric mods through the JVM bridge on Horizon iOS — live runs (2027-01-01)
+
+Scope note: this section is separate from the mapping reviews above. It records the
+embedded-JVM bridge (`crates/horizon-jvm`) running real Fabric mods for Minecraft 26.3:
+the facade is generated on the player's machine from the player's own game jar and is
+never committed or shipped in the IPA (the IPA check in `hrz-integrated-wip.yml` still
+refuses `.jar` entries). Only 26.3 is targeted. Work happens on the `bikini`-derived
+branch; the base branch is untouched.
+
+### Step 1 — integrated workflow on the committed tree
+
+The former `hrz-aggregate-wip.zip` snapshot (440 files: the Java bridge WIP on top of the
+pinned game source) is promoted into git, verified file-by-file against the snapshot
+manifest (50 overridden files match the pinned base hashes; the tree diff against the
+pinned commit was exactly the `.github` additions). `hrz-integrated-wip.yml` no longer
+checks out the pinned source and applies the zip: the `stage` job builds the committed
+tree (lockfile resolved and committed in-job as before), and the `ipa` job compiles the
+bridge JAR from `crates/horizon-jvm/java/dev` on the Mac runner (loader libs pinned by
+SHA-256 in `fabric-libs.tsv`) instead of embedding the prebuilt `bridge.jar` from
+`hrz-java-inputs-wip.zip`; the platform JAR is still the verified prebuilt one. The
+aggregate zip remains in `.github/hrz-integrated-inputs/` as the rollback record.
+
+Status: pending the run dispatched from this branch (stage + ipa, JIMAGE_* symbol check
+included). Last run on the old mechanism was green (bikini run 15).
+
+### Step 2 — bridge log file and the "Java mods" screen
+
+`logs/java-bridge.log` in the game folder (Documents) now receives every bridge line
+(`horizon_jvm::set_log_sink` → `java_bridge_log`), plus scan/boot lines: jar count and
+reasons, heap tier, JVM+Fabric start time in ms, loaded mod ids, and the failure text
+when boot fails. `logs/java-mods-status.json` holds one row per enabled jar: file, mod
+id/name/version, preflight state and reason, heavy mark, and whether the last boot
+loaded it. The launcher's Java mods screen shows the mod's display name, its state
+(loaded at last boot / error with reason / not confirmed), a "nặng" (heavy) mark, and a
+warning line naming enabled heavy mods; the per-mod switch still renames the file
+(enabled ↔ `.disabled`) and takes effect on restart. Conflict rows (both files present)
+stay switch-locked.
+
+### Step 3 — preflight mod loading (`horizon-jvm::modload`)
+
+`modload::scan_jars` reads each jar's `fabric.mod.json`: id/name/version/environment,
+`entrypoints` (main/client/server classes), `accessWidener`, `mixins` configs, nested
+jars (`jars`, with their ids expanded as provided), and `depends`/`breaks` evaluated
+against what the run provides — Minecraft 26.3, Java 25, Fabric Loader (version from
+`fabric-libs.tsv`), Fabric API's module jars (nested in the API jar), and the other
+mods. Version predicates cover the Fabric shapes (`*`, exact, `>=`/`>`/`<=`/`<`/`!=`,
+`~`, `^`, `x` wildcards, space AND, `||` OR). Per-jar outcomes: `ready`,
+`missing-dependency` (naming common libraries — Cloth Config, Mod Menu, Architectury,
+Fabric Language Kotlin, MixinExtras, GeckoLib are recognised by id), `wrong-version`,
+`broken-by`, `duplicate-id`, `invalid-jar`. Unreadable-as-a-mod jars are excluded from
+the boot via a staging folder (Fabric discovers mods from the folder itself, so the
+Config jar list alone cannot skip one); the user's folder is never modified. Mixin and
+entrypoint *runtime* failures still come from Fabric at boot and are recorded in the
+bridge log with the mod's id.
+
+### Step 4 — facade stub counter
+
+Facade format 2: every stubbed body first calls
+`dev.horizonlab.bridge.StubCounter.hit("class.method(desc)")`
+(`crates/horizon-jvm/java/dev/horizonlab/bridge/StubCounter.java`, copied into the facade
+jar from the embedded bridge jar so facade-only classpaths resolve it; skipped per class
+when the constant pool would overflow, and entirely when the embedded bridge jar predates
+the counter). First call of each id is logged once; `Bridge::stub_report()` returns
+`count<TAB>class.method(desc)` lines most-called first. After an iOS boot the report is
+written to `logs/java-stub-calls.txt` and summarised in the bridge log. Disable with
+`-Dhorizon.stubCounter=0`. Host evidence: `tests/facade.rs` and `tests/fabric.rs` assert
+the counter sees fixture stub calls.
+
+### Step 5 — wiring stubs to natives, by the report
+
+The platform mod already routes the event/registry/content surface mods use most
+(registries, lifecycle/tick/join/interact events, commands, keybindings, payloads,
+screens, config, sounds — see `java/platform/dev/horizonlab/platform/`); the stub report
+is the queue for what is still default-returning. Order of work from the report: most
+called first within registry access (block/item/entity), Fabric API events (tick, join,
+interaction, HUD render), commands, keybinding, networking payloads, screens/GUI,
+configuration, sound, particles, camera — each with a host test (`tests/fabric.rs`
+fixtures) before it counts as wired. Report contents land here from the host-test
+workflow runs below.
+
+### Step 6 — ten small real mods (no renderer touch)
+
+Matrix workflow `.github/workflows/hrz-jvm-host-tests.yml`: for each slug it fetches
+the latest Fabric build for game version 26.3 from Modrinth (SHA-1 checked), puts that
+single jar in a mods folder, and runs `tests/modrinth.rs` on the real prepared game
+(player join, 40 ticks, one chat line), recording boot state, start milliseconds,
+platform failure lines, and the stub report. Slugs: AppleSkin, Jade, Mod Menu, Cloth
+Config, Architectury API, Fabric Language Kotlin, Lithium, FerriteCore, Controlling,
+spark. Results table is filled from the dispatched run's `jvm-mod-matrix` artifact;
+fixes then go to the most common cause first.
+
+| Mod (slug) | 26.3 Fabric build | Boot (host, real game) | Start | Notes |
+|---|---|---|---|---|
+| appleskin | pending run | pending | | |
+| jade | pending run | pending | | |
+| modmenu | pending run | pending | | |
+| cloth-config | pending run | pending | | |
+| architectury-api | pending run | pending | | |
+| fabric-language-kotlin | pending run | pending | | |
+| lithium | pending run | pending | | |
+| ferrite-core | pending run | pending | | |
+| controlling | pending run | pending | | |
+| spark | pending run | pending | | |
+
+### Step 7 — resource limits for 4 GB phones (iPhone XS/XR)
+
+No JIT on the iOS Zero VM (`-Xint` was already set). Heap tiers now follow measured
+headroom (`ios_vm_options::heap_mb`, set by the launcher through `HRZ_JAVA_HEAP_MB`):
+under ~1.25 GB available the Java heap is 192 MiB even if the 512 MiB opt-in is on;
+with room to spare the opt-in gives 512 MiB, otherwise 256 MiB; the JVM probe stays
+128 MiB. The existing startup gate (refuse below 768 MiB available, +256 MiB for the
+large heap) is unchanged. Oversized jars (>12 MiB) and known heavy ids (sodium,
+lithium, ferritecore, krypton, entityculling, immediatelyfast, modernfix, vmp, spark)
+are marked heavy in the status file and warned about on the Java mods screen; the
+"Tắt mod Java nặng (máy RAM thấp)" setting excludes them from the boot staging folder.
+Boot time is logged per start (bridge log) and per mod in the host matrix; iPhone XS/XR
+device numbers still need a device run — host milliseconds are not a device claim.
+
+### Bị kẹt
+
+- Local sandbox has no Rust toolchain and no `javac` (egress is limited to github.com,
+  npm and PyPI; rustup's `static.rust-lang.org`, Debian apt and GitHub release assets
+  are unreachable, and the PyPI JDK is a JRE without `jdk.compiler`). Compilation and
+  tests therefore run on GitHub Actions (the two workflows above); the sandbox was used
+  for source edits and Python-level checks only. Three routes were tried (rustup-init
+  from GitHub releases: rustup publishes no GitHub release assets; Temurin via
+  `gh release download`: redirect host unreachable; apt: no network) before falling
+  back to CI.
+- Modrinth's API is not reachable from the sandbox either, so step 6's downloads ride
+  the Actions runner (unrestricted egress) via the matrix workflow instead.

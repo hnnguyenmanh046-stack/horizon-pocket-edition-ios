@@ -1,0 +1,151 @@
+name: HRZ JVM host tests and real-mod matrix
+run-name: HRZ JVM host tests · run ${{ github.run_number }}
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  HORIZON_TELEMETRY_URL: 'off'
+# Host evidence for the Fabric bridge (docs/fabric-ledger.md, "live runs"): the crate's
+# unit/facade/fabric-fixture tests on a real JDK, then real 26.3 mods from Modrinth, one
+# JVM per mod, through tests/modrinth.rs. Results land in the run's artifacts; nothing
+# here ships in the IPA.
+on:
+  workflow_dispatch:
+    inputs:
+      mods:
+        description: 'Comma-separated Modrinth slugs to try (default: the small-mod set)'
+        required: false
+        default: 'appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark'
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '25'
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.97.0
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: jvm-host-tests
+        cache-on-failure: true
+    - name: Prepare the pinned 26.3 game (this checkout's .local/minecraft)
+      run: |
+        set -euo pipefail
+        cargo run --locked -p horizon-prepare -- --prepare 2>&1 | tee prepare.log
+        test -f .local/minecraft/26.3/jars/client.jar
+    - name: Unit, facade and fixture-mod tests
+      run: |
+        set -euo pipefail
+        cargo test --locked -p horizon-jvm --lib 2>&1 | tee results-lib.log
+        cargo test --locked -p horizon-jvm --test facade --test facade_stress --test fabric -- --nocapture 2>&1 | tee results-fixtures.log
+    - name: Fetch the mods (Modrinth, Fabric loader, game version 26.3)
+      id: fetch
+      env:
+        MODS: ${{ inputs.mods }}
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import hashlib, json, os, pathlib, urllib.request
+
+        out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        (out / "mods").mkdir(parents=True, exist_ok=True)
+        (out / "logs").mkdir(exist_ok=True)
+        slugs = [s.strip() for s in os.environ.get("MODS", "").split(",") if s.strip()]
+        summary = []
+        for slug in slugs:
+            entry = {"slug": slug, "state": "no-26.3-fabric-build", "file": "", "version": "", "sha1_ok": False}
+            try:
+                req = urllib.request.Request(
+                    f"https://api.modrinth.com/v2/project/{slug}/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D",
+                    headers={"User-Agent": "horizon-jvm-host-tests (github actions)"},
+                )
+                versions = json.loads(urllib.request.urlopen(req, timeout=60).read())
+                if not versions:
+                    raise ValueError("Modrinth returned no fabric 26.3 versions")
+                version = versions[0]
+                primary = next(f for f in version["files"] if f.get("primary")) if any(f.get("primary") for f in version["files"]) else version["files"][0]
+                dest = out / "mods" / slug / primary["filename"]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                urllib.request.urlretrieve(primary["url"], dest)
+                sha1 = hashlib.sha1(dest.read_bytes()).hexdigest()
+                entry.update(state="fetched", file=primary["filename"], version=version.get("version_number", ""), sha1_ok=sha1 == primary["hashes"].get("sha1", ""))
+            except Exception as e:  # recorded, not fatal: the matrix row says why
+                entry["error"] = str(e)
+            summary.append(entry)
+            print(entry)
+        (out / "fetch.json").write_text(json.dumps(summary, indent=2))
+        PY
+        cp prepare.log results-lib.log results-fixtures.log "$(dirname "$RUNNER_TEMP")/.." 2>/dev/null || true
+        mkdir -p "$RUNNER_TEMP/modmatrix/logs"
+        cp prepare.log results-lib.log results-fixtures.log "$RUNNER_TEMP/modmatrix/logs/" || true
+    - name: Try each mod alone on the real game
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import json, os, pathlib, subprocess, re
+
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        fetch = json.loads((base / "fetch.json").read_text())
+        rows = []
+        for entry in fetch:
+            slug = entry["slug"]
+            row = {**entry, "boot": "skipped", "started_ms": "", "failures": "", "stubs_top": [], "log": f"logs/{slug}.log"}
+            if entry["state"] == "fetched":
+                mods_dir = base / "mods" / slug
+                env = {
+                    **os.environ,
+                    "HORIZON_TEST_MODS": str(mods_dir),
+                    "HORIZON_TEST_SCRIPT": "ticks 40\nsay horizon-matrix-probe",
+                    "HORIZON_TEST_STUB_REPORT": str(base / "logs" / f"{slug}-stubs.txt"),
+                }
+                proc = subprocess.run(
+                    ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "modrinth",
+                     "--", "--ignored", "--nocapture"],
+                    cwd=".",
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=900,
+                )
+                out = proc.stdout + proc.stderr
+                (base / "logs" / f"{slug}.log").write_text(out)
+                m = re.search(r"== started in (\d+) ms", out)
+                f = re.search(r"== (\d+) failure\(s\)", out)
+                if "Fabric did not start" in out or "panicked at" in out and "started in" not in out:
+                    row["boot"] = "failed"
+                elif m:
+                    row["boot"] = "started"
+                    row["started_ms"] = m.group(1)
+                else:
+                    row["boot"] = "unknown"
+                row["failures"] = f.group(1) if f else ""
+                row["exit_code"] = proc.returncode
+                stubs = base / "logs" / f"{slug}-stubs.txt"
+                if stubs.exists():
+                    row["stubs_top"] = [line for line in stubs.read_text().splitlines() if line.strip()][:10]
+            rows.append(row)
+            print(row)
+        (base / "matrix.json").write_text(json.dumps(rows, indent=2))
+        lines = ["# Fabric mod matrix (host, real 26.3 game)", "",
+                 "| slug | version | boot | start ms | failures | stubs (top) |",
+                 "|---|---|---|---|---|---|"]
+        for r in rows:
+            top = "; ".join(r["stubs_top"][:3])
+            lines.append(f"| {r['slug']} | {r.get('version','')} | {r['boot']} | {r.get('started_ms','')} | {r.get('failures','')} | {top} |")
+        (base / "matrix.md").write_text("\n".join(lines) + "\n")
+        PY
+    - name: Upload the matrix
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: jvm-mod-matrix
+        path: ${{ runner.temp }}/modmatrix/
+        retention-days: 14
+        if-no-files-found: warn

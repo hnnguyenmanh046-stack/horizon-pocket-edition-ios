@@ -120,6 +120,37 @@ pub fn main() {
     let _ = std::fs::create_dir_all(&home);
     let _ = std::fs::create_dir_all(&private);
     capture_stderr(&home);
+    // Java bridge log + per-mod status in Documents/logs: created before any report or
+    // boot attempt, so a failed start still leaves its reason on disk.
+    #[cfg(feature = "java-mod-diagnostics")]
+    crate::java_bridge_log::init(&home);
+    #[cfg(feature = "java-fabric-experimental")]
+    if let Ok(mods_dir) = crate::java_diagnostics::prepare_mod_folder(&home) {
+        if let Ok(jars) = crate::java_mod_manager::launch_candidates(&mods_dir) {
+            let api_dir = private.join("java-fabric-experiment/bridge/fabric-api");
+            let api_jars = horizon_jvm::jars(&api_dir);
+            let scans = horizon_jvm::modload::scan_jars(
+                &jars,
+                &[
+                    horizon_jvm::modload::provided_basics("26.3"),
+                    api_jars.iter().flat_map(|j| horizon_jvm::modload::nested_provided(j)).collect::<Vec<_>>(),
+                ]
+                .concat(),
+            );
+            crate::java_bridge_log::record_scan(&home, &scans, "app-start");
+        }
+    }
+    // Process-frozen: changes in the lobby take effect only after a full app restart.
+    #[cfg(feature = "java-live-bridge-wip")]
+    if let Err(error) = horizon_jvm::events::live_gate::initialize(home.join("HRZJavaLiveBridge.enable").is_file()) {
+        log::error!("Cannot configure experimental Java bridge: {error}");
+    }
+    // Inventory only: the Java bridge is not connected yet. Explicitly opt in for diagnostics.
+    #[cfg(feature = "java-mod-diagnostics")]
+    crate::java_diagnostics::report(&home);
+    // Capture the process temporary directory before optional command-line environment overrides.
+    #[cfg(feature = "java-mod-diagnostics")]
+    let java_tmp = crate::java_temp::checked_directory(&std::env::temp_dir());
     let (args, env) = command_line(&private);
     // Do not edit the wrong instance's options when a custom game/player directory is configured.
     let custom_paths = args.iter().any(|arg| matches!(arg.as_str(), "--home" | "--gameDir" | "--game-dir" | "--player-dir") || arg.starts_with("--home=") || arg.starts_with("--gameDir=") || arg.starts_with("--game-dir=") || arg.starts_with("--player-dir="));
@@ -131,6 +162,12 @@ pub fn main() {
         std::env::set_var("HORIZON_PRIVATE", &private);
         for (name, value) in &env {
             std::env::set_var(name, value);
+        }
+        // This is a candidate handoff only: the JVM and Fabric are not started here.
+        #[cfg(feature = "java-mod-diagnostics")]
+        match &java_tmp {
+            Ok(path) => std::env::set_var("HRZ_JAVA_TMP", path),
+            Err(_) => std::env::remove_var("HRZ_JAVA_TMP"),
         }
         std::env::set_var("HRZ_LOBBY_GAME_HOME", &home);
         if custom_paths { std::env::set_var("HRZ_LOBBY_CUSTOM_PATH", "1"); }
@@ -146,14 +183,21 @@ pub fn main() {
             }
         }
     }
+    #[cfg(feature = "java-mod-diagnostics")]
+    if let Err(reason) = &java_tmp { eprintln!("[java-mods] temporary directory unavailable: {reason}"); }
     if let Err(e) = std::env::set_current_dir(&home) {
         eprintln!("Horizon: cannot enter {}: {e}", home.display());
     }
+    // Diagnostic only: no Fabric/mod loading, and never used for normal builds.
+    #[cfg(feature = "java-bridge-probe")]
+    crate::java_bridge_probe::maybe_start(&home);
     // Before the game makes a sound: music from another app plays on beside it.
     if !horizon_gamecontroller::audio_session::play_beside_others() {
         eprintln!("Horizon: the audio session is not shared: other apps' sound will stop");
     }
     horizon_client::ios::install();
+    // Resume the saved profile while the lobby is visible, not after Play.
+    horizon_client::accounts::resume();
     horizon_protocol::install_system_srv_lookup(crate::dns::query_srv);
     horizon_client::ios::set_args(args);
     // Options > Diagnostics, as Android's: the session's checkpoints, from the start.
@@ -234,8 +278,11 @@ impl App {
                 // The wasm mods' std, from the app's bundle to the game's own files, as Android's
                 // from the APK. Before the wasm mods load (entry::start's host below).
                 horizon_client::preparer::put_wasm_std();
-                // The saved Microsoft sign-in renews while the game loads.
-                horizon_client::accounts::resume();
+                // Explicitly opted-in Fabric startup experiment, on a worker. This does not
+                // connect game events, and is absent from normal builds.
+                #[cfg(feature = "java-fabric-experimental")]
+                crate::java_fabric_launch::maybe_start(&home, &private);
+                // The lobby already resumed the account, avoiding a second concurrent renewal.
             });
             // The code mods are the ones this app was built with (iOS runs no code it did not
             // ship with), loaded as the desktop's mod host loads the ones beside its program.
@@ -337,6 +384,9 @@ impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if !self.started {
             self.started = true;
+            if let Some(rate) = horizon_gamecontroller::request_high_frame_rate() {
+                eprintln!("Horizon: requested display maximum {rate} Hz (actual refresh may be lower)");
+            }
             match event_loop.create_window(winit::window::Window::default_attributes().with_title("hrzbikini")) {
                 Ok(window) => { self.lobby_window = Some(window); }
                 Err(error) => { eprintln!("Horizon: could not create lobby window: {error}"); event_loop.exit(); }

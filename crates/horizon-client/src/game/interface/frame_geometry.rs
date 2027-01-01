@@ -3,6 +3,27 @@
 //! `first_person_arm`) and the rain and snow around the camera (`weather_geometry`).
 use super::*;
 
+/// What the Java hand probe collects, in types every build has. `horizon-jvm` is an
+/// optional dependency, so the injected body cannot name its types; this mirror is
+/// converted inside the gated helper that owns the bridge call.
+#[allow(dead_code)] // the fields go unread when the probe feature is off
+pub(super) struct JavaHandSample {
+    pub(super) left: bool,
+    pub(super) using: bool,
+    pub(super) item: Option<String>,
+    pub(super) swing: f32,
+    pub(super) equip: f32,
+}
+#[allow(dead_code)]
+pub(super) struct JavaHandProbe {
+    pub(super) epoch: u64,
+    pub(super) player: u128,
+    pub(super) partial: f32,
+    pub(super) pitch: f32,
+    /// Main hand, then off hand. A present sample does not prove the hand was drawn.
+    pub(super) hands: [Option<JavaHandSample>; 2],
+}
+
 impl Game<'_> {
     /// The cracks to draw and their stage sprite's atlas origin: our own mining and the
     /// other players' (`renderBlockDestroyAnimation`: within 32 blocks of the camera, the
@@ -188,6 +209,9 @@ impl Game<'_> {
     pub(super) fn hand_geometry(&mut self, alpha: f64) -> (Vec<Vertex>, Vec<(u32, i32)>) {
         let mut out = Vec::new();
         let mut runs = Vec::new();
+        // A new render must never leave an older hand snapshot visible to Java if this
+        // frame exits early. This is a one-way opt-in probe, not a Java renderer.
+        self.java_hand_probe_begin();
         // F1 hides both; a native HUD mode may keep the hands visible. The
         // replay player's hands remain visible in first person; freecam has
         // no player-view hand.
@@ -212,15 +236,25 @@ impl Game<'_> {
         // FirstPersonHandsAndItemsRenderer: the swing goes to the hand that
         // swings; each hand has its inverse arm height (the swap scale is 1
         // for every item but spears).
-        let swing = self.swing.animation(a);
-        let attacks = Hand::BOTH.map(|h| {
-            if self.swing.attack_hand() == h {
-                swing
-            } else {
-                0.0
-            }
+        // Java's own hand animation, when the bridge has a fresh one: a mod that mixes the hand
+        // (Punchy, Better Combat) is what produced these numbers, so the hand Horizon draws is the
+        // hand the player sees in Java. Each piece is optional, and with no pose at all the local
+        // curves below are used exactly as before. The feature choice lives in `java_hand_values`
+        // below, not in this body: the injector of `legacy_sword_render` splices this body as it
+        // stands and refuses any conditional-compilation attribute in it that it cannot resolve
+        // on its own, whatever the feature is named (runs 13 and 14 both died on exactly this).
+        let (java_swing, java_attacks, java_heights, java_scales) = self.java_hand_values(a);
+        let swing = java_swing.unwrap_or_else(|| self.swing.animation(a));
+        let attacks = java_attacks.unwrap_or_else(|| {
+            Hand::BOTH.map(|h| {
+                if self.swing.attack_hand() == h {
+                    swing
+                } else {
+                    0.0
+                }
+            })
         });
-        let heights = self.heights.interpolated(a);
+        let heights = java_heights.unwrap_or_else(|| self.heights.interpolated(a));
         // The hand sway: both hands turn by a tenth of the bobs' lag.
         let to_world = self.sway.to_world(a, &self.view);
         let eye = self.eye_position().unwrap_or_default();
@@ -253,6 +287,7 @@ impl Game<'_> {
                     .is_some_and(|s| &*s.item == "minecraft:shield"),
                 Some(Hand::Main) => false,
             };
+        let mut java_hand_frame = self.java_hand_probe_start(a, interpolated_pitch);
         for (i, (hand, item)) in Hand::BOTH.into_iter().zip(items).enumerate() {
             if !shown[i] {
                 continue;
@@ -264,8 +299,26 @@ impl Game<'_> {
                     .swap_animation_scale(&horizon_client::item_render::stack_view(stack))
             });
             let attack = attacks[i];
+            // The mod's swap scale, when it sent one: the same number vanilla's renderer scales the
+            // displayed stack's model by, so a spear dips as far there as it does here.
+            let scale = java_scales.map_or(scale, |scales| scales[i]);
             let inverse_height =
                 horizon_client::first_person::equip_displacement(heights[i], scale);
+            // State only: this does not invoke Java or replace Horizon's hand mesh.
+            // The gated-off helper hands back `None`, so this costs one check per hand.
+            if let Some(frame) = java_hand_frame.as_mut() {
+                if !(hand == Hand::Off && legacy_block)
+                    && !(item.is_none() && (hand == Hand::Off || self.own_invisible()))
+                {
+                    frame.hands[i] = Some(JavaHandSample {
+                        left: self.settings.main_hand_left != (hand == Hand::Off),
+                        using: used_hand == Some(hand),
+                        item: item.as_ref().map(|stack| stack.item.to_string()),
+                        swing: attack,
+                        equip: inverse_height,
+                    });
+                }
+            }
             let snapshot = if mod_api::__private::listened(mod_api::HookId::RenderHand) {
                 item.as_ref()
                     .filter(|stack| stack.count > 0)
@@ -474,6 +527,10 @@ impl Game<'_> {
                 &mut out,
             );
         }
+        if let Some(frame) = java_hand_frame {
+            // Invalid samples clear the mailbox. No Java call is made on the render thread.
+            self.java_hand_probe_publish(frame);
+        }
         // The hand has its own submit storage, which never uses improved
         // transparency (`LevelRenderer` alone calls `setUseImprovedTransparency`):
         // a held player head stays classic.
@@ -482,6 +539,82 @@ impl Game<'_> {
         }
         (out, runs)
     }
+    /// The bridge's hand animation, or all-`None`. Two definitions, no `#[cfg]` in any
+    /// caller's body: the injector of `hand_geometry` reads only that function's body.
+    #[cfg(feature = "java-world-view-wip")]
+    fn java_hand_values(
+        &self, partial: f32,
+    ) -> (Option<f32>, Option<[f32; 2]>, Option<[f32; 2]>, Option<[f32; 2]>) {
+        self.java_hand_animation(partial)
+    }
+
+    #[cfg(not(feature = "java-world-view-wip"))]
+    fn java_hand_values(
+        &self, _partial: f32,
+    ) -> (Option<f32>, Option<[f32; 2]>, Option<[f32; 2]>, Option<[f32; 2]>) {
+        (None, None, None, None)
+    }
+
+    /// The probe's mailbox clear at the start of a hand render. Two definitions and
+    /// nothing but plain calls inside `hand_geometry`: viaHorizon injects that body
+    /// verbatim and refuses unresolved cfg/cfg_attr in it (runs 13 and 14).
+    #[cfg(feature = "java-live-tick-wip")]
+    fn java_hand_probe_begin(&self) {
+        if horizon_jvm::events::live_enabled() {
+            horizon_jvm::hand_input::clear();
+        }
+    }
+
+    #[cfg(not(feature = "java-live-tick-wip"))]
+    fn java_hand_probe_begin(&self) {}
+
+    /// The frame the probe collects for this render, or `None`. The gated-off helper is a
+    /// compile-time `None`, so the consumers inside the injected body stay cfg-free and
+    /// allocate nothing: the only work they do is one `Option` check per hand.
+    #[cfg(feature = "java-live-tick-wip")]
+    fn java_hand_probe_start(&self, partial: f32, pitch: f32) -> Option<JavaHandProbe> {
+        if !horizon_jvm::events::live_enabled() {
+            return None;
+        }
+        self.native_lifecycle.epoch().map(|epoch| JavaHandProbe {
+            epoch: epoch.get(),
+            player: self.own_uuid(),
+            partial,
+            pitch,
+            hands: [None, None],
+        })
+    }
+
+    #[cfg(not(feature = "java-live-tick-wip"))]
+    fn java_hand_probe_start(&self, _partial: f32, _pitch: f32) -> Option<JavaHandProbe> {
+        None
+    }
+
+    /// Hand the collected probe to `horizon-jvm`. The mirror struct exists in every build;
+    /// the bridge type it converts into does not, so the conversion lives here.
+    #[cfg(feature = "java-live-tick-wip")]
+    fn java_hand_probe_publish(&self, probe: JavaHandProbe) {
+        let _ = horizon_jvm::hand_input::publish(horizon_jvm::hand_input::HandFrame {
+            epoch: probe.epoch,
+            player: probe.player,
+            partial: probe.partial,
+            pitch: probe.pitch,
+            hands: probe.hands.map(|sample| {
+                sample.map(|s| horizon_jvm::hand_input::HandSample {
+                    left: s.left,
+                    using: s.using,
+                    item: s.item,
+                    swing: s.swing,
+                    equip: s.equip,
+                })
+            }),
+        });
+    }
+
+    #[cfg(not(feature = "java-live-tick-wip"))]
+    fn java_hand_probe_publish(&self, _probe: JavaHandProbe) {}
+
+
     /// WeatherEffectRenderer: rain and snow columns within the weather radius.
     pub(super) fn weather_geometry(
         &mut self,

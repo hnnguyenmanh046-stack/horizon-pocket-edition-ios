@@ -1311,6 +1311,12 @@ impl Game<'_> {
             self.native_lifecycle.cancel_server_tick();
             return Err(error);
         }
+        // Experimental Java dispatch after successful level work. Disabled by default;
+        // it does not replace native mod tick hooks.
+        #[cfg(feature = "java-live-tick-wip")]
+        if running.is_some() && server {
+            self.java_live_tick_end();
+        }
         // `ServerTickEnd`: an errored tick or an idle-close failure (at
         // the `?` above) never reaches this site.
         {

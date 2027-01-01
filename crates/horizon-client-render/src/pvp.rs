@@ -458,6 +458,8 @@ impl CrosshairCache {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outline {
     pub custom: bool,
+    /// Animate the outline colour through the rainbow.
+    pub rainbow: bool,
     /// A solid colour, at `opacity` percent.
     pub colour: Colour,
     pub opacity: u8,
@@ -474,6 +476,7 @@ impl Default for Outline {
     fn default() -> Self {
         Self {
             custom: false,
+            rainbow: false,
             colour: Colour::Black,
             opacity: 40,
             thickness: 1,
@@ -491,12 +494,31 @@ impl Outline {
             )
         })
     }
+    /// A time-varying rainbow stroke. Preserves the chosen width and opacity.
+    pub fn stroke_at(&self, seconds: f64) -> Option<(u32, f32)> {
+        let (argb, width) = self.stroke()?;
+        if !self.rainbow || !seconds.is_finite() { return Some((argb, width)); }
+        let rgb = rainbow_rgb(seconds);
+        Some(((argb & 0xff00_0000) | rgb, width))
+    }
     /// The fill's ARGB, when there is one.
     pub fn fill(&self) -> Option<u32> {
         self.fill
             .filter(|_| self.custom)
             .map(|c| c.with_opacity(FILL_OPACITY))
     }
+}
+/// RGB hue cycles every six seconds, smoothly crossing all six colour segments.
+pub fn rainbow_rgb(seconds: f64) -> u32 {
+    let hue = seconds.rem_euclid(6.0);
+    let phase = hue.floor() as u8;
+    let rise = ((hue - f64::from(phase)) * 255.0).round() as u32;
+    let fall = 255 - rise;
+    let (r, g, b) = match phase {
+        0 => (255, rise, 0), 1 => (fall, 255, 0), 2 => (0, 255, rise),
+        3 => (0, fall, 255), 4 => (rise, 0, 255), _ => (255, 0, fall),
+    };
+    (r << 16) | (g << 8) | b
 }
 /// The tint a hurt entity flashes (`OverlayTexture`'s red rows). Off, vanilla's: red over 30%.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -845,6 +867,7 @@ impl Pvp {
                 }
             }
             "outline" => o.custom = flag(value, o.custom),
+            "outlineRainbow" => o.rainbow = flag(value, o.rainbow),
             "outlineColour" => o.colour = Colour::parse(value).unwrap_or(o.colour),
             "outlineOpacity" => o.opacity = num(value, OPACITIES, o.opacity),
             "outlineThickness" => o.thickness = num(value, OUTLINE_THICKNESSES, o.thickness),
@@ -954,8 +977,9 @@ impl Pvp {
         let (o, h) = (&self.outline, &self.hit);
         let _ = write!(
             out,
-            "outline:{}\noutlineColour:{}\noutlineOpacity:{}\noutlineThickness:{}\noutlineFill:{}\nhit:{}\nhitColour:{}\nhitOpacity:{}\n",
+            "outline:{}\noutlineRainbow:{}\noutlineColour:{}\noutlineOpacity:{}\noutlineThickness:{}\noutlineFill:{}\nhit:{}\nhitColour:{}\nhitOpacity:{}\n",
             o.custom,
+            o.rainbow,
             o.colour.name(),
             o.opacity,
             o.thickness,
@@ -1113,6 +1137,7 @@ opts! {
     CrosshairHover, "crosshair_hover", "Colour on entities",
         "Another colour while the crosshair is over a mob or a player you could hit, as vanilla's attack indicator knows it.";
     Outline, "outline", "Custom block outline", "Changes the outline around the block you look at.";
+    OutlineRainbow, "outline_rainbow", "Animated rainbow", "Cycles the block outline through rainbow colours.";
     OutlineColour, "outline_colour", "Colour", "The outline's colour. Black at 40% is vanilla's.";
     OutlineOpacity, "outline_opacity", "Opacity", "How solid the outline is.";
     OutlineThickness, "outline_thickness", "Thickness", "The outline's width, in times vanilla's.";
@@ -1218,6 +1243,7 @@ pub fn rows() -> Vec<Result<Opt, &'static str>> {
     rows.extend(
         [
             Outline,
+            OutlineRainbow,
             OutlineColour,
             OutlineOpacity,
             OutlineThickness,
@@ -1284,7 +1310,7 @@ impl Opt {
         use Opt::*;
         match self {
             Crosshair | Outline | Hit => None,
-            OutlineColour | OutlineOpacity | OutlineThickness | OutlineFill => Some(Outline),
+            OutlineRainbow | OutlineColour | OutlineOpacity | OutlineThickness | OutlineFill => Some(Outline),
             HitColour | HitOpacity => Some(Hit),
             HudArmour | HudEffects | HudHeld | HudPing | HudCoords | HudServer | HudCombo
             | HudFps | HudCps | HudKeys | HudClock | HudReach | HudSpeed | HudBackground
@@ -1317,6 +1343,7 @@ impl Opt {
             Opt::CrosshairOutline => c.outline,
             Opt::CrosshairDot => c.dot,
             Opt::Outline => p.outline.custom,
+            Opt::OutlineRainbow => p.outline.rainbow,
             Opt::Hit => p.hit.custom,
             Opt::HudArmour => p.hud.armour,
             Opt::HudArmourPercent => p.hud.armour_percent,
@@ -1439,6 +1466,7 @@ impl Opt {
                 c.hover = step(&all, c.hover, back);
             }
             Opt::Outline => o.custom = !o.custom,
+            Opt::OutlineRainbow => o.rainbow = !o.rainbow,
             Opt::OutlineColour => o.colour = o.colour.step_solid(back),
             Opt::OutlineOpacity => o.opacity = step_by(o.opacity, OPACITIES, 10, back),
             Opt::OutlineThickness => {

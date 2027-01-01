@@ -904,6 +904,12 @@ impl Game<'_> {
                 now.gui_size[1],
             );
             self.build_screen();
+            // A mod's screen laid itself out for the old window: hand it the new size, and
+            // drop the screen if the client can no longer say what that size is.
+            #[cfg(feature = "java-world-view-wip")]
+            if self.java_screen_takes_input() && self.java_screen_send_size().is_err() {
+                self.java_screen_retire();
+            }
         }
     }
     /// `Window.updateFullscreenState`: a fullscreen change made by the window

@@ -433,6 +433,12 @@ impl Game<'_> {
             debug_overlay::refresh_rate_label(f64::from(mhz) / 1000.0)
         });
         if let Some(r) = self.renderer.as_ref().filter(|r| r.render_rate.active()) {
+            #[cfg(target_os = "ios")]
+            if self.hrz_render_bench_enabled() {
+                d.priority(format!("Render GPU {} FPS | Present calls {}/s{present} | screen @{refresh}Hz",
+                    r.render_rate.fps().unwrap_or(0), r.render_rate.present_calls_per_second().unwrap_or(0)));
+                return;
+            }
             d.priority(format!("{}{present} @{refresh}Hz", r.render_rate.line()));
             return;
         }

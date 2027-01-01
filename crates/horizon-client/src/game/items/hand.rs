@@ -404,6 +404,17 @@ impl Game<'_> {
     /// The attack and use part of `Minecraft.tick` for the local player:
     /// attack clicks since the last tick and the held attack button.
     pub(super) fn tick_local_hand(&mut self) -> Result<()> {
+        // Same opt-in diagnostic as remote worlds. It records only state, not world data.
+        #[cfg(target_os = "ios")]
+        super::remote::hrz_mining_debug::record(super::remote::hrz_mining_debug::Snapshot {
+            local: true,
+            ready: self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none(),
+            using_item: self.using.is_some(), miss_time: self.clicks.miss_time,
+            attack_down: self.left,
+            physical_left: self.physical_buttons.contains(&winit::event::MouseButton::Left),
+            mining: self.mining.is_some(), destroying: self.clicks.destroying.active,
+            delay: self.clicks.destroying.delay,
+        });
         if self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none() {
             // Up to each queue's bound; the rest act on the next ticks.
             let attack_clicks = self.attack_clicks.take_tick();

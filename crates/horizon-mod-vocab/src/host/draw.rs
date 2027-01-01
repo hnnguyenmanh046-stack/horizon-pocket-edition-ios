@@ -28,6 +28,21 @@ pub trait DrawContext {
     fn size(&self) -> [f32; 2] {
         unimplemented!("DrawContext::size")
     }
+    /// Mark the current end of the GUI batch for a later `clip_since`.
+    /// The mark is local to this draw callback and must not be kept across frames.
+    fn clip_mark(&self) -> usize {
+        unimplemented!("DrawContext::clip_mark")
+    }
+    /// Translate geometry emitted since a mark in GUI pixels. False for an
+    /// invalid mark, non-finite offset, or non-finite translated geometry.
+    fn translate_since(&mut self, mark: usize, offset: [f32; 2]) -> bool {
+        unimplemented!("DrawContext::translate_since")
+    }
+    /// Clip geometry emitted after `mark` to `[x, y, width, height]` in GUI pixels.
+    /// False for a mark outside the current batch or a non-finite rectangle.
+    fn clip_since(&mut self, mark: usize, rect: [f32; 4]) -> bool {
+        unimplemented!("DrawContext::clip_since")
+    }
     /// Item `item`'s icon drawn with model `model` (`minecraft:paper` as
     /// `mymod:wheel_icon`, an `item_model` of a content mod's), as `native_item`
     /// draws one; false for an unknown item.

@@ -23,6 +23,8 @@ use winit::event::MouseButton;
 #[derive(Default)]
 pub(super) struct ExtrasState {
     fps: FpsCounter,
+    #[cfg(target_os = "ios")]
+    render_bench_setup: bool,
     /// Left and right mouse buttons: held, and their clicks.
     mouse: [bool; 2],
     cps: [Cps; 2],
@@ -38,6 +40,12 @@ pub(super) struct ExtrasState {
 const MINIMAP_BUDGET: Duration = Duration::from_micros(300);
 
 impl Game<'_> {
+    /// Read the lobby's opt-in once per process. Requires a full restart to change.
+    #[cfg(target_os = "ios")]
+    pub(super) fn hrz_render_bench_enabled(&self) -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| Self::game_dir().join("HRZRenderFPSExperiment.enable").is_file())
+    }
     fn extras_now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -65,23 +73,35 @@ impl Game<'_> {
         if !playing {
             self.extras.mouse = [false; 2];
         }
+        #[cfg(target_os = "ios")]
+        if !self.extras.render_bench_setup && self.hrz_render_bench_enabled() {
+            if let Some(r) = self.renderer.as_mut() {
+                r.render_rate.command("bench");
+                r.render_rate.command("hud off");
+                self.extras.render_bench_setup = true;
+            }
+        }
         if self.renderer.as_ref().is_some_and(|r| r.render_rate.enabled()) {
             let hz = self.debug_refresh_rate().map_or(60.0, |v| f64::from(v) / 1000.0);
             let run = playing && self.focused && !self.pause && self.player.is_some()
                 && !self.options.paced_by_split && self.options.frames.is_none();
+            #[cfg(target_os = "ios")]
+            let keep_presentation = self.hrz_render_bench_enabled();
+            #[cfg(not(target_os = "ios"))]
+            let keep_presentation = false;
             if let Some(r) = self.renderer.as_mut() {
                 let previous = r.render_rate.active();
                 r.render_rate.begin(run, hz, std::time::Instant::now());
                 if previous != run {
                     r.wait_submissions();
-                    if run {
+                    if run && !keep_presentation {
                         // Prefer an uncapped surface only when the backend advertises one.
                         r.set_present_mode(false, horizon_client::graphics::PresentMode::Immediate);
                     } else {
                         r.set_present_mode(self.settings.vsync, self.settings.horizon.present_mode);
                     }
                 }
-                if let Some(fps) = r.render_rate.fps() {
+                if let Some(fps) = if keep_presentation { r.render_rate.present_calls_per_second() } else { r.render_rate.fps() } {
                     self.fps = fps as f32;
                 }
             }
@@ -101,10 +121,25 @@ impl Game<'_> {
         self.pvp_frame();
         self.recipes_received_now();
     }
+    /// Match the ordinary F3 FPS line, including its zero-before-first-sample
+    /// behavior in the opt-in iOS GPU-completion benchmark. This is not display Hz.
+    pub(super) fn hud_fps_reading(&self) -> f32 {
+        #[cfg(target_os = "ios")]
+        if self.hrz_render_bench_enabled() {
+            if let Some(r) = self.renderer.as_ref().filter(|r| r.render_rate.active()) {
+                return r.render_rate.fps().unwrap_or(0) as f32;
+            }
+        }
+        self.fps
+    }
     /// The frame counter for mods: fps, min, 1% low.
     pub(super) fn frame_reading(&self) -> (u32, u32, u32) {
         let r = self.extras.fps.reading();
         let fps = self.renderer.as_ref().and_then(|v| v.render_rate.fps()).unwrap_or(r.fps);
+        #[cfg(target_os = "ios")]
+        let fps = if self.hrz_render_bench_enabled() && self.renderer.as_ref().is_some_and(|r| r.render_rate.active()) {
+            self.hud_fps_reading().round() as u32
+        } else { fps };
         (fps, r.min, r.low)
     }
     /// Attack and use clicks in the last second.

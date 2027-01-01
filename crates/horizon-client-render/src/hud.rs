@@ -2041,12 +2041,12 @@ impl HudAtlas {
         let touch = builtin_touch_sprites(&images);
         images.extend(touch);
         images.extend(android_utility_sprites(&images));
-        // The title screen's "JAVA EDITION" banner reads "RUST EDITION".
+        // The title screen banner reads "RUST + JAVA EDITION" for the vanilla sprite.
         if let Some(edition) = images
             .iter_mut()
             .find(|i| i.0 == crate::title_edition::SPRITE)
             && let Some(pixels) =
-                crate::title_edition::rust_edition(edition.1, edition.2, &edition.3)
+                crate::title_edition::rust_java_edition(edition.1, edition.2, &edition.3)
         {
             edition.3 = pixels;
         }
@@ -2686,6 +2686,26 @@ impl HudBatch {
             v.pos[1] = cy + (v.pos[1] - cy) * sy;
         }
     }
+    /// Translate complete geometry after a mark, rejecting invalid input atomically.
+    pub fn translate_since_checked(&mut self, mark: usize, offset: [f32; 2]) -> bool {
+        if mark > self.vertices.len() || mark % 6 != 0 || offset.iter().any(|v| !v.is_finite())
+            || self.vertices[mark..].iter().any(|v| !(v.pos[0] + offset[0]).is_finite() || !(v.pos[1] + offset[1]).is_finite())
+        { return false; }
+        for vertex in &mut self.vertices[mark..] {
+            vertex.pos[0] += offset[0]; vertex.pos[1] += offset[1];
+        }
+        true
+    }
+    /// Clip complete geometry after a mark using a GUI `[x, y, width, height]` rectangle.
+    pub fn clip_since_checked(&mut self, mark: usize, rect: [f32; 4]) -> bool {
+        if mark > self.vertices.len() || mark % 6 != 0 || (self.vertices.len() - mark) % 6 != 0
+            || rect.iter().any(|v| !v.is_finite()) || rect[2] < 0.0 || rect[3] < 0.0 { return false; }
+        let [x, y, w, h] = rect;
+        let (right, bottom) = (x + w, y + h);
+        if !right.is_finite() || !bottom.is_finite() { return false; }
+        self.clip_since(mark, x, y, right, bottom);
+        true
+    }
     pub fn clip_since(&mut self, start: usize, x0: f32, y0: f32, x1: f32, y1: f32) {
         let quads: Vec<[HudVertex; 6]> = self.vertices[start..].as_chunks::<6>().0.to_vec();
         self.vertices.truncate(start);
@@ -2755,8 +2775,16 @@ impl HudBatch {
                 tl.color,
             );
             let end = self.vertices.len();
+            let vertical_gradient = tl.color == tr.color && bl.color == br.color && tl.color != bl.color;
             for v in &mut self.vertices[end - 6..] {
                 v.text = tl.text;
+                // Preserve GUI vertical gradients when a rectangular scissor cuts them.
+                // Uniform and other existing quad styles keep their previous behaviour.
+                if vertical_gradient {
+                    v.color = crate::hud_kit::shapes::mix_colour(
+                        tl.color, bl.color, t(v.pos[1], y_lo, y_hi),
+                    );
+                }
             }
         }
         moved.push(self.vertices.len() as u32);
@@ -4060,6 +4088,45 @@ mod tests {
         encoded[ihdr + 4 + 13] ^= 0xFF;
         let (w, h, rgba) = decode_bytes(&encoded).expect("a bad IHDR CRC decodes, as stb_image's");
         assert_eq!((w, h, rgba.len()), (2, 2, 16));
+    }
+
+    #[test]
+    fn checked_gui_translation_and_clipping_are_bounded() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        let quad = |batch: &mut HudBatch| batch.quad(
+            [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], u32::MAX);
+        quad(&mut batch);
+        let mark = batch.vertices.len();
+        quad(&mut batch);
+        let original = batch.vertices.iter().map(|v| v.pos).collect::<Vec<_>>();
+        assert!(!batch.translate_since_checked(mark + 1, [1.0, 2.0]));
+        assert!(!batch.translate_since_checked(mark, [f32::NAN, 2.0]));
+        assert_eq!(batch.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), original);
+        assert!(batch.translate_since_checked(mark, [10.0, 20.0]));
+        assert_eq!(batch.vertices[0].pos, original[0]);
+        assert_eq!(batch.vertices[mark].pos, [10.0, 20.0]);
+        assert!(!batch.clip_since_checked(mark + 1, [10.0, 20.0, 4.0, 4.0]));
+        assert!(batch.clip_since_checked(mark, [10.0, 20.0, 4.0, 4.0]));
+        assert!(batch.vertices[mark..].iter().all(|v| v.pos[0] <= 14.0 && v.pos[1] <= 24.0));
+    }
+
+    #[test]
+    fn clipping_preserves_vertical_gradient_colours() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        batch.quad(
+            [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            [[0.0; 2]; 4], rgba(0, 0, 0, 255),
+        );
+        for i in [2, 4, 5] { batch.vertices[i].color = rgba(200, 100, 40, 55); }
+        assert!(batch.clip_since_checked(0, [2.0, 2.5, 6.0, 5.0]));
+        assert_eq!(batch.vertices.len(), 6);
+        for v in &batch.vertices {
+            assert!((2.0..=8.0).contains(&v.pos[0]));
+            let expected = if v.pos[1] == 2.5 { rgba(50, 25, 10, 205) }
+                else { assert_eq!(v.pos[1], 7.5); rgba(150, 75, 30, 105) };
+            assert_eq!(v.color, expected);
+        }
     }
 
     #[test]

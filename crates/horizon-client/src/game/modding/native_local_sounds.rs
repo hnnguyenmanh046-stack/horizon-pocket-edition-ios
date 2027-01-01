@@ -340,3 +340,20 @@ mod tests {
         });
     }
 }
+
+impl Game<'_> {
+    /// Called through ClientHost on the game side, not a renderer linked into a mod.
+    pub(super) fn pcm_open(&self, owner: &str, pcm_le: &[u8], channels: u32, rate: u32, volume: f32, looping: bool, position: Option<[f64; 3]>, range: f32, category: u32) -> Option<u64> {
+        use horizon_client_render::audio::{sonoro_pcm, sonoro_pcm_registry};
+        sonoro_pcm_registry::registry().open_le(sonoro_pcm::mixer(), sonoro_pcm::output_available(), owner, pcm_le, channels, rate, volume, looping, position, range, category).ok()
+    }
+    pub(super) fn pcm_playing(&self, owner: &str, id: u64) -> bool {
+        horizon_client_render::audio::sonoro_pcm_registry::registry().playing(owner,id)
+    }
+    pub(super) fn pcm_volume(&self, owner: &str, id: u64, volume: f32) -> bool {
+        horizon_client_render::audio::sonoro_pcm_registry::registry().volume(owner,id,volume)
+    }
+    pub(super) fn pcm_stop(&self, owner: &str, id: u64) -> bool {
+        horizon_client_render::audio::sonoro_pcm_registry::registry().stop(owner,id)
+    }
+}

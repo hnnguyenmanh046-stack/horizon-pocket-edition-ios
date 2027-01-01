@@ -864,6 +864,8 @@ struct Shared {
 #[derive(Default)]
 pub(super) struct Catalog {
     shown: bool,
+    /// A catalog opened from the Mods page stays on mods only.
+    mods_only: bool,
     /// Horizon PE (iOS): a native mod was added since the screen opened: closing it opens the
     /// Mods page, whose top has the build (`catalog_closed`).
     #[cfg(target_os = "ios")]
@@ -1417,7 +1419,7 @@ fn draw_head(ui: &mut Ui<'_>, card: &Catalog, edge: f32, drawn: &mut Vec<([f32; 
         MARGIN,
         8.0,
         color::text(),
-        "Catalog",
+        if card.mods_only { "Mod browser" } else { "Catalog" },
     );
     button(
         ui,
@@ -1441,6 +1443,7 @@ fn draw_head(ui: &mut Ui<'_>, card: &Catalog, edge: f32, drawn: &mut Vec<([f32; 
     const SHELF_H: f32 = 72.0;
     let mut x = MARGIN;
     for (shelf, name) in SHELVES {
+        if card.mods_only && shelf != Shelf::Mods { continue; }
         let width = ui.measure(Face::Semibold, BUTTON_TEXT, name) + 44.0;
         button(
             ui,
@@ -1602,6 +1605,7 @@ impl Game<'_> {
     pub(super) fn open_catalog_on(&mut self, shelf: Shelf) {
         self.catalog.shelf = shelf;
         self.open_catalog();
+        self.catalog.mods_only = cfg!(target_os = "ios") && shelf == Shelf::Mods;
     }
 
     /// The screen, on the shelf it was on.
@@ -1609,6 +1613,7 @@ impl Game<'_> {
         starling_catalog::set_game_home(Self::game_dir());
         let card = &mut self.catalog;
         card.shown = true;
+        card.mods_only = false;
         card.notice = None;
         card.page = None;
         #[cfg(target_os = "ios")]
@@ -2379,6 +2384,7 @@ impl Game<'_> {
                 self.catalog_closed();
             }
             Act::Shelf(shelf) => {
+                if card.mods_only && shelf != Shelf::Mods { return true; }
                 card.shelf = shelf;
                 card.typed_at = None;
                 card.notice = None;
