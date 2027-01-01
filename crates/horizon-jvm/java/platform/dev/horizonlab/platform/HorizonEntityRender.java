@@ -1091,7 +1091,7 @@ public final class HorizonEntityRender {
                 root.render((PoseStack) submit[2], recorder, light, overlay, -1);
                 int n = recorder.vertices.size() / 4 * 4;
                 String texture = texture((RenderType) submit[3]);
-                if (n == 0 || texture == null) return;
+                if (n == 0 || texture == null) return pose;
                 JsonObject o = new JsonObject();
                 o.addProperty("tex", texture);
                 o.addProperty("overlay", recorder.overlay);
