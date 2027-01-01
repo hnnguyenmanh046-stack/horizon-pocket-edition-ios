@@ -276,6 +276,23 @@ jobs:
           exit 1
         fi
         echo 'lobby Obj-C probe ok'
+        # Type-check the app crate for iOS next: its modules are cfg(target_os="ios")-only,
+        # so no host check can see them, and the full build takes ~1h to fail in them.
+        export HORIZON_IOS_PUBLIC='1'
+        export HORIZON_IOS_BUILD_COMMIT="$(cat "$RUNNER_TEMP/staged/build-id.txt")"
+        export HORIZON_GAME_BUILD_ID="$HORIZON_IOS_BUILD_COMMIT"
+        export HRZ_IOS_JVM_ARCHIVE="$RUNNER_TEMP/zero/iphoneos/lib/libwebhtvjvm.a"
+        export HRZ_IOS_BRIDGE_JAR="$GITHUB_WORKSPACE/bridge-built.jar"
+        export HRZ_IOS_PLATFORM_JAR="$RUNNER_TEMP/hrz-real-inputs/platform.jar"
+        if ! RUSTFLAGS='--cfg default_target_pulley' cargo check --target "$IOS_TARGET" -p horizon-ios-game --features java-live-bridge-wip > "$RUNNER_TEMP/iosgame-check.log" 2>&1; then
+          echo '::error::--- ios-game check: error lines ---'
+          grep -E "^(error|warning: unused)" "$RUNNER_TEMP/iosgame-check.log" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::--- ios-game check: first error blocks ---'
+          grep -A16 "^error" "$RUNNER_TEMP/iosgame-check.log" | head -110 | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::ios-game type check failed (see above)'
+          exit 1
+        fi
+        echo 'ios-game type check ok'
     - name: Build game with native mods and experimental Java
       id: build
       env:
