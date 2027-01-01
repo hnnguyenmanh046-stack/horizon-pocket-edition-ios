@@ -564,7 +564,7 @@ jobs:
         if [ -f "$RUNNER_TEMP/hrz-cargo-build.log" ]; then
           grep -E "^error(\[|:)|^warning: unused|panicked" "$RUNNER_TEMP/hrz-cargo-build.log" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
           echo '::error::--- custom build output blocks ---'
-          grep -A25 "Custom build.*failed\|build script.*panicked\|process didn't exit successfully" "$RUNNER_TEMP/hrz-cargo-build.log" | head -80 | while IFS= read -r line; do echo "::error::$line"; done
+          grep -B60 -A25 "process didn't exit successfully" "$RUNNER_TEMP/hrz-cargo-build.log" | head -120 | while IFS= read -r line; do echo "::error::$line"; done
           echo '::error::--- tail of the cargo log ---'
           tail -20 "$RUNNER_TEMP/hrz-cargo-build.log" | while IFS= read -r line; do echo "::error::$line"; done
         fi
