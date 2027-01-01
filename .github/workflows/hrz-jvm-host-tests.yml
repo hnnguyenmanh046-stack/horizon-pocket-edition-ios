@@ -321,6 +321,14 @@ jobs:
                 print(line, flush=True)
         verdict = "PASSED" if "== SCREEN EVIDENCE PASS" in out else "FAILED"
         print(f"::warning::SCREENS-RESULT {verdict} exit={code} jars={used}", flush=True)
+        # Detail rides one annotation: raw step logs are not readable everywhere,
+        # and the API caps annotations per check run (~50), so the evidence lines
+        # are joined into a single (truncated) message.
+        detail = [l.strip() for l in out.splitlines()
+                  if l.startswith("== ") or "SCREEN EVIDENCE" in l or "panicked" in l
+                  or "Fabric did not start" in l]
+        joined = " | ".join(detail)
+        print("::warning::SCREENS-DETAIL " + joined[:7000], flush=True)
         PY
     - name: Facade demand (stub calls per mod, natives queue)
       run: |
