@@ -258,6 +258,25 @@ jobs:
         "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'dev/horizonlab/bridge/StubCounter.class'
         "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'META-INF/services/net.fabricmc.loader.impl.game.GameProvider'
         echo '::notice::bridge JAR built from this tree (with StubCounter)'
+    - uses: actions/cache@v4
+      with:
+        path: .local/ios-cache/minecraft
+        key: ios-minecraft-${{ hashFiles('research-lock.json') }}
+    - name: Prepare the game files and prove the phone lays them out the same
+      run: |
+        set -euo pipefail
+        # A phone's file system is case-sensitive; this Mac's is not.
+        hdiutil create -size 16g -fs 'Case-sensitive APFS' -volname StarlingPrep -type SPARSE \
+          "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+        hdiutil attach "$RUNNER_TEMP/prep.sparseimage" > /dev/null
+        python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
+          --minecraft .local/ios-cache/minecraft --work /Volumes/StarlingPrep/work
+        # The prepared game is what the platform mod (crates/horizon-jvm/java/platform)
+        # is compiled against: the iOS build compiles it from this tree's sources, so
+        # the IPA carries the current mod-facing Java and not an older prebuilt jar.
+        test -f .local/minecraft/26.3/jars/client.jar
+        test -d .local/minecraft/26.3/libraries/client
+        echo '::notice::the prepared 26.3 game is here: the platform mod compiles against it'
     - name: Probe the lobby Obj-C compile (fast fail)
       run: |
         set -uo pipefail
@@ -311,6 +330,26 @@ jobs:
         # Native and catalog mods can add dependencies after the stage lockfile was generated.
         # Let Cargo update the lock here; subsequent wasm build uses that resolved lock with --locked.
         cargo build --release --keep-going --target "$IOS_TARGET" -p horizon-ios-game --features java-live-bridge-wip 2>&1 | tee "$RUNNER_TEMP/hrz-cargo-build.log"
+    - name: Say which platform mod the IPA carries
+      run: |
+        set -euo pipefail
+        # The platform mod (java/platform/) is compiled from this tree's sources when the
+        # build machine has the prepared game (the step above), so the IPA carries the
+        # current mod-facing Java. The prebuilt jar stays the fallback; say which one it
+        # was, so a silent fallback never passes as the current code.
+        built=$(find "target/$IOS_TARGET/release/build" -path '*horizon-jvm-*/out/horizon-platform.jar' -print -quit || true)
+        if [ -z "$built" ]; then
+          echo '::error::the build left no platform mod jar'
+          exit 1
+        fi
+        prebuilt="$RUNNER_TEMP/hrz-real-inputs/platform.jar"
+        new=$(shasum -a 256 "$built" | cut -d' ' -f1)
+        old=$(shasum -a 256 "$prebuilt" | cut -d' ' -f1)
+        if [ "$new" = "$old" ]; then
+          echo '::error::the IPA carries the PREBUILT platform mod: the sources were not compiled'
+          exit 1
+        fi
+        echo "::notice::platform mod compiled from this tree's sources ($new)"
     - name: Verify iOS JVM jimage symbols survive the final link
       run: |
         set -euo pipefail
@@ -344,26 +383,6 @@ jobs:
         path: lock/Cargo.lock
         retention-days: 7
         if-no-files-found: ignore
-    - uses: actions/setup-java@v4
-      if: ${{ success() }}
-      with:
-        distribution: temurin
-        java-version: '25'
-    - uses: actions/cache@v4
-      if: ${{ success() }}
-      with:
-        path: .local/ios-cache/minecraft
-        key: ios-minecraft-${{ hashFiles('research-lock.json') }}
-    - name: Prepare the game files and prove the phone lays them out the same
-      if: ${{ success() }}
-      run: |
-        set -euo pipefail
-        # A phone's file system is case-sensitive; this Mac's is not.
-        hdiutil create -size 16g -fs 'Case-sensitive APFS' -volname StarlingPrep -type SPARSE \
-          "$RUNNER_TEMP/prep.sparseimage" > /dev/null
-        hdiutil attach "$RUNNER_TEMP/prep.sparseimage" > /dev/null
-        python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
-          --minecraft .local/ios-cache/minecraft --work /Volumes/StarlingPrep/work
     - name: Install runtime prerequisites
       run: |
         set -euo pipefail

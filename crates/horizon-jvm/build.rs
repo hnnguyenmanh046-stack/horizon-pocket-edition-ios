@@ -122,8 +122,23 @@ fn main() {
         println!("cargo:rerun-if-env-changed=HRZ_IOS_PLATFORM_JAR");
         let bridge = PathBuf::from(std::env::var_os("HRZ_IOS_BRIDGE_JAR")
             .expect("HRZ_IOS_BRIDGE_JAR must point to a precompiled bridge JAR"));
-        let platform = PathBuf::from(std::env::var_os("HRZ_IOS_PLATFORM_JAR")
-            .expect("HRZ_IOS_PLATFORM_JAR must point to a precompiled platform JAR"));
+        // The platform mod (java/platform/): this tree's sources, compiled here when the
+        // build machine has the game to compile against (the iOS workflow prepares the
+        // game before the build), so the IPA carries this tree's mod-facing Java and not
+        // an older prebuilt jar. Without a game or a JDK the precompiled jar the build
+        // machine was given is used, and the build says so.
+        let platform = match platform_from_source(&manifest, &out, &bridge) {
+            Some(jar) => {
+                println!(
+                    "cargo:warning=horizon-jvm: the platform mod is compiled from this tree's \
+                     sources ({})",
+                    jar.display()
+                );
+                jar
+            }
+            None => PathBuf::from(std::env::var_os("HRZ_IOS_PLATFORM_JAR")
+                .expect("HRZ_IOS_PLATFORM_JAR must point to a precompiled platform JAR")),
+        };
         // Check actual ZIP structure and identifying entries before embedding supplied files.
         for (path, required) in [(&bridge, SERVICE), (&platform, "fabric.mod.json")] {
             let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -232,8 +247,55 @@ fn main() {
     zip.write_all(PROVIDER).unwrap();
     zip.finish().unwrap();
 
-    platform(&manifest, &out, &libs, &classes, &javac);
+    platform(&manifest, &out, &libs, &classes, &javac, "horizon-platform.jar");
     build_ios_guard::validate(ios, false, &out).unwrap_or_else(|reason| panic!("{reason}"));
+}
+
+/// The platform mod compiled from this tree's sources, when the build machine has what
+/// it needs: the prepared game (its jar and libraries), a JDK and Fabric Loader's jars.
+/// None when there is no game or no compiler: the caller then uses the precompiled jar.
+fn platform_from_source(manifest: &Path, out: &Path, bridge: &Path) -> Option<PathBuf> {
+    let root = manifest.join("../..");
+    if prepared_game(&root).is_none() {
+        println!(
+            "cargo:warning=horizon-jvm: no prepared game in .local/minecraft: the iOS build \
+             uses the precompiled platform JAR"
+        );
+        return None;
+    }
+    let javac = javac();
+    if !have_javac(&javac) {
+        println!(
+            "cargo:warning=horizon-jvm: no javac for the platform mod: the iOS build uses the \
+             precompiled platform JAR"
+        );
+        return None;
+    }
+    let libs = libs::ensure(&root.join(".local/bridge/lib")).unwrap_or_else(|e| {
+        panic!("horizon-jvm: Fabric Loader's jars are needed to compile the platform mod: {e}")
+    });
+    platform(
+        manifest,
+        out,
+        &libs,
+        bridge,
+        &javac,
+        "horizon-platform-built.jar",
+    );
+    Some(out.join("horizon-platform-built.jar"))
+}
+
+/// Whether a JDK's compiler is there: `javac()` names the PATH's one when JAVA_HOME is unset.
+fn have_javac(javac: &Path) -> bool {
+    if javac.is_file() {
+        return true;
+    }
+    let name = javac.to_string_lossy().into_owned();
+    std::env::var_os("PATH")
+        .map(|path| {
+            std::env::split_paths(&path).any(|dir| dir.join(&name).is_file())
+        })
+        .unwrap_or(false)
 }
 
 /// The prepared game of this checkout: its client jar and libraries, if prepared.
@@ -277,10 +339,20 @@ fn fabric_api_modules(jar: &Path, dir: &Path) -> Vec<PathBuf> {
     modules
 }
 
-/// Builds `horizon-platform.jar`, or an empty file when there is no prepared game.
-fn platform(manifest: &Path, out: &Path, libs: &[PathBuf], bridge_classes: &Path, javac: &Path) {
+/// Builds the platform mod's jar under `jar_name`, or leaves it empty when there is no
+/// prepared game (the sources then travel with the binary and are built on the player's
+/// machine, `src/platform.rs`). `bridge` is on the class path: the bridge's classes
+/// (the compiled ones on a host build, its jar on an iOS one).
+fn platform(
+    manifest: &Path,
+    out: &Path,
+    libs: &[PathBuf],
+    bridge: &Path,
+    javac: &Path,
+    jar_name: &str,
+) {
     println!("cargo:rerun-if-changed=java/platform");
-    let jar_path = out.join("horizon-platform.jar");
+    let jar_path = out.join(jar_name);
     let root = manifest.join("../..");
     let sources_dir = manifest.join("java/platform");
     let src_path = out.join("horizon-platform-src.zip");
@@ -311,7 +383,7 @@ fn platform(manifest: &Path, out: &Path, libs: &[PathBuf], bridge_classes: &Path
     class_path.push(game);
     class_path.extend(game_libraries);
     class_path.extend(modules);
-    class_path.push(bridge_classes.to_path_buf());
+    class_path.push(bridge.to_path_buf());
     let mut args: Vec<std::ffi::OsString> = [
         "--release",
         "21",

@@ -224,127 +224,18 @@ public final class HorizonMixinTable {
     public record Where(String side, String what) {}
 
     /** The actions Horizon routes to the mirror: their vanilla methods, any class of the chain. */
-    public static final Set<String> BREAK = Set.of("destroyBlock", "playerWillDestroy", "playerDestroy",
-            "destroy", "dropResources", "getDrops", "spawnAfterBreak", "popExperience", "mineBlock",
-            "canDestroyBlock", "onDestroyedByPlayer", "removeBlock");
-    public static final Set<String> RANDOM_TICK = Set.of("randomTick", "growCrops", "getGrowthSpeed",
-            "advanceTree", "isRandomlyTicking", "canGrow", "grow");
-    public static final Set<String> USE_ON = Set.of("useItemOn", "useWithoutItem", "useOn", "place",
-            "placeBlock", "updatePlacementContext", "getPlacementState", "growCrop", "performBonemeal",
-            "isValidBonemealTarget", "isBonemealSuccess", "useOnRelease");
-    public static final Set<String> PICKUP = Set.of("playerTouch", "take", "add");
-    public static final Set<String> XP = Set.of("playerTouch", "repairPlayerItems", "giveExperiencePoints",
-            "giveExperienceLevels", "award", "tryMergeToExisting", "canMerge", "merge", "getValue");
-
-    private static final String GAME_MODE = "net/minecraft/server/level/ServerPlayerGameMode";
-    private static final String ITEM_ENTITY = "net/minecraft/world/entity/item/ItemEntity";
-    private static final String ORB = "net/minecraft/world/entity/ExperienceOrb";
+    public static final Set<String> BREAK = dev.horizonlab.bridge.fabric.HorizonMethodTable.BREAK;
+    public static final Set<String> RANDOM_TICK = dev.horizonlab.bridge.fabric.HorizonMethodTable.RANDOM_TICK;
+    public static final Set<String> USE_ON = dev.horizonlab.bridge.fabric.HorizonMethodTable.USE_ON;
 
     /** The points Horizon fires event-like injections at (HorizonServer's hook calls). */
-    private static final Set<String> FIRED = Set.of(
-            "net/minecraft/server/MinecraftServer.loadLevel", "net/minecraft/server/MinecraftServer.tickServer",
-            "net/minecraft/server/MinecraftServer.<init>",
-            "net/minecraft/server/level/ServerLevel.tick", "net/minecraft/server/level/ServerLevel.<init>",
-            "net/minecraft/world/level/Level.<init>",
-            "net/minecraft/server/level/ServerPlayer.tick", "net/minecraft/world/entity/player/Player.tick",
-            "net/minecraft/server/level/ServerPlayer.die", "net/minecraft/world/entity/LivingEntity.die",
-            "net/minecraft/world/entity/LivingEntity.dropAllDeathLoot",
-            "net/minecraft/server/level/ServerPlayer.restoreFrom",
-            "net/minecraft/server/players/PlayerList.placeNewPlayer", "net/minecraft/server/players/PlayerList.remove",
-            "net/minecraft/server/level/ServerPlayer.hurtServer", "net/minecraft/world/entity/player/Player.hurtServer",
-            "net/minecraft/world/entity/LivingEntity.hurtServer",
-            "net/minecraft/client/Minecraft.runTick", "net/minecraft/client/Minecraft.tick",
-            GAME_MODE + ".useItem", GAME_MODE + ".destroyBlock",
-            // A player's hit on and use of Horizon's entities (HorizonVanillaActions.entity).
-            "net/minecraft/world/entity/player/Player.attack", "net/minecraft/world/entity/player/Player.interactOn",
-            "net/minecraft/world/item/ItemStack.use",
-            // A player picking a hotbar slot, getting onto a vehicle (HorizonVanillaActions).
-            "net/minecraft/world/entity/player/Inventory.setSelectedSlot", "net/minecraft/world/entity/Entity.startRiding",
-            // Getting off, a player's new effect (HorizonVanillaActions).
-            "net/minecraft/world/entity/Entity.stopRiding", "net/minecraft/world/entity/LivingEntity.stopRiding",
-            "net/minecraft/world/entity/Entity.removeVehicle", "net/minecraft/world/entity/player/Player.removeVehicle",
-            "net/minecraft/world/entity/LivingEntity.addEffect",
-            // A player's jump (HorizonVanillaActions.jumpStart, jumpEnd).
-            "net/minecraft/world/entity/LivingEntity.jumpFromGround", "net/minecraft/world/entity/player/Player.jumpFromGround",
-            // A player's teleport, in its level or to another (HorizonVanillaActions.teleportStart, teleportEnd).
-            "net/minecraft/server/level/ServerPlayer.teleport");
+    private static final Set<String> FIRED = dev.horizonlab.bridge.fabric.HorizonMethodTable.FIRED;
 
     public static Where where(String owner, String method) {
-        String key = owner + "." + method;
-        if (!owner.startsWith("net/minecraft/") && !owner.startsWith("com/mojang/")) return new Where("java", "a mod's or library's class");
-        if (owner.startsWith("net/minecraft/client/") || owner.startsWith("com/mojang/blaze3d/")) {
-            if (FIRED.contains(key)) return new Where("fired", "the headless client's tick");
-            return new Where("java", "the headless client (screens, HUD, client ticks; not Horizon's rendering)");
-        }
-        // The actions Horizon routes.
-        if (owner.equals(GAME_MODE) && method.equals("useItemOn")) return new Where("routed", "using a block");
-        if (owner.equals(GAME_MODE) && method.equals("destroyBlock")) return new Where("routed", "breaking a block");
-        if (owner.equals(ITEM_ENTITY) && PICKUP.contains(method)) return new Where("routed", "item pickup");
-        if (owner.equals(ORB) && XP.contains(method)) return new Where("routed", "experience orbs");
-        // A player's attack on Horizon's mobs: Player.attack runs on copies when mods patch it
-        // (HorizonCombat); precipitation asks the biomes on the mirror (HorizonVanillaActions).
-        if (key.equals("net/minecraft/server/PlayerAdvancements.award")) return new Where("routed", "a player's advancements (vanilla's award on the mirror)");
-        if (key.equals("net/minecraft/world/entity/player/Player.attack")) return new Where("routed", "a player's attack (on copies of Horizon's mobs)");
-        if (owner.equals("net/minecraft/world/level/biome/Biome") && (method.equals("shouldSnow") || method.equals("shouldFreeze")
-                || method.equals("getPrecipitationAt") || method.equals("warmEnoughToRain") || method.equals("coldEnoughToSnow"))
-                || key.equals("net/minecraft/server/level/ServerLevel.tickPrecipitation")) {
-            return new Where("routed", "precipitation (ice, snow, cauldrons)");
-        }
-        if ((method.equals("causeFallDamage") || method.equals("calculateFallDamage")) && (owner.equals("net/minecraft/world/entity/LivingEntity")
-                || owner.equals("net/minecraft/world/entity/player/Player") || owner.equals("net/minecraft/server/level/ServerPlayer"))) {
-            return new Where("routed", "a player's fall damage");
-        }
-        if (FIRED.contains(key)) return new Where("fired", "Horizon fires it");
-        if (owner.equals("net/minecraft/world/inventory/ResultSlot")) {
-            return new Where("java", "crafting results (vanilla's onTake on copies of the grid and result)");
-        }
-        if (owner.startsWith("net/minecraft/world/item/") && (method.equals("use") || method.equals("releaseUsing")
-                || method.equals("finishUsingItem"))) {
-            return method.equals("use") ? new Where("routed", "using an item in the air") : new Where("rust", "items in use (Horizon's)");
-        }
-        boolean block = owner.startsWith("net/minecraft/world/level/block/") && !owner.contains("/entity/");
-        boolean item = owner.startsWith("net/minecraft/world/item/");
-        if (block && RANDOM_TICK.contains(method)) return new Where("routed", "random ticks");
-        if (block && BREAK.contains(method)) return new Where("routed", "breaking a block");
-        if ((block || item) && USE_ON.contains(method)) return new Where("routed", "using an item on a block");
-        if (item && method.equals("mineBlock")) return new Where("routed", "breaking a block");
-        if (owner.equals("net/minecraft/world/entity/player/Inventory") || owner.equals("net/minecraft/world/entity/player/Player")) {
-            if (method.equals("add") || method.equals("take")) return new Where("routed", "item pickup");
-            if (method.startsWith("giveExperience")) return new Where("routed", "experience orbs");
-        }
-        // Parts the mirror runs.
-        if (owner.startsWith("net/minecraft/world/level/levelgen/") || owner.startsWith("net/minecraft/world/level/chunk/")
-                || owner.startsWith("net/minecraft/world/level/biome/") && !method.contains("Temperature")
-                        && !method.contains("Snow") && !method.contains("Freeze") && !method.contains("Precipitation")) {
-            return new Where("java", "worldgen (Java when mods change a dimension's generation)");
-        }
-        if (owner.startsWith("net/minecraft/world/inventory/")) return new Where("java", "menus (mods' menus; vanilla's are Horizon's)");
-        if (owner.startsWith("net/minecraft/world/item/crafting/") || owner.startsWith("net/minecraft/server/packs/")
-                || owner.startsWith("net/minecraft/resources/") || owner.startsWith("net/minecraft/core/")
-                || owner.startsWith("net/minecraft/tags/") || owner.startsWith("net/minecraft/util/")
-                || owner.startsWith("net/minecraft/nbt/") || owner.startsWith("net/minecraft/network/")
-                || owner.startsWith("net/minecraft/commands/") || owner.startsWith("net/minecraft/data/")
-                || owner.startsWith("net/minecraft/world/level/storage/loot/") || owner.startsWith("com/mojang/")
-                || owner.equals("net/minecraft/server/ReloadableServerResources")
-                || owner.startsWith("net/minecraft/server/commands/")) {
-            return new Where("java", "data, registries, codecs (loaded in the mirror; Horizon has its own copy)");
-        }
-        if (owner.startsWith("net/minecraft/world/level/block/entity/")) {
-            return new Where("java", "block entities (mods' own; vanilla's are Horizon's)");
-        }
-        if (owner.equals("net/minecraft/world/entity/player/Inventory")) {
-            return new Where("rust", "the player's inventory (Horizon's; mirrored into Java for mods)");
-        }
-        if (owner.startsWith("net/minecraft/world/entity/")) {
-            return new Where("rust", "entities (Horizon's; in Java for mods' own entities only)");
-        }
-        if (owner.startsWith("net/minecraft/world/level/block/")) return new Where("rust", "block behaviour (Horizon's; in Java for mods' blocks)");
-        if (owner.startsWith("net/minecraft/world/item/")) return new Where("rust", "items (Horizon's; in Java for mods' items)");
-        if (owner.startsWith("net/minecraft/server/level/ServerLevel") || owner.startsWith("net/minecraft/world/level/Level")) {
-            return new Where("rust", "the level's tick (Horizon's; block reads and writes reach Horizon's world)");
-        }
-        if (owner.startsWith("net/minecraft/server/")) return new Where("rust", "the server (Horizon's)");
-        return new Where("rust", "Horizon's");
+        // The rules live in the bridge (dev.horizonlab.bridge.fabric.HorizonMethodTable), so
+        // the 0b report (which runs without this platform mod) and this table cannot drift.
+        var w = dev.horizonlab.bridge.fabric.HorizonMethodTable.where(owner, method);
+        return new Where(w.side(), w.what());
     }
 
     /** Whether a patch takes effect: its method runs in Java, or Horizon fires or routes it. */
