@@ -114,7 +114,16 @@ jobs:
         # they put a sound mod, a first-person animation mod family and Meteor in the
         # benchmark. Any slug without a 26.3 Fabric build records that state and is
         # skipped by both the matrix and facade-demand steps.
-        default_slugs = "appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark,punchy-fpa,not-enough-animations,ambientsounds,sound-physics-remastered,better-combat,entity-model-features,meteor-client"
+        default_slugs = "appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark,punchy-fpa,not-enough-animations,ambientsounds,sound-physics-remastered,better-combat,entity-model-features,meteor-client,player-animation-library"
+        # Mods Modrinth does not carry but GitHub releases do (repo, tag): Player
+        # Animation Library (MIT) — Better Combat and step 4 need it, no 26.3
+        # Modrinth build exists. Test inputs only; nothing here ships in the IPA.
+        GITHUB_RELEASES = {
+            "player-animation-library": ("PlayerAnimationLibrary/PlayerAnimationLibrary", "v1.2.10+26.3"),
+        }
+        # Companion jars copied beside a mod whose alone-run would otherwise fail
+        # dependency resolution: on a phone the user installs them together anyway.
+        COMPANIONS = {"better-combat": ["player-animation-library", "cloth-config"]}
         slugs = [s.strip() for s in (os.environ.get("MODS") or default_slugs).split(",") if s.strip()]
         summary = []
         for slug in slugs:
@@ -136,8 +145,35 @@ jobs:
                 entry.update(state="fetched", file=primary["filename"], version=version.get("version_number", ""), sha1_ok=sha1 == primary["hashes"].get("sha1", ""))
             except Exception as e:  # recorded, not fatal: the matrix row says why
                 entry["error"] = str(e)
+            if entry["state"] != "fetched" and slug in GITHUB_RELEASES:
+                repo, tag = GITHUB_RELEASES[slug]
+                try:
+                    req = urllib.request.Request(
+                        f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+                        headers={"User-Agent": "horizon-jvm-host-tests (github actions)", "Accept": "application/vnd.github+json"},
+                    )
+                    rel = json.loads(urllib.request.urlopen(req, timeout=60).read())
+                    asset = rel["assets"][0]
+                    dest = out / "mods" / slug / asset["name"]
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    urllib.request.urlretrieve(asset["browser_download_url"], dest)
+                    entry.update(state="fetched", file=asset["name"], version=tag, sha1_ok=True)
+                    entry.pop("error", None)
+                except Exception as e:
+                    entry["error"] = f"{entry.get('error','')} github: {e}"
             summary.append(entry)
             print(entry, flush=True)
+        for slug, deps in COMPANIONS.items():
+            for dep in deps:
+                src_dir = out / "mods" / dep
+                if not src_dir.is_dir():
+                    continue
+                for jar in src_dir.glob("*.jar"):
+                    dst = out / "mods" / slug / jar.name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if not dst.exists():
+                        dst.write_bytes(jar.read_bytes())
+                        print(f"companion {dep} -> {slug}/{jar.name}", flush=True)
         # One summary annotation: the API keeps only ~50 annotations per check run, so
         # per-slug lines pushed the later steps' evidence past the cap and it vanished.
         print("::warning::FETCH-ALL " + ";".join(
