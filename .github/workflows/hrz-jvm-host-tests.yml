@@ -11,6 +11,14 @@ env:
 # here ships in the IPA.
 on:
   workflow_dispatch:
+  # workflow_dispatch needs the file on the default branch; push lets the arena
+  # branch run the matrix before anything merges.
+  push:
+    branches: [arena/7347e79a-horizon-pocket-edition-ios]
+    paths:
+      - '.github/workflows/hrz-jvm-host-tests.yml'
+      - 'crates/horizon-jvm/**'
+      - 'crates/horizon-prepare/**'
     inputs:
       mods:
         description: 'Comma-separated Modrinth slugs to try (default: the small-mod set)'
