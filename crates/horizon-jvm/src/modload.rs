@@ -411,8 +411,21 @@ pub fn compare(a: &str, b: &str) -> std::cmp::Ordering {
         let (x, y) = (ac.get(i).map(String::as_str), bc.get(i).map(String::as_str));
         let ord = match (x, y) {
             (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Less,
-            (Some(_), None) => Ordering::Greater,
+            // Trailing zero segments do not change the version (1.0 == 1.0.0).
+            (None, Some(y)) => {
+                if y.parse::<u64>().map_or(false, |n| n == 0) {
+                    Ordering::Equal
+                } else {
+                    Ordering::Less
+                }
+            }
+            (Some(x), None) => {
+                if x.parse::<u64>().map_or(false, |n| n == 0) {
+                    Ordering::Equal
+                } else {
+                    Ordering::Greater
+                }
+            }
             (Some(x), Some(y)) => {
                 let (xn, yn) = (x.parse::<u64>(), y.parse::<u64>());
                 match (xn, yn) {
