@@ -667,6 +667,7 @@
   "horizon.pages.split_profiles": "Qui joue ?",
   "horizon.pages.split_profiles.tooltip": "Qui joue : un profil conservé dans ce dossier de jeu.",
   "horizon.pages.split_settings": "Options de l'écran partagé",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Configuration de l'écran partagé",
   "horizon.pages.split_setup.tooltip": "Les fenêtres, les écrans et la place de chaque joueur.",
   "horizon.pages.studio": "Replay Studio",

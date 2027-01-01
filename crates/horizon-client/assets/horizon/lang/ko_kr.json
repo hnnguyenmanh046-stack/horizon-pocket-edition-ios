@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "플레이어 선택",
   "horizon.pages.split_profiles.tooltip": "플레이어: 이 게임 폴더에 보관되는 프로필입니다.",
   "horizon.pages.split_settings": "화면 분할 설정",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "화면 분할 구성",
   "horizon.pages.split_setup.tooltip": "창과 모니터, 그리고 플레이어가 플레이할 위치입니다.",
   "horizon.pages.studio": "리플레이 스튜디오",

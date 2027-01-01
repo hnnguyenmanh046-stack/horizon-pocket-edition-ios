@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "ko igra?",
   "horizon.pages.split_profiles.tooltip": "Ko igra: profil koji se čuva u ovoj fascikli igre.",
   "horizon.pages.split_settings": "Splitscreen postavke",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Splitscreen podešavanje",
   "horizon.pages.split_setup.tooltip": "Prozori i monitori, i ko gde igra.",
   "horizon.pages.studio": "Studio za reprize",

@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Kiu ludas?",
   "horizon.pages.split_profiles.tooltip": "Kiu ludas: profilo konservita en ĉi tiu luddosierujo.",
   "horizon.pages.split_settings": "Splitekranaj Agordoj",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Agordo de Splitekrano",
   "horizon.pages.split_setup.tooltip": "La fenestroj kaj monitoroj, kaj kiu ludas kie.",
   "horizon.pages.studio": "Ripeta Studio",

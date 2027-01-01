@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Sino naglalaro?",
   "horizon.pages.split_profiles.tooltip": "Sino ang gumaganap: isang profile na nakatago sa folder ng larong ito.",
   "horizon.pages.split_settings": "Mga Setting ng Splitscreen",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Pag-setup ng Splitscreen",
   "horizon.pages.split_setup.tooltip": "Ang mga bintana at monitor, at kung saan naglalaro.",
   "horizon.pages.studio": "Replay Studio",

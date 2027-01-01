@@ -682,6 +682,7 @@
   "horizon.pages.split_profiles": "Хто грає?",
   "horizon.pages.split_profiles.tooltip": "Хто грає: профіль, що зберігається в цій теці гри.",
   "horizon.pages.split_settings": "Налаштування розділеного екрана",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Розділений екран",
   "horizon.pages.split_setup.tooltip": "Гравці на цьому комп’ютері: геймпади можуть долучитися до вашого світу.",
   "horizon.pages.studio": "Студія повторів",

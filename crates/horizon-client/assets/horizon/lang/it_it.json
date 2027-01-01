@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Chi sta giocando?",
   "horizon.pages.split_profiles.tooltip": "Chi gioca: un profilo conservato in questa cartella del gioco.",
   "horizon.pages.split_settings": "Impostazioni schermo diviso",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Configurazione dello schermo diviso",
   "horizon.pages.split_setup.tooltip": "Le finestre, i monitor e chi gioca dove.",
   "horizon.pages.studio": "Replay Studio",

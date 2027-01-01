@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Vem spelar?",
   "horizon.pages.split_profiles.tooltip": "Vem spelar: en profil som finns i den här spelmappen.",
   "horizon.pages.split_settings": "Inställningar för delad skärm",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Inställning av delad skärm",
   "horizon.pages.split_setup.tooltip": "Fönstren och bildskärmarna, och vem spelar var.",
   "horizon.pages.studio": "Replay Studio",

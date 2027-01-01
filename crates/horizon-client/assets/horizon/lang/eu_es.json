@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Nor ari da jolasten?",
   "horizon.pages.split_profiles.tooltip": "Nork jokatzen du: jokoaren karpeta honetan gordetako profila.",
   "horizon.pages.split_settings": "Pantaila zatituko ezarpenak",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Pantaila zatituaren konfigurazioa",
   "horizon.pages.split_setup.tooltip": "Leihoak eta monitoreak, eta nork jokatzen duen non.",
   "horizon.pages.studio": "Replay Studio",

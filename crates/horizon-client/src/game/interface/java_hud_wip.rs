@@ -548,6 +548,16 @@ impl Game<'_> {
         self.java_screen_input(&ScreenCommand::ModConfig { mod_id })
     }
 
+    /// Ask Java to open its Mods page (the pause menu's Mods button): the same
+    /// session opening as [`Self::java_request_mod_config`], for the page itself
+    /// (every mod with a settings screen, as buttons).
+    pub(super) fn java_request_mods_page(&mut self) -> Result<(), &'static str> {
+        use horizon_jvm::events::screen_commands::ScreenCommand;
+        if !horizon_jvm::events::live_enabled() { return Err("Java live bridge is disabled"); }
+        if self.java_screen.is_none() { self.java_screen_state(true)?; }
+        self.java_screen_input(&ScreenCommand::ModsPage)
+    }
+
     /// The screen frame to draw now: only while live, open and fully supported.
     pub(super) fn java_screen_frame(&self) -> Option<&JavaHudFrame> {
         if !horizon_jvm::events::live_enabled() { return None; }

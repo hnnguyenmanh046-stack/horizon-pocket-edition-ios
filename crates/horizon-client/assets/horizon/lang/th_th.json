@@ -682,6 +682,7 @@
   "horizon.pages.split_profiles": "ใครกำลังเล่นอยู่?",
   "horizon.pages.split_profiles.tooltip": "ใครเล่น: โปรไฟล์ที่เก็บไว้ในโฟลเดอร์เกมนี้",
   "horizon.pages.split_settings": "การตั้งค่าการแบ่งหน้าจอ",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "การตั้งค่าแยกหน้าจอ",
   "horizon.pages.split_setup.tooltip": "หน้าต่างและจอภาพและใครเล่นที่ไหน",
   "horizon.pages.studio": "สตูดิโอรีเพลย์",

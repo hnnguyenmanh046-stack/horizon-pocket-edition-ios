@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Kuka pelaa?",
   "horizon.pages.split_profiles.tooltip": "Kuka pelaa: tässä pelikansiossa säilytettävä profiili.",
   "horizon.pages.split_settings": "Jaetun näytön asetukset",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Jaetun näytön asetukset",
   "horizon.pages.split_setup.tooltip": "Ikkunat ja näytöt ja kuka pelaa missä.",
   "horizon.pages.studio": "Toisto-studio",

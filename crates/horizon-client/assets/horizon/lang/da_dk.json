@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Hvem spiller?",
   "horizon.pages.split_profiles.tooltip": "Hvem spiller: en profil gemt i denne spilmappe.",
   "horizon.pages.split_settings": "Indstillinger for splitskærm",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Opsætning af splitskærm",
   "horizon.pages.split_setup.tooltip": "Vinduerne og skærmene, og hvem spiller hvor.",
   "horizon.pages.studio": "Genafspilningsstudio",

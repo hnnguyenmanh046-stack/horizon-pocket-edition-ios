@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Cine joacă?",
   "horizon.pages.split_profiles.tooltip": "Cine joacă: un profil păstrat în acest folder de joc.",
   "horizon.pages.split_settings": "Setări pentru ecran împărțit",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Configurare splitscreen",
   "horizon.pages.split_setup.tooltip": "Ferestrele și monitoarele și cine joacă unde.",
   "horizon.pages.studio": "Studio reluări",

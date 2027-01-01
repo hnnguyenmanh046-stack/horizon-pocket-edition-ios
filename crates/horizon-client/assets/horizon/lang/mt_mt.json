@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Min qed jilgħab?",
   "horizon.pages.split_profiles.tooltip": "Min jilgħab: profil miżmum f'dan il-folder tal-logħob.",
   "horizon.pages.split_settings": "Settings tas-Splitscreen",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Konfigurazzjoni tas-Splitscreen",
   "horizon.pages.split_setup.tooltip": "It-twieqi u l-moniters, u min jilgħab fejn.",
   "horizon.pages.studio": "Studio tar-Replay",

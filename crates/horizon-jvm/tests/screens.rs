@@ -299,6 +299,13 @@ fn mod_settings_screens_open_click_and_persist() {
         println!("== SCREEN {id} Done @ ({:.0},{:.0}); clicking it", done.cx, done.cy);
         click(STEVE_UUID, done.cx, done.cy);
         pump(&steve, &world, &mut tick, &mut frames, 4);
+        // Done returns to the Mods page (the settings screens' parent), whose
+        // buttons are the listed mods' names.
+        if let Some(back) = frames.last() {
+            let names: Vec<&String> = listed.iter().map(|(_, n)| n).collect();
+            let on_page = texts(back).iter().any(|t| names.contains(&&t.text));
+            println!("== SCREEN {id} after Done is back on the Mods page: {on_page}");
+        }
 
         let after = snapshot_config(&dir);
         let mut changed: Vec<PathBuf> = Vec::new();

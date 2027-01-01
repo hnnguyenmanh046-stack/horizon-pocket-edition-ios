@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "kto hrá?",
   "horizon.pages.split_profiles.tooltip": "Kto hrá: profil uložený v tomto priečinku hry.",
   "horizon.pages.split_settings": "Nastavenia rozdelenej obrazovky",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Nastavenie rozdelenej obrazovky",
   "horizon.pages.split_setup.tooltip": "Okná a monitory a kto kde hrá.",
   "horizon.pages.studio": "Replay Studio",

@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Хэн тоглож байна вэ?",
   "horizon.pages.split_profiles.tooltip": "Хэн тоглодог: энэ тоглоомын хавтсанд хадгалагдсан профайл.",
   "horizon.pages.split_settings": "Дэлгэц хуваах тохиргоо",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Дэлгэц хуваах тохиргоо",
   "horizon.pages.split_setup.tooltip": "Цонх, дэлгэц, хэн хаана тоглодог.",
   "horizon.pages.studio": "Replay Studio",

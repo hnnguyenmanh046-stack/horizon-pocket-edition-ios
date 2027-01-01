@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "誰が遊んでるの？",
   "horizon.pages.split_profiles.tooltip": "プレイする人: このゲーム フォルダーに保存されているプロフィール。",
   "horizon.pages.split_settings": "分割画面設定",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "分割画面のセットアップ",
   "horizon.pages.split_setup.tooltip": "窓やモニター、そして誰がどこでプレイするか。",
   "horizon.pages.studio": "リプレイスタジオ",

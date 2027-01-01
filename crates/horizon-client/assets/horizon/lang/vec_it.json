@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Chi xe che zoga?",
   "horizon.pages.split_profiles.tooltip": "Chi gioca: un profilo tenuto in questa cartella del gioco.",
   "horizon.pages.split_settings": "Inpostasion del schermo diviso",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Configurasion del schermo diviso",
   "horizon.pages.split_setup.tooltip": "Le finestre e i monitor, e chi gioca dove.",
   "horizon.pages.studio": "Studio de riprodusion",

@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Quis ludit?",
   "horizon.pages.split_profiles.tooltip": "Qui ludit: profile conservari in hoc ludo folder.",
   "horizon.pages.split_settings": "Splitscreen Optiones",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Splitscreen PRAEFIXUS",
   "horizon.pages.split_setup.tooltip": "Fenestrae et monitores et qui ubi ludit.",
   "horizon.pages.studio": "Studio Replay",
