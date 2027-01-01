@@ -189,6 +189,11 @@ jobs:
             top = "; ".join(r["stubs_top"][:3])
             lines.append(f"| {r['slug']} | {r.get('version','')} | {r['boot']} | {r.get('started_ms','')} | {r.get('failures','')} | {top} |")
         (base / "matrix.md").write_text("\n".join(lines) + "\n")
+        # Annotations are the readable channel where artifact downloads are not.
+        for r in rows:
+            print(f"::warning::MATRIX {r['slug']} boot={r['boot']} started_ms={r.get('started_ms','')} failures={r.get('failures','')} version={r.get('version','')} state={r.get('state','')} file={r.get('file','')}")
+            for top in r["stubs_top"][:3]:
+                print(f"::warning::MATRIX-STUB {r['slug']} {top}")
         PY
     - name: Upload the matrix
       if: ${{ always() }}
