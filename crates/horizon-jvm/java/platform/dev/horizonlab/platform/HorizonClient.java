@@ -4339,7 +4339,17 @@ public final class HorizonClient {
         }
         var screen = SCREENS.get(id);
         var player = OWNERS.get(id);
-        if (screen == null || player == null) return;
+        if (screen == null || player == null) {
+            // The GUI's size with no screen open: the window lays out in it, so the
+            // screen that opens next is laid out in it too (a size sent before the
+            // screen opens is not lost).
+            if (kind.equals("size")) {
+                width = in.get("width").getAsInt();
+                height = in.get("height").getAsInt();
+                windowSize();
+            }
+            return;
+        }
         if (DEBUG_INPUT) Natives.log("screen input " + json + " to " + screen.getClass().getName());
         double x = in.has("x") ? in.get("x").getAsDouble() : MOUSE.getOrDefault(id, new double[2])[0];
         double y = in.has("y") ? in.get("y").getAsDouble() : MOUSE.getOrDefault(id, new double[2])[1];

@@ -161,8 +161,31 @@ fn is_toggle(text: &str) -> bool {
     )
 }
 
-fn is_done(text: &str) -> bool {
-    text.trim().eq_ignore_ascii_case("done")
+/// The screen's save button. Cloth Config's is "Save & Quit"
+/// (`text.cloth-config.save_and_done`), not "Done": a test that looks for "Done"
+/// finds nothing, closes the screen instead, and the edit is discarded (Cloth
+/// Config's screen saves only through this button, which is enabled only once
+/// an entry was edited). Vanilla's and other mods' are "Done", "Save", "Apply",
+/// "Finish", "OK" or "Confirm".
+fn is_save_button(text: &str) -> bool {
+    matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "done" | "save" | "save & quit" | "save and quit" | "save changes" | "apply"
+            | "finish" | "ok" | "confirm"
+    )
+}
+
+/// The toggle text nearest a point (its own glyphs' origin), the value it shows.
+/// The value's label is centred in its button, so it moves a little when the
+/// text changes ("Yes" is wider than "No"): the entry is found by its glyphs.
+fn toggle_near(frame: &str, near: (f64, f64)) -> Option<TextOp> {
+    texts(frame)
+        .into_iter()
+        .filter(|t| is_toggle(&t.text))
+        .filter(|t| (t.ox - near.0).abs() < 24.0 && (t.oy - near.1).abs() < 8.0)
+        .min_by_key(|t| {
+            (((t.ox - near.0).powi(2) + (t.oy - near.1).powi(2)) * 100.0) as i64
+        })
 }
 
 fn send(uuid: &str, command: &ScreenCommand) {
@@ -346,21 +369,20 @@ fn mod_settings_screens_open_click_and_persist() {
             pump(&steve, &world, &mut tick, &mut frames, 2);
             continue;
         };
-        let (before_text, (tx, ty)) = (toggle.text.clone(), (toggle.cx, toggle.cy));
-        let (ox, oy) = (toggle.ox, toggle.oy);
-        println!("== SCREEN {id} toggle {before_text:?} @ ({tx:.0},{ty:.0}); clicking it");
-        click(STEVE_UUID, tx, ty);
+        let (before_text, (ox, oy)) = (toggle.text.clone(), (toggle.ox, toggle.oy));
+        println!("== SCREEN {id} toggle {before_text:?} @ ({ox:.0},{oy:.0}); clicking it");
+        // The glyphs themselves, not the button's centre: a button's label is
+        // drawn centred in it, so the label's origin is inside the button and
+        // the click lands on it whatever the frame's other rects are.
+        click(STEVE_UUID, ox + 2.0, oy + 4.0);
         pump(&steve, &world, &mut tick, &mut frames, 3);
         let mut after_click = frames.last().cloned().unwrap_or_default();
         dump(&format!("{id} frame after toggle"), &after_click);
         // Did the click flip it in the UI? (Separates a missed click from a
-        // save that never landed.) If not, click the glyphs themselves once.
-        let flipped_at = |f: &str| {
-            texts(f)
-                .into_iter()
-                .find(|t| is_toggle(&t.text) && (t.cx - tx).abs() < 8.0 && (t.cy - ty).abs() < 8.0)
-                .map(|t| t.text)
-        };
+        // save that never landed.) The value's own glyphs move a little when
+        // the text changes ("Yes" is wider than "No"), so the value is looked
+        // up near where its glyphs were.
+        let flipped_at = |f: &str| toggle_near(f, (ox, oy)).map(|t| t.text);
         let now = flipped_at(&after_click);
         println!("== SCREEN {id} toggle after click: {now:?} (was {before_text:?})");
         if now.as_deref() == Some(before_text.as_str()) {
@@ -374,40 +396,35 @@ fn mod_settings_screens_open_click_and_persist() {
             }
         }
         let (bw2, bh2) = frame_bounds(&after_click);
-        let done = texts(&after_click)
+        // The save button: Cloth Config's is "Save & Quit", and it is only
+        // enabled once an entry was edited, so it is clicked after the toggle.
+        let save = texts(&after_click)
             .into_iter()
-            .find(|t| is_done(&t.text) && t.cx <= bw2 && t.cy <= bh2)
-            .or_else(|| {
-                texts(&after_click).into_iter().find(|t| {
-                    t.text.trim().to_ascii_lowercase().contains("done")
-                        && t.cx <= bw2
-                        && t.cy <= bh2
-                })
-            })
+            .find(|t| is_save_button(&t.text) && t.cx <= bw2 && t.cy <= bh2)
             .or_else(|| {
                 texts(&frame)
                     .into_iter()
-                    .find(|t| is_done(&t.text) && t.cx <= bw && t.cy <= bh)
+                    .find(|t| is_save_button(&t.text) && t.cx <= bw && t.cy <= bh)
             });
-        match done {
-            Some(done) => {
-                println!("== SCREEN {id} Done @ ({:.0},{:.0}); clicking it", done.cx, done.cy);
-                click(STEVE_UUID, done.cx, done.cy);
+        match save {
+            Some(save) => {
+                println!("== SCREEN {id} save button {:?} @ ({:.0},{:.0}); clicking it", save.text, save.cx, save.cy);
+                click(STEVE_UUID, save.ox + 2.0, save.oy + 4.0);
             }
             None => {
-                // No Done button: leaving the screen is how these save
+                // No save button: leaving the screen is how these save
                 // (cloth-config writes its entries when the screen closes).
-                println!("== SCREEN {id} has no Done button; closing it to save");
+                println!("== SCREEN {id} has no save button; closing it to save");
                 send(STEVE_UUID, &ScreenCommand::Close);
             }
         }
         pump(&steve, &world, &mut tick, &mut frames, 4);
-        // Done returns to the Mods page (the settings screens' parent), whose
-        // buttons are the listed mods' names.
+        // The save button returns to the Mods page (the settings screens'
+        // parent), whose buttons are the listed mods' names.
         if let Some(back) = frames.last() {
             let names: Vec<&String> = listed.iter().map(|(_, n)| n).collect();
             let on_page = texts(back).iter().any(|t| names.contains(&&t.text));
-            println!("== SCREEN {id} after Done is back on the Mods page: {on_page}");
+            println!("== SCREEN {id} after the save button is back on the Mods page: {on_page}");
         }
 
         let after = snapshot_config(&dir);
@@ -422,9 +439,9 @@ fn mod_settings_screens_open_click_and_persist() {
                 changed.push(path.clone());
             }
         }
-        println!("== SCREEN config files changed by Done: {changed:?}");
+        println!("== SCREEN config files changed by the save button: {changed:?}");
         if changed.is_empty() {
-            failures.push(format!("{id}: Done wrote no config change for the toggle"));
+            failures.push(format!("{id}: the save button wrote no config change for the toggle"));
         }
         // Reopen: the toggle must still show the flipped value.
         frames.clear();
@@ -432,9 +449,7 @@ fn mod_settings_screens_open_click_and_persist() {
         pump(&steve, &world, &mut tick, &mut frames, 3);
         let reopened = frames.last().cloned().unwrap_or_default();
         dump(&format!("{id} frame on reopen"), &reopened);
-        let flipped = texts(&reopened).into_iter().find(|t| {
-            is_toggle(&t.text) && (t.cx - tx).abs() < 8.0 && (t.cy - ty).abs() < 8.0
-        });
+        let flipped = toggle_near(&reopened, (ox, oy));
         match flipped {
             Some(t) if t.text != before_text => {
                 println!(
