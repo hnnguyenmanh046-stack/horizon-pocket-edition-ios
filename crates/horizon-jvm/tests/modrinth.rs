@@ -76,8 +76,18 @@ fn real_mods_in_a_scripted_session() {
         // ("Scanned 0 target(s)" on Bootstrap). As a library its classes still
         // resolve for mods (a stand-in mod jar in the mods folder provides the ids
         // their depends name; see the host workflow's facade-demand step), and every
-        // game call Fabric API forwards still lands in the stub counter.
-        (jar, false, Vec::new(), vec![fabric_api])
+        // game call Fabric API forwards still lands in the stub counter. The API's
+        // module classes live in nested jars (META-INF/jars/*.jar), which a plain
+        // classpath entry does not open, so HORIZON_TEST_FACADE_CP may point at a
+        // folder holding them unpacked, one jar per module.
+        let mut class_path = vec![fabric_api];
+        if let Some(dir) = std::env::var_os("HORIZON_TEST_FACADE_CP") {
+            let unpacked = horizon_jvm::jars(&PathBuf::from(dir));
+            if !unpacked.is_empty() {
+                class_path = unpacked;
+            }
+        }
+        (jar, false, Vec::new(), class_path)
     } else {
         (
             horizon_jvm::facade::game_jar(&root).unwrap(),

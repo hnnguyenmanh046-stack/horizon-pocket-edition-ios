@@ -212,14 +212,30 @@ jobs:
         # fabric-api jar stays on the classpath (see tests/modrinth.rs facade mode).
         fake_jar = None
         try:
+            import io
             api_jars = sorted(pathlib.Path(".local/bridge/fabric-api").rglob("*.jar"))
-            real_meta = None
-            for candidate in api_jars:
-                with zipfile.ZipFile(candidate) as z:
-                    if "fabric.mod.json" in z.namelist():
-                        real_meta = json.loads(z.read("fabric.mod.json"))
-                        break
-            if real_meta:
+            provides = []
+            cp_dir = base / "facade-cp"
+            cp_dir.mkdir(parents=True, exist_ok=True)
+            candidate = None
+            for cand in api_jars:
+                with zipfile.ZipFile(cand) as z:
+                    if "fabric.mod.json" not in z.namelist():
+                        continue
+                    candidate = cand
+                    provides.extend(json.loads(z.read("fabric.mod.json")).get("provides", []))
+                    for name in z.namelist():
+                        if name.startswith("META-INF/jars/") and name.endswith(".jar"):
+                            data = z.read(name)
+                            dest = cp_dir / pathlib.Path(name).name
+                            dest.write_bytes(data)
+                            with zipfile.ZipFile(io.BytesIO(data)) as nz:
+                                if "fabric.mod.json" in nz.namelist():
+                                    nid = json.loads(nz.read("fabric.mod.json")).get("id")
+                                    if nid and nid not in provides:
+                                        provides.append(nid)
+                    break
+            if candidate is not None:
                 meta = {
                     "schemaVersion": 1,
                     "id": "fabric-api",
@@ -227,13 +243,13 @@ jobs:
                     "name": "Fabric API (facade stand-in)",
                     "description": "Provides fabric-api ids for facade-demand runs; no mixins, no entrypoints.",
                     "environment": "*",
-                    "provides": real_meta.get("provides", []),
+                    "provides": sorted(set(provides)),
                     "depends": {"fabricloader": ">=0.19.0", "minecraft": "~26.3", "java": ">=21"},
                 }
                 fake_jar = base / "fabric-api-facade-standin.jar"
                 with zipfile.ZipFile(fake_jar, "w") as z:
                     z.writestr("fabric.mod.json", json.dumps(meta, indent=2))
-                print(f"::warning::FACADE-STANDIN provides={len(meta['provides'])} ids from {candidate.name}")
+                print(f"::warning::FACADE-STANDIN provides={len(meta['provides'])} ids, cp jars={len(list(cp_dir.glob('*.jar')))} from {candidate.name}")
         except Exception as e:
             print(f"::warning::FACADE-STANDIN failed: {e}")
         rows = []
@@ -252,6 +268,7 @@ jobs:
                     "HORIZON_TEST_SCRIPT": "ticks 40\nsay horizon-matrix-probe",
                     "HORIZON_TEST_STUB_REPORT": str(stub_path),
                     "HORIZON_TEST_FACADE": "1",
+                    "HORIZON_TEST_FACADE_CP": str(base / "facade-cp"),
                 }
                 try:
                     proc = subprocess.run(
