@@ -2020,3 +2020,70 @@ mods.
   to the same file ran in one parallel block (pose rename half,
   `ModsPage` to_json arm, pause row, `mods` input kind). All restored
   in a76f011 and grepped in place. Same-file edits are now sequential.
+
+## This session (2027-01-01): bridge status file and launcher Java mods page
+
+### 0a — mods-java-status.txt from FabricBoot
+
+`crates/horizon-jvm/java/dev/horizonlab/bridge/fabric/FabricBoot.java` now writes
+`mods-java-status.txt` into the game folder after every Fabric start attempt. One
+`status=<startupStatus>` line, then one `loaded=<id version>` line per mod Fabric
+loaded. On failure (`main_entrypoint_errors`, `client_entrypoint_errors`, `failed`)
+the status line records it and `loaded=` is empty. Write errors are logged and
+swallowed so they never abort boot. FabricBoot's existing per-entrypoint exception
+handling (one bad initializer skipped, the rest keep running) is unchanged — this
+was already in `start()`.
+
+### 0c — launcher "Java mods" screen
+
+Added `launcher/src/java_mods_page.rs` and wired `Page::JavaMods` into the launcher
+(`main.rs` enum, `ALL`, `from_env`, content match). The page reads
+`logs/java-mods-status.json` from the game folder and lists one row per mod:
+name + version, state (loaded at last boot / error with reason / not confirmed),
+heavy mark (`nặng` for >12 MiB or known heavy ids), and a per-mod toggle switch
+that renames `name.jar` <-> `name.jar.disabled` (same hard-link-then-remove as
+`java_mod_switch`). A warning banner shows when any enabled mod is heavy.
+Shown in the launcher's top bar beside Home/Mods/Servers; also reachable with
+`HORIZON_LAUNCHER_PAGE=java-mods`.
+
+### Current state by area
+
+| Area | Status | Evidence |
+|------|--------|----------|
+| 0a Workflow builds bridge.jar from source | Done | `hrz-integrated-wip.yml` ipa job compiles from `crates/horizon-jvm/java/dev` |
+| 0a FabricBoot tolerates mod errors | Done | Per-entrypoint try/catch; one bad jar doesn't kill the rest |
+| 0a mods-java-status.txt written | Done | `FabricBoot.writeStatusFile` (this session) |
+| 0b Facade stub counter | Done | `StubCounter`, `bridge.stub_report()`, `java-stub-calls.txt` |
+| 0b Connected/not-connected report | Partial | `record_boot` writes `java-stub-calls.txt` + `java-mods-status.json`; % connected not yet measured on device |
+| 0c Launcher "Java mods" screen | Done (unverified) | `java_mods_page.rs` + `Page::JavaMods` (this session; cannot compile locally) |
+| 0c In-game Java mods page | Done | `HorizonModsPage` + Mod Menu config factories (platform mod) |
+| 0d Mod preflight (fabric.mod.json, nested jars, depends/breaks, access widener, mixins) | Done | `modload::scan_jars` |
+| 1 Mod Menu | Partial | `HorizonModsPage` lists config factories; pause-menu "Mods" row documented in ledger; title-screen button missing |
+| 2 Sound | Done | `HorizonSounds`, `FabricSoundResources`, `Natives.modFluids`, sound packets to Horizon |
+| 3 Hand animation (Punchy-style) | Partial | `native_hand_pose`, `HorizonEntityRender.posePatched` capture; Rust application not yet wired |
+| 4 Full-body animation | Partial | PAL/NEA boot in matrix; `events::player_poses` capture; Rust `Poses` application not yet wired |
+| 5 Common API 90% | Partial | Stub report guides wiring; platform mod routes registry/tick/events; facade-demand beyond boot path blocked |
+| 6 Performance (4 GB phones) | Done | Heap tiers (192/256/512 MiB), heavy-mod detection, skip-by-flag |
+| 7 Meteor Client | Blocked | No Fabric 26.3 build on Modrinth or GitHub releases; step 7 cannot start |
+
+### Bị kẹt (this session)
+
+- Local sandbox has no Rust toolchain and no `javac`; compilation and tests run only
+  on GitHub Actions. The launcher screen and FabricBoot change are source edits only,
+  not compile-verified.
+- Meteor Client: no 26.3 Fabric build anywhere — step 7 (module GUI + ESP tiers)
+  blocked at source availability.
+- Per-mod facade stub demand beyond the boot path: Fabric API's BootstrapMixin
+  targets instructions facade stubs no longer have. Three routes spent.
+- Device evidence (iPhone XS/XR boot, RAM, FPS, mod sound playback, Punchy hand feel,
+  NEA/EMF pose on self and others) still needs a physical device run.
+
+### Next steps
+
+1. Compile-verify the launcher `java_mods_page` and `FabricBoot` change on a machine
+   with the Rust/Java toolchain (CI).
+2. Dispatch `hrz-integrated-wip.yml` from this branch to confirm the integrated IPA
+   workflow is green.
+3. Wire the Rust-side hand-pose and full-body-pose consumers (`mobs/anim.rs`, `Poses`)
+   so captured Java poses appear on mirrored players.
+4. When a Meteor 26.3 build becomes available, run step 7 tiers A/B/C on device.

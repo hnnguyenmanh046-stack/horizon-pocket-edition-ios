@@ -1,6 +1,9 @@
 package dev.horizonlab.bridge.fabric;
 
+import java.io.BufferedWriter;
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
@@ -64,9 +67,11 @@ public final class FabricBoot {
                 clientEntrypointsFailed ? "client_entrypoint_errors" :
                 clientPlatformDegraded ? "client_platform_degraded" : "entrypoints_completed_compatibility_unverified";
             Natives.log("Java mod startup status: " + startupStatus);
+            writeStatusFile(gameDir, mods);
             return mods;
         } catch (RuntimeException | Error | ReflectiveOperationException e) {
             startupStatus = "failed";
+            writeStatusFile(gameDir, new String[0]);
             throw e;
         } finally {
             // Client boot normally consumes the one-shot session. If startup failed before
@@ -261,5 +266,28 @@ public final class FabricBoot {
     public static Class<?> gameClass(String name) throws ClassNotFoundException {
         if (gameLoader == null) throw new IllegalStateException("Fabric Loader is not started");
         return Class.forName(name.replace('/', '.'), true, gameLoader);
+    }
+
+    /** Writes one line per loaded mod to {@code mods-java-status.txt} in the game folder so the
+     * launcher's "Java mods" screen and any diagnostic reader can see what Fabric loaded and
+     * what the startup status was, without parsing the log. Never fails startup: a write error
+     * is logged and swallowed. */
+    private static void writeStatusFile(String gameDir, String[] loaded) {
+        try {
+            Path status = Paths.get(gameDir).resolve("mods-java-status.txt");
+            List<String> lines = new ArrayList<>();
+            lines.add("status=" + startupStatus);
+            for (String mod : loaded) {
+                lines.add("loaded=" + mod);
+            }
+            try (BufferedWriter writer = Files.newBufferedWriter(status)) {
+                for (String line : lines) {
+                    writer.write(line);
+                    writer.newLine();
+                }
+            }
+        } catch (IOException e) {
+            Natives.log("Writing mods-java-status.txt failed: " + e);
+        }
     }
 }

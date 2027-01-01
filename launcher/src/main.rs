@@ -53,6 +53,7 @@ mod microsoft;
 mod mod_icons;
 mod modpacks_page;
 mod mods_page;
+mod java_mods_page;
 mod mods_project;
 mod motion;
 mod multiplayer_page;
@@ -117,6 +118,8 @@ enum Page {
     Versions,
     /// Mods, resource packs and modpacks (imported ones and the browser's).
     Mods,
+    /// Java mods (Fabric) running through the embedded JVM bridge.
+    JavaMods,
     Servers,
     /// What the player wears (`wardrobe_page.rs`), with the cosmetics flag on.
     Wardrobe,
@@ -135,6 +138,7 @@ impl Page {
     fn from_env() -> Page {
         let page = match std::env::var("HORIZON_LAUNCHER_PAGE").as_deref() {
             Ok("mods" | "modpacks" | "resourcepacks" | "shaders" | "datapacks") => Page::Mods,
+            Ok("java-mods") => Page::JavaMods,
             Ok("servers") => Page::Servers,
             Ok("wardrobe") if horizon_cosmetics::forced() => Page::Wardrobe,
             Ok("shop") if horizon_cosmetics::forced() => Page::Shop,
@@ -152,9 +156,10 @@ impl Page {
 
     /// Every page, with its name and icon: the top bar shows all but Settings, which has its
     /// own button.
-    const ALL: [(Page, &'static str, &'static str); 7] = [
+    const ALL: [(Page, &'static str, &'static str); 8] = [
         (Page::Play, "Home", "home"),
         (Page::Mods, "Mods", "package"),
+        (Page::JavaMods, "Java mods", "code"),
         (Page::Servers, "Servers", "server"),
         (Page::Wardrobe, "Wardrobe", "user"),
         (Page::Shop, "Shop", "bag"),
@@ -5149,6 +5154,7 @@ impl Render for Launcher {
             Page::Play => self.play_page(cx),
             Page::Versions => self.versions_page(cx),
             Page::Mods => self.mods_page(cx),
+            Page::JavaMods => self.java_mods_page(cx),
             Page::Servers => self.servers_page(cx),
             Page::Wardrobe => self.wardrobe_page(cx),
             Page::Shop => self.shop_page(cx),
