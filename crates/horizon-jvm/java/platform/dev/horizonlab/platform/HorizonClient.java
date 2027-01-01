@@ -3951,7 +3951,7 @@ public final class HorizonClient {
 
     /**
      * The first-person hand as Java's client has it, to Horizon's renderer: the item in each hand
-     * with its count, the swing ({@code getAttackAnim}) and whether the item is being used. A mod
+     * with its count, the swing ({@code getSwingAnimation}; 26.3 renamed getAttackAnim) and whether the item is being used. A mod
      * that mixes the hand (Punchy, Better Combat) shows up here as it really looks: these numbers
      * come from the render state vanilla extracted for this frame, which is what those mods write
      * to, so their swing curve, item swap and arm heights reach Horizon's renderer. Every field
@@ -4000,7 +4000,7 @@ public final class HorizonClient {
             one.addProperty("item", net.minecraft.core.registries.BuiltInRegistries.ITEM
                     .getKey(stack.getItem()).toString());
             one.addProperty("count", stack.getCount());
-            one.addProperty("swing", player.getAttackAnim(partial));
+            one.addProperty("swing", player.getSwingAnimation(partial));
             one.addProperty("using", hand == player.getUsedItemHand() && player.isUsingItem());
             one.addProperty("useTicks", player.isUsingItem() ? player.getTicksUsingItem() : 0);
             hands.add(hand == net.minecraft.world.InteractionHand.MAIN_HAND ? "main" : "off", one);
