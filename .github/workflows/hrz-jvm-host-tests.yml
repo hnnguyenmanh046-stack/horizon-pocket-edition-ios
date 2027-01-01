@@ -247,6 +247,8 @@ jobs:
                         row["boot"] = "unknown"
                 tail = [l.strip() for l in out.splitlines() if l.strip()][-3:]
                 row["log_tail"] = " | ".join(tail)[:500]
+                m_err = re.search(r"(Critical injection failure:[^\n]{0,700}|InjectionError:[^\n]{0,700}|InvalidInjectionException:[^\n]{0,700})", out)
+                row["error_line"] = m_err.group(1).strip()[:700] if m_err else ""
                 if stub_path.exists():
                     for line in stub_path.read_text().splitlines():
                         parts = line.split("\t", 1)
@@ -278,8 +280,31 @@ jobs:
         for s, c in top:
             lines.append(f"- {c}x `{s}` in {', '.join(sorted(demand_mods[s]))}")
         (base / "facade-demand.md").write_text("\n".join(lines) + "\n")
+        # Why did the facade lack what the mixin needed? Compare Bootstrap in facade vs real jar.
+        try:
+            import subprocess as sp
+            jh = os.environ.get("JAVA_HOME", "")
+            jar_bin = str(pathlib.Path(jh) / "bin" / "jar") if jh else "jar"
+            javap_bin = str(pathlib.Path(jh) / "bin" / "javap") if jh else "javap"
+            facade_jar = pathlib.Path(".local/bridge/facade-26.3.jar")
+            real_jar = pathlib.Path(".local/minecraft/26.3/jars/client.jar")
+            for label, jar_path in [("real-client", real_jar), ("facade", facade_jar)]:
+                if jar_path.is_file():
+                    listing = sp.run([jar_bin, "tf", str(jar_path)], capture_output=True, text=True).stdout
+                    hits = [l for l in listing.splitlines() if "server/Bootstrap" in l or l == "net/minecraft/client/Minecraft.class"]
+                    print(f"::warning::PROBE-FACADE {label} entries: {'|'.join(hits[:6])}")
+                    jv = sp.run([javap_bin, "-cp", str(jar_path), "net.minecraft.server.Bootstrap"], capture_output=True, text=True)
+                    kept = [l.strip() for l in (jv.stdout + jv.stderr).splitlines() if "initialize" in l or "class " in l][:4]
+                    print(f"::warning::PROBE-FACADE {label} Bootstrap: {'|'.join(kept)}")
+                else:
+                    print(f"::warning::PROBE-FACADE {label} missing jar {jar_path}")
+            jars_dir = pathlib.Path(".local/minecraft/26.3/jars")
+            if jars_dir.is_dir():
+                print(f"::warning::PROBE-FACADE jars dir: {'|'.join(sorted(p.name for p in jars_dir.iterdir()))}")
+        except Exception as e:
+            print(f"::warning::PROBE-FACADE failed: {e}")
         for r in rows:
-            print(f"::warning::FACADE-DEMAND {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} failures={r.get('failures','')} distinct={r['distinct']} calls={r['total_calls']} top={r['stubs_top'][0] if r['stubs_top'] else ''} logtail={r.get('log_tail','')}")
+            print(f"::warning::FACADE-DEMAND {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} failures={r.get('failures','')} distinct={r['distinct']} calls={r['total_calls']} top={r['stubs_top'][0] if r['stubs_top'] else ''} errorline={r.get('error_line','')} logtail={r.get('log_tail','')}")
         for s, c in top[:15]:
             print(f"::warning::STUB-DEMAND-TOP {c} {s} mods={','.join(sorted(demand_mods[s]))}")
         PY
