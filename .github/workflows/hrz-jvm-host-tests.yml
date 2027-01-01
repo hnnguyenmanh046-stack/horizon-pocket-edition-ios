@@ -276,6 +276,52 @@ jobs:
             parts.append(cell)
         print("::warning::MATRIX-ALL " + ";".join(parts), flush=True)
         PY
+    - name: Mod settings screens (step 1 evidence)
+      # Continue-on-error: the matrix above stays the green signal; this step's
+      # verdict rides the SCREENS-RESULT annotation and its log artifact.
+      continue-on-error: true
+      run: |
+        set -uo pipefail
+        python3 - <<'PY'
+        import json, os, pathlib, subprocess
+
+        # Step 1 (mod menu) on the real game, headless client side: boot with
+        # Mod Menu + Cloth Config + AppleSkin together (how a player installs
+        # them), open a settings screen through the ModConfig screen input,
+        # click a toggle and Done at the frame's own coordinates, and check
+        # the config file and the reopened frame. The test prints every step.
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        fetch = {e["slug"]: e for e in json.loads((base / "fetch.json").read_text())}
+        want = ["modmenu", "cloth-config", "appleskin"]
+        mods_dir = base / "screen-mods"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        import shutil
+        used = []
+        for slug in want:
+            entry = fetch.get(slug, {})
+            if entry.get("state") != "fetched":
+                continue
+            for jar in (base / "mods" / slug).glob("*.jar"):
+                shutil.copy(jar, mods_dir / jar.name)
+                used.append(jar.name)
+        env = {**os.environ, "HORIZON_TEST_MODS": str(mods_dir)}
+        try:
+            proc = subprocess.run(
+                ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "screens",
+                 "--", "--ignored", "--nocapture"],
+                cwd=".", env=env, capture_output=True, text=True, timeout=1200)
+            out = proc.stdout + proc.stderr
+            code = proc.returncode
+        except Exception as e:
+            out = f"screens run failed to complete: {e}"
+            code = -1
+        (base / "logs" / "screens.log").write_text(out)
+        for line in out.splitlines():
+            if line.startswith("== SCREEN") or "config mods listed" in line or "started in" in line:
+                print(line, flush=True)
+        verdict = "PASSED" if "== SCREEN EVIDENCE PASS" in out else "FAILED"
+        print(f"::warning::SCREENS-RESULT {verdict} exit={code} jars={used}", flush=True)
+        PY
     - name: Facade demand (stub calls per mod, natives queue)
       run: |
         set -uo pipefail
