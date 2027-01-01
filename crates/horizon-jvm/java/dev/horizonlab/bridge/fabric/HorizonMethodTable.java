@@ -114,6 +114,19 @@ public final class HorizonMethodTable {
         if (owner.equals("net/minecraft/world/inventory/ResultSlot")) {
             return new Where("java", "crafting results (vanilla's onTake on copies of the grid and result)");
         }
+        // The game's own data, seen from the mods' demand (the 0b report's most-called
+        // stubs): the version's constants, the registry bootstrap and the creative tabs.
+        // These run in the bridge's Java when the mirror loads them; Horizon has its own
+        // copy of the world, but the game's own constants are the game's own.
+        if (owner.equals("net/minecraft/SharedConstants")) {
+            return new Where("java", "the game's own constants (version, world seed) (read in the mirror)");
+        }
+        if (owner.equals("net/minecraft/server/Bootstrap")) {
+            return new Where("java", "the registry bootstrap (run in the mirror; Horizon has its own registries)");
+        }
+        if (owner.equals("net/minecraft/world/item/CreativeModeTabs")) {
+            return new Where("java", "the creative tabs (the game's own data; Horizon's inventory is its own)");
+        }
         if (owner.startsWith("net/minecraft/world/item/") && (method.equals("use") || method.equals("releaseUsing")
                 || method.equals("finishUsingItem"))) {
             return method.equals("use") ? new Where("routed", "using an item in the air") : new Where("rust", "items in use (Horizon's)");
@@ -165,12 +178,21 @@ public final class HorizonMethodTable {
 
     /** The stub id's owner and method: "net/minecraft/world/entity/Entity.getX()D". */
     static String[] split(String id) {
-        int dot = id.indexOf('.');
+        // The owner may be written with slashes (the class file's own name, the way the
+        // facade's counter writes it) or with dots (Class.getName()). The method name
+        // is what follows the last dot before the descriptor's parenthesis.
+        int paren = id.indexOf('(');
+        int limit = paren >= 0 ? paren : id.length();
+        int dot = id.lastIndexOf('.', limit - 1);
         if (dot <= 0) return new String[] {id, ""};
-        int paren = id.indexOf('(', dot);
         String owner = id.substring(0, dot);
         String method = paren > dot ? id.substring(dot + 1, paren) : id.substring(dot + 1);
         return new String[] {owner, method};
+    }
+
+    /** The owner in the slash form the rules are written in. */
+    static String slashed(String owner) {
+        return owner.indexOf('/') >= 0 ? owner : owner.replace('.', '/');
     }
 
     /**
@@ -183,7 +205,7 @@ public final class HorizonMethodTable {
         for (int i = 0; i < ids.length; i++) {
             String id = ids[i] == null ? "" : ids[i];
             String[] parts = split(id);
-            Where w = where(parts[0], parts[1]);
+            Where w = where(slashed(parts[0]), parts[1]);
             out[i] = id + "\t" + w.side() + "\t" + w.what();
         }
         return out;

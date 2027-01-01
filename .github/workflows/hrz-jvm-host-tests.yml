@@ -392,6 +392,8 @@ jobs:
         rows = []
         totals = collections.Counter()
         demand_mods = collections.defaultdict(set)
+        # The methods nothing of Horizon answers (the queue of what to wire next).
+        pending = {}
         for entry in fetch:
             slug = entry["slug"]
             row = {**entry, "boot": "skipped", "failures": "", "distinct": 0, "total_calls": 0, "stubs_top": []}
@@ -460,21 +462,73 @@ jobs:
                         row["total_calls"] += count
                         if len(row["stubs_top"]) < 3:
                             row["stubs_top"].append(line.strip())
+                # The classified report (the 0b one): the same calls with the side that
+                # says where each method runs in Horizon. The share of the calls that go
+                # through Horizon's own code is the measure the mission's 90% is read from.
+                classified_path = base / "logs" / f"{slug}-facade-stubs.classified.txt"
+                if classified_path.exists():
+                    for line in classified_path.read_text().splitlines():
+                        if not line.strip() or line.startswith("#"):
+                            continue
+                        parts = line.split("\t")
+                        if len(parts) < 3:
+                            continue
+                        try:
+                            count = int(parts[0])
+                        except ValueError:
+                            continue
+                        side = parts[2].strip()
+                        # The same rule the Rust report uses: Horizon's own code (rust,
+                        # routed, fired) is connected; the bridge's Java and the game's
+                        # own code are not yet.
+                        row["horizon_calls"] = row.get("horizon_calls", 0) + (
+                            count if side in ("rust", "routed", "fired") else 0)
+                        row["bridge_java_calls"] = row.get("bridge_java_calls", 0) + (
+                            count if side == "java" else 0)
+                        row["vanilla_calls"] = row.get("vanilla_calls", 0) + (
+                            count if side not in ("rust", "routed", "fired", "java") else 0)
+                        row["sides"][side] = row.get("sides", {}).get(side, 0) + count
+                        # The queue: the methods not answered by Horizon's own code, most
+                        # called first. This is what step 5 wires next.
+                        if side not in ("rust", "routed", "fired"):
+                            pending.setdefault(parts[1].strip(), {"count": 0, "mods": set(), "what": parts[3].strip() if len(parts) > 3 else ""})
+                            pending[parts[1].strip()]["count"] += count
+                            pending[parts[1].strip()]["mods"].add(slug)
+                    calls = row.get("horizon_calls", 0) + row.get("bridge_java_calls", 0) + row.get("vanilla_calls", 0)
+                    row["horizon_percent"] = round(row.get("horizon_calls", 0) * 100.0 / calls, 1) if calls else 0.0
             rows.append(row)
             print(row)
         top = totals.most_common(40)
         (base / "facade-demand.json").write_text(json.dumps(
             {"rows": rows, "top": [{"id": s, "calls": c, "mods": sorted(demand_mods[s])} for s, c in top]}, indent=2))
         lines = ["# Facade stub demand (per mod on a generated 26.3 facade)", "",
-                 "| slug | boot | failures | distinct stubs | total calls | top stub |",
-                 "| --- | --- | --- | --- | --- | --- |"]
+                 "| slug | boot | failures | distinct stubs | total calls | through Horizon | bridge Java | game | top stub |",
+                 "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
         for r in rows:
             first = r["stubs_top"][0] if r["stubs_top"] else ""
-            lines.append(f"| {r['slug']} | {r['boot']} | {r.get('failures','')} | {r['distinct']} | {r['total_calls']} | {first} |")
+            lines.append(f"| {r['slug']} | {r['boot']} | {r.get('failures','')} | {r['distinct']} | {r['total_calls']} "
+                         f"| {r.get('horizon_calls',0)} | {r.get('bridge_java_calls',0)} | {r.get('vanilla_calls',0)} | {first} |")
         lines += ["", "## Most-called stubs across all mods (natives queue)", ""]
         for s, c in top:
             lines.append(f"- {c}x `{s}` in {', '.join(sorted(demand_mods[s]))}")
+        # The 0b report's own two lists: the calls that go through Horizon's own code
+        # and the ones nothing of Horizon answers. The share is an estimate (the method
+        # table's rules by class and method), not a proof that each body is implemented.
+        lines += ["", "## Connected / not connected (the 0b report)", "",
+                  "The sides come from the bridge's method table (by class and method), so the",
+                  "share is an estimate (xấp xỉ), not a proof that every body is implemented.", ""]
+        if pending:
+            lines += ["| method | calls | mods | what runs there |", "|---|---|---|---|"]
+            for s, info in sorted(pending.items(), key=lambda kv: -kv[1]["count"])[:30]:
+                lines.append(f"| `{s}` | {info['count']} | {', '.join(sorted(info['mods']))} | {info['what']} |")
+        else:
+            lines.append("No classified report was produced by the runs (the method table could not be reached).")
         (base / "facade-demand.md").write_text("\n".join(lines) + "\n")
+        (base / "stub-measure.json").write_text(json.dumps({
+            "pending": [{"id": s, "count": i["count"], "mods": sorted(i["mods"]), "what": i["what"]}
+                        for s, i in sorted(pending.items(), key=lambda kv: -kv[1]["count"])],
+            "rows": [{k: v for k, v in r.items() if k != "sides"} for r in rows],
+        }, indent=2))
         # Why did the facade lack what the mixin needed? Compare Bootstrap in facade vs real jar.
         try:
             import subprocess as sp
@@ -504,10 +558,30 @@ jobs:
         for r in rows:
             cell = f"{r['slug']}={r['boot']}:d{r['distinct']}/c{r['total_calls']}"
             if r.get("failures"): cell += f":fail{r['failures']}"
+            # The measure: the share of the calls that go through Horizon's own code.
+            if r.get("horizon_percent") is not None:
+                cell += f":h{r['horizon_percent']}%"
             err = (r.get("error_line", "") or r.get("log_tail", ""))[:110]
             if err and r["boot"] != "started": cell += f":{err}"
             parts.append(cell)
         print("::warning::FACADE-DEMAND-ALL " + ";".join(parts), flush=True)
+        # One number for the whole benchmark: the share of the mods' calls that go through
+        # Horizon's own code (the mission's 90% measure), and the queue of the methods
+        # that are still the game's own code, most called first.
+        all_horizon = sum(r.get("horizon_calls", 0) for r in rows)
+        all_java = sum(r.get("bridge_java_calls", 0) for r in rows)
+        all_vanilla = sum(r.get("vanilla_calls", 0) for r in rows)
+        all_calls = all_horizon + all_java + all_vanilla
+        percent = round(all_horizon * 100.0 / all_calls, 1) if all_calls else 0.0
+        print(f"::warning::STUB-MEASURE calls={all_calls} throughHorizon={all_horizon} ({percent}%) "
+              f"bridgeJava={all_java} game={all_vanilla}", flush=True)
+        queue = collections.Counter()
+        for r in rows:
+            for side, count in (r.get("sides") or {}).items():
+                if side in ("rust", "routed", "fired"):
+                    continue
+                queue[side] += count
+        print("::warning::STUB-MEASURE-SIDES " + ";".join(f"{s}={c}" for s, c in queue.most_common()), flush=True)
         print("::warning::STUB-DEMAND-TOP " + ";".join(
             f"{c}x {s} [{','.join(sorted(demand_mods[s]))}]" for s, c in top[:15]), flush=True)
         PY

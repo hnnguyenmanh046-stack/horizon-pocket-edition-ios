@@ -286,5 +286,23 @@ fn real_mods_in_a_scripted_session() {
         }
         Err(e) => println!("== stub report unavailable: {e}"),
     }
+    // The same calls, classified: where each of those methods runs in Horizon (the 0b
+    // report). The file the workflow reads carries the sides and the summary, so the
+    // share of the calls that go through Horizon's own code is measured, not guessed.
+    match bridge.stub_report_classified() {
+        Ok(report) => {
+            for line in report.lines() {
+                if line.starts_with('#') {
+                    println!("== stub summary {line}");
+                }
+            }
+            if let Some(path) = std::env::var_os("HORIZON_TEST_STUB_REPORT") {
+                let path = PathBuf::from(path);
+                let classified = path.with_extension("classified.txt");
+                let _ = std::fs::write(classified, &report);
+            }
+        }
+        Err(e) => println!("== stub classification unavailable: {e}"),
+    }
     std::fs::remove_dir_all(&dir).ok();
 }

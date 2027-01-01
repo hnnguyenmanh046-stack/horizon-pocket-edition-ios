@@ -103,10 +103,12 @@ pub(crate) fn maybe_start(home: &Path, private: &Path) {
 fn start(home: &Path, private: &Path, owner: &Identity) -> Result<bool, String> {
     let result = start_inner(home, private, owner);
     match &result {
-        Ok(false) => crate::java_bridge_log::record_boot(home, &[], "no-enabled-jars", None, None),
+        Ok(false) => {
+            crate::java_bridge_log::record_boot(home, &[], "no-enabled-jars", None, None, None)
+        }
         Ok(true) => {}
         Err(error) => {
-            crate::java_bridge_log::record_boot(home, &[], "error", Some(error), None)
+            crate::java_bridge_log::record_boot(home, &[], "error", Some(error), None, None)
         }
     }
     result
@@ -295,12 +297,15 @@ fn start_inner(home: &Path, private: &Path, owner: &Identity) -> Result<bool, St
         .fabric_start_status()
         .unwrap_or_else(|e| format!("unavailable: {e}"));
     let stub_report = bridge.stub_report().ok().filter(|r| !r.is_empty());
+    // The same calls, classified by where they run in Horizon (the 0b report).
+    let classified = bridge.stub_report_classified().ok().filter(|r| !r.is_empty());
     crate::java_bridge_log::record_boot(
         home,
         bridge.mods(),
         &status,
         None,
         stub_report.as_deref(),
+        classified.as_deref(),
     );
     match status.as_str() {
         "client_platform_degraded" => {

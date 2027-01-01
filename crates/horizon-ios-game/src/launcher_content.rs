@@ -131,6 +131,15 @@ fn list(home:&Path,bundle:&Path,kind:&str)->Result<serde_json::Value,String> {
             // public servers — and nothing here bypasses any server's anti-cheat.
             rows.push(serde_json::json!({"id":"Mod kiểu gian lận (như Meteor): chỉ dùng ở thế giới đơn hoặc server của riêng bạn — không dùng trên server công cộng; Horizon không né cơ chế chống gian lận của server nào.", "kind":"java-warning"}));
             if inventory.truncated { rows.push(serde_json::json!({"id":"Danh sách giới hạn 512 JAR", "kind":"java-warning"})); }
+            // The 0b measure of the last run: the share of the mods' calls that go
+            // through Horizon's own code, and the methods still the game's own code.
+            if let Some(measure)=crate::java_bridge_log::read_measure(home) {
+                let percent=measure.get("horizonPercent").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let calls=measure.get("calls").and_then(|v| v.as_u64()).unwrap_or(0);
+                let distinct=measure.get("distinct").and_then(|v| v.as_u64()).unwrap_or(0);
+                let pending=measure.get("queue").and_then(|v| v.as_array()).map(|q| q.len()).unwrap_or(0);
+                rows.push(serde_json::json!({"id":format!("Lần chạy gần nhất: {percent:.1}% lời gọi của mod đi qua code của Horizon ({calls} lời gọi, {distinct} hàm). Còn {pending} hàm là code của game."), "kind":"java-warning"}));
+            }
             let heavy_enabled: Vec<String>=inventory.entries.iter()
                 .filter(|e| e.state==crate::java_mod_manager::ModState::EnabledFile)
                 .filter_map(|e| recorded.get(&e.name))

@@ -154,6 +154,7 @@ pub(crate) fn record_boot(
     fabric_status: &str,
     boot_error: Option<&str>,
     stub_report: Option<&str>,
+    classified: Option<&str>,
 ) {
     let loaded_ids: std::collections::BTreeSet<String> = loaded_lines
         .iter()
@@ -177,6 +178,11 @@ pub(crate) fn record_boot(
     if let Some(error) = boot_error {
         value["bootError"] = serde_json::json!(error);
     }
+    // The 0b measure in the status file too: how many of the mods' calls went through
+    // Horizon's own code, and which methods are still the game's own code (the queue).
+    if let Some(report) = classified {
+        value["stubMeasure"] = serde_json::json!(stub_measure(report));
+    }
     write_status(home, value);
     note(
         home,
@@ -188,13 +194,18 @@ pub(crate) fn record_boot(
     note(home, format!("[java-bridge] Fabric loaded {} mod(s): {}", loaded_lines.len(), loaded_lines.join(", ")));
     if let Some(report) = stub_report {
         if let Some(dir) = logs_dir(home) {
-            let path = dir.join("java-stub-calls.txt");
-            if std::fs::write(&path, report).is_ok() {
-                let calls: u64 = report
-                    .lines()
-                    .filter_map(|line| line.split('\t').next())
-                    .filter_map(|n| n.trim().parse::<u64>().ok())
-                    .sum();
+            let calls: u64 = report
+                .lines()
+                .filter_map(|line| line.split('\t').next())
+                .filter_map(|n| n.trim().parse::<u64>().ok())
+                .sum();
+            // The counter's own lines, as they came.
+            let _ = std::fs::write(dir.join("java-stub-calls-raw.txt"), report);
+            // The classified report (the 0b one): the same calls with the side that says
+            // where each method runs in Horizon, and the summary with the numbers.
+            let classified = classified.filter(|text| !text.trim().is_empty());
+            let text = classified.unwrap_or(report);
+            if std::fs::write(dir.join("java-stub-calls.txt"), text).is_ok() {
                 note(
                     home,
                     format!(
@@ -202,6 +213,11 @@ pub(crate) fn record_boot(
                         report.lines().filter(|l| !l.is_empty()).count()
                     ),
                 );
+                if let Some(text) = classified {
+                    for line in text.lines().filter(|line| line.starts_with('#')) {
+                        note(home, format!("[java-bridge] {line}"));
+                    }
+                }
             }
         }
     }
@@ -220,4 +236,100 @@ pub(crate) fn read_rows(home: &Path) -> std::collections::BTreeMap<String, serde
         }
     }
     rows
+}
+
+/// The 0b measure of the last boot (the connected share of the mods' calls), for the
+/// launcher screen. None when no run has produced one.
+pub(crate) fn read_measure(home: &Path) -> Option<serde_json::Value> {
+    read_status(home)?.get("stubMeasure").cloned()
+}
+
+/// The 0b measure from the classified report: how many of the mods' calls went through
+/// Horizon's own code, and the methods that are still the game's own code (the queue,
+/// most called first). The bridge's Java counts as the game's own code the bridge sits
+/// on, not as Horizon's own implementation: the same rule the Rust report uses.
+fn stub_measure(classified: &str) -> serde_json::Value {
+    let mut horizon = 0u64;
+    let mut bridge_java = 0u64;
+    let mut vanilla = 0u64;
+    let mut distinct = 0usize;
+    let mut queue: Vec<(String, u64)> = Vec::new();
+    for line in classified.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 3 {
+            continue;
+        }
+        let Ok(count) = parts[0].trim().parse::<u64>() else {
+            continue;
+        };
+        distinct += 1;
+        match parts[2].trim() {
+            "rust" | "routed" | "fired" => horizon += count,
+            "java" => {
+                bridge_java += count;
+                queue.push((parts[1].to_string(), count));
+            }
+            _ => {
+                vanilla += count;
+                queue.push((parts[1].to_string(), count));
+            }
+        }
+    }
+    queue.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let calls = horizon + bridge_java + vanilla;
+    let percent = if calls == 0 {
+        0.0
+    } else {
+        (horizon as f64) * 100.0 / (calls as f64)
+    };
+    serde_json::json!({
+        "distinct": distinct,
+        "calls": calls,
+        "horizonCalls": horizon,
+        "bridgeJavaCalls": bridge_java,
+        "vanillaCalls": vanilla,
+        "horizonPercent": (percent * 10.0).round() / 10.0,
+        "queue": queue.iter().take(20).map(|(id, count)| serde_json::json!({
+            "id": id, "count": count,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod measure_tests {
+    use super::*;
+
+    #[test]
+    fn the_measure_counts_the_sides_and_queues_the_rest() {
+        let report = "12\tnet/minecraft/world/entity/Entity.getX()D\trust\tentities\n\
+                      3\tnet/minecraft/core/registries/BuiltInRegistries.bootStrap()V\tjava\tdata\n\
+                      5\tnet/minecraft/world/item/ItemStack.use()L\trouted\tusing an item\n\
+                      7\tnet/minecraft/world/level/block/Block.getState()V\tvanilla\tnot classified\n\
+                      # 4 distinct, 27 calls: 17 through Horizon's own code (63.0%), 3 in the bridge's Java, 7 the game's own code\n";
+        let measure = stub_measure(report);
+        assert_eq!(measure["distinct"], 4);
+        assert_eq!(measure["calls"], 27);
+        assert_eq!(measure["horizonCalls"], 17);
+        assert_eq!(measure["bridgeJavaCalls"], 3);
+        assert_eq!(measure["vanillaCalls"], 7);
+        assert_eq!(measure["horizonPercent"], 63.0);
+        // The queue: what is not Horizon's own code yet, most called first.
+        let queue = measure["queue"].as_array().unwrap();
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue[0]["id"], "net/minecraft/world/level/block/Block.getState()V");
+        assert_eq!(queue[0]["count"], 7);
+        assert_eq!(queue[1]["id"], "net/minecraft/core/registries/BuiltInRegistries.bootStrap()V");
+        assert_eq!(queue[1]["count"], 3);
+    }
+
+    #[test]
+    fn an_empty_report_measures_nothing_rather_than_failing() {
+        let measure = stub_measure("");
+        assert_eq!(measure["calls"], 0);
+        assert_eq!(measure["horizonPercent"], 0.0);
+        assert!(measure["queue"].as_array().unwrap().is_empty());
+    }
 }

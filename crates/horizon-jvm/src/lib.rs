@@ -48,6 +48,7 @@ pub mod platform;
 pub mod renderers;
 pub mod runtime;
 pub mod sound_resources;
+pub mod stub_report;
 pub mod world;
 
 use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
@@ -216,6 +217,97 @@ impl Bridge {
         })();
         report.map_err(|e| describe(&mut env, e))
     }
+    /// The counted stub calls, classified: what the mods called, how often, and where each
+    /// of those methods runs in Horizon (the bridge's method table). One
+    /// `count<TAB>class.method(desc)<TAB>side<TAB>what` line per call, most called first,
+    /// and a summary line with the numbers (the 0b report).
+    pub fn stub_report_classified(&self) -> Result<String, String> {
+        let raw = self.stub_report()?;
+        let calls = stub_report::parse(&raw);
+        if calls.is_empty() {
+            return Ok(stub_report::render(&[]));
+        }
+        let mut env = self
+            .vm
+            .attach_current_thread_permanently()
+            .map_err(|e| format!("attach: {e}"))?;
+        let sides = (|| -> jni::errors::Result<
+            std::collections::BTreeMap<String, (stub_report::Side, String)>,
+        > {
+            // The method table lives in the bridge jar; with Fabric the game loader may
+            // hold another copy of it, so ask that loader for the class (as the counter
+            // is asked for), or the two copies could disagree. If that loader does not
+            // carry it, the system loader's copy answers.
+            let table = match self.method_table_class(&mut env) {
+                Ok(class) => class,
+                Err(e) => {
+                    log::warn!("Java mods: the bridge's method table is not reachable through the game loader ({e}); using the system loader's copy");
+                    env.find_class("dev/horizonlab/bridge/fabric/HorizonMethodTable")?
+                }
+            };
+            let ids: Vec<String> = calls.iter().map(|call| call.id.clone()).collect();
+            let array = env.new_object_array(
+                ids.len() as sys::jsize,
+                "java/lang/String",
+                JObject::null(),
+            )?;
+            for (index, id) in ids.iter().enumerate() {
+                let item = env.new_string(id)?;
+                env.set_object_array_element(&array, index as sys::jsize, &item)?;
+                env.delete_local_ref(item)?;
+            }
+            let array: JObject = array.into();
+            let value = env
+                .call_static_method(
+                    &table,
+                    "classify",
+                    "([Ljava/lang/String;)[Ljava/lang/String;",
+                    &[JValue::Object(&array)],
+                )?
+                .l()?;
+            let result = JObjectArray::from(value);
+            let count = env.get_array_length(&result)?;
+            let mut out = std::collections::BTreeMap::new();
+            for index in 0..count {
+                let item = env.get_object_array_element(&result, index)?;
+                let item = JString::from(item);
+                let text: String = env.get_string(&item)?.into();
+                env.delete_local_ref(item)?;
+                let mut parts = text.split('\t');
+                let id = parts.next().unwrap_or_default().to_string();
+                let side = stub_report::Side::parse(parts.next().unwrap_or_default());
+                let what = parts.next().unwrap_or_default().to_string();
+                out.insert(id, (side, what));
+            }
+            env.delete_local_ref(table)?;
+            Ok(out)
+        })();
+        let sides = sides.map_err(|e| describe(&mut env, e))?;
+        let rows = stub_report::rows(&calls, &sides);
+        Ok(stub_report::render(&rows))
+    }
+    /// The bridge's method table, from the loader that holds the bridge jar: Fabric's game
+    /// loader when the game runs with Fabric (it may hold another copy of the class), the
+    /// system loader otherwise.
+    fn method_table_class<'local>(
+        &self,
+        env: &mut JNIEnv<'local>,
+    ) -> jni::errors::Result<JClass<'local>> {
+        if !self.fabric {
+            return env.find_class("dev/horizonlab/bridge/fabric/HorizonMethodTable");
+        }
+        let wanted = env.new_string("dev/horizonlab/bridge/fabric/HorizonMethodTable")?;
+        let class = env
+            .call_static_method(
+                "dev/horizonlab/bridge/fabric/FabricBoot",
+                "gameClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&wanted)],
+            )?
+            .l()?;
+        env.delete_local_ref(wanted)?;
+        Ok(JClass::from(class))
+    }
     /// Fabric startup result only. This cannot establish in-game compatibility.
     pub fn fabric_start_status(&self) -> Result<String, String> {
         if !self.fabric { return Ok("not_started".into()); }
@@ -270,6 +362,13 @@ pub fn stub_report() -> Result<String, String> {
     get()
         .ok_or_else(|| "no JVM is running".to_string())?
         .stub_report()
+}
+
+/// [`Bridge::stub_report_classified`] of the running bridge, if one runs: the 0b report.
+pub fn stub_report_classified() -> Result<String, String> {
+    get()
+        .ok_or_else(|| "no JVM is running".to_string())?
+        .stub_report_classified()
 }
 
 /// The iOS Java heap tier in MiB for this much measured app headroom (see
