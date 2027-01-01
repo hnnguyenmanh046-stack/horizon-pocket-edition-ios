@@ -324,10 +324,11 @@ jobs:
         # Detail rides one annotation: raw step logs are not readable everywhere,
         # and the API caps annotations per check run (~50), so the evidence lines
         # are joined into a single (truncated) message.
-        detail = [l.strip() for l in out.splitlines()
-                  if l.startswith("== ") or "SCREEN EVIDENCE" in l or "panicked" in l
-                  or "Fabric did not start" in l]
-        joined = " | ".join(detail)
+        screen_lines = [l.strip() for l in out.splitlines()
+                        if l.startswith("== SCREEN") or "panicked" in l
+                        or "Fabric did not start" in l]
+        text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:80]
+        joined = " | ".join(screen_lines + text_lines)
         print("::warning::SCREENS-DETAIL " + joined[:7000], flush=True)
         PY
     - name: Facade demand (stub calls per mod, natives queue)

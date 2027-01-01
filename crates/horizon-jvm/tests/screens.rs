@@ -50,12 +50,38 @@ fn plain(v: &serde_json::Value, out: &mut String) {
     }
 }
 
-/// Every text op of a screen frame with its centre in GUI pixels (its pose matrix
-/// applied when the op carries one).
+/// Applies an op's pose matrix ([m00,m01,m10,m11,m20,m21], when it carries one) to a point.
+fn posed(o: &serde_json::Map<String, serde_json::Value>, x: f64, y: f64) -> (f64, f64) {
+    if let Some(p) = o.get("pose").and_then(|p| p.as_array()) {
+        let g = |i: usize| p.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        (g(0) * x + g(2) * y + g(4), g(1) * x + g(3) * y + g(5))
+    } else {
+        (x, y)
+    }
+}
+
+/// Every text op of a screen frame with a click point in GUI pixels: the centre of
+/// the smallest drawn rect (a button's sprite) containing the text, else a point
+/// just inside the text itself. Text ops carry their baseline origin (`x`/`y`) and
+/// an optional pose matrix, never a rect of their own.
 fn texts(frame: &str) -> Vec<TextOp> {
     let Ok(serde_json::Value::Array(ops)) = serde_json::from_str::<serde_json::Value>(frame) else {
         return Vec::new();
     };
+    let mut rects: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for op in &ops {
+        let Some(o) = op.as_object() else {
+            continue;
+        };
+        let num = |k: &str| o.get(k).and_then(|v| v.as_f64());
+        if let (Some(x0), Some(y0), Some(x1), Some(y1)) =
+            (num("x0"), num("y0"), num("x1"), num("y1"))
+        {
+            let (ax, ay) = posed(o, x0, y0);
+            let (bx, by) = posed(o, x1, y1);
+            rects.push((ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)));
+        }
+    }
     let mut out = Vec::new();
     for op in &ops {
         let Some(o) = op.as_object() else {
@@ -77,17 +103,20 @@ fn texts(frame: &str) -> Vec<TextOp> {
             continue;
         }
         let num = |k: &str| o.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let (mut cx, mut cy) = (
-            (num("x0") + num("x1")) / 2.0,
-            (num("y0") + num("y1")) / 2.0,
-        );
-        if let Some(p) = o.get("pose").and_then(|p| p.as_array()) {
-            let g = |i: usize| p.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let (nx, ny) = (g(0) * cx + g(2) * cy + g(4), g(1) * cx + g(3) * cy + g(5));
-            cx = nx;
-            cy = ny;
-        }
-        out.push(TextOp { text, cx, cy });
+        let (tx, ty) = posed(o, num("x"), num("y"));
+        // The text sits on its widget: the smallest rect holding the text's first
+        // glyph row is that widget (a button sprite around its label).
+        let click = rects
+            .iter()
+            .filter(|&&(x0, y0, x1, y1)| tx >= x0 && tx <= x1 && ty >= y0 - 2.0 && ty <= y1)
+            .min_by_key(|&&(x0, y0, x1, y1)| ((x1 - x0) * (y1 - y0)) as i64)
+            .map(|&(x0, y0, x1, y1)| ((x0 + x1) / 2.0, (y0 + y1) / 2.0))
+            .unwrap_or((tx + 3.0 * text.chars().count() as f64, ty + 4.0));
+        out.push(TextOp {
+            text,
+            cx: click.0,
+            cy: click.1,
+        });
     }
     out
 }
