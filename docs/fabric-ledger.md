@@ -2009,19 +2009,26 @@ mods.
   gains a "Mods" row while the live bridge runs in an integrated world
   (id 32, label `horizon.java_mods.button` in all 87 lang files); it
   opens the Java Mods page, now a real screen (one button per mod with
-  a settings screen; Done on a settings screen returns to it). Missing
-  vs Java: Mod Menu's own list screen (ours lists the same factories
-  without search/scroll/icons per mod), and a title-screen button —
-  Horizon's visible title is the launcher before any world/session
-  exists, so the launcher's Java-mods tab stays the title-side entry.
-  Host proof (open/toggle/Done/persist/reopen) runs in the screens
-  step; device proof still owed.
+  a settings screen; the screen's own save button returns to it).
+  Missing vs Java: Mod Menu's own list screen (ours lists the same
+  factories without search/scroll/icons per mod), and a title-screen
+  button — Horizon's visible title is the launcher before any world/
+  session exists, so the launcher's Java-mods tab stays the title-side
+  entry. The host proof (open/toggle/save/persist/reopen) runs in the
+  screens step but **has not passed yet**: in run 47 the toggle read
+  back as `None` and the config file did not change, because the test
+  looked for a "Done" button and Cloth Config's is "Save & Quit" — it
+  closed the screen instead, and Cloth Config's screen saves only
+  through that button (its abstract screen has no `removed()`/`onClose()`
+  that writes the config), so the edit was discarded. The test now
+  clicks the toggle's own glyphs and the screen's save button. Device
+  proof still owed.
 - Process note: several edits this pass were lost when two edit calls
   to the same file ran in one parallel block (pose rename half,
   `ModsPage` to_json arm, pause row, `mods` input kind). All restored
   in a76f011 and grepped in place. Same-file edits are now sequential.
 
-### 0b made measurable: the stub report now says who answers each call (run 46, commit `0cc9c18`)
+### 0b made measurable: the stub report now says who answers each call (commit `0cc9c18`)
 
 The counter wrote `count<TAB>class.method(desc)` for every Minecraft call
 that still returns a default, but not whether Horizon answers it — and the
@@ -2057,7 +2064,7 @@ per class and method; the report did not carry it. Now it does.
   `javac` alone (no game jar needed) and asks it about one id per side,
   including the ones that must not be mistaken for Horizon's.
 
-#### Host evidence (run 53163786440, "HRZ JVM host tests · run 46", green)
+#### Host evidence (run 53163786440, "HRZ JVM host tests · run 46", green, commit `8a24ccb`)
 
 | | |
 |---|---|
@@ -2065,6 +2072,18 @@ per class and method; the report did not carry it. Now it does.
 | Real-game matrix | 17 started, 0 failures, 12.0–13.8 s each (`MATRIX-ALL`) |
 | Facade demand | 17 started, 0 failures; 9 distinct stubs / 9 calls each, architectury-api 14/15, better-combat 12/46 (`FACADE-DEMAND-ALL`) |
 | Mods skipped | `meteor-client` (no 26.3 Fabric build on Modrinth: the version endpoint 404s) |
+
+This run is the **pre-0b** measurement: it ran at `8a24ccb`, before
+`stub_report.rs` and the classified report existed. Its facade-demand
+numbers are the raw stub counts (9 distinct / 9 calls per mod), not a
+classified share. The first run of the 0b code was **run 47**
+(53165915668, commit `0cc9c18`): its matrix was green and identical
+(17 started, 0 failures), but its facade-demand step failed on the
+workflow's own aggregation of the classified report
+(`KeyError: 'sides'`, the row had no side counts yet), so run 47
+measured **no** share at all. The classified numbers below therefore come
+from neither run yet; they are owed to the run that follows the
+aggregation fix.
 
 The most-called facade stubs across the whole benchmark
 (`STUB-DEMAND-TOP`): `Identifier.fromNamespaceAndPath` 25x (architectury-api,
@@ -2077,13 +2096,15 @@ clinit — the game's own startup path, hit once by every mod;
 
 **The share is still not a claim of 90%.** These are boot-path calls into
 the game's own startup (registry bootstrap, version constants, creative
-tabs) plus two registration-path families. Classified by the table, they
-are the bridge's Java — the game's own code — and the measure therefore
-reads *low*, not high: the honest reading of this run is that the mods'
-demand so far is startup data, not gameplay calls. The gameplay demand
-(render, sound, screen, pose, entity) is still unmeasured because the
-facade's stand-in Fabric API fires no events; that needs a device run or a
-facade with Fabric API's own mixins loaded.
+tabs) plus two registration-path families. Read through the table's rules
+they are the bridge's Java — the game's own code — so the share is
+expected to read *low*, not high; but that is the table applied by hand
+to the raw counts above, **not** a measured share (no run of the 0b code
+has produced one yet). The honest reading of the measured demand is that
+the mods' demand so far is startup data, not gameplay calls. The
+gameplay demand (render, sound, screen, pose, entity) is still
+unmeasured because the facade's stand-in Fabric API fires no events;
+that needs a device run or a facade with Fabric API's own mixins loaded.
 
 #### Still owed (0b)
 

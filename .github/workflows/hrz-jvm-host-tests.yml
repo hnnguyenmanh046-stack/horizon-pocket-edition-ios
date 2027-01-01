@@ -16,6 +16,10 @@ on:
         description: 'Comma-separated Modrinth slugs to try (empty: the set in the fetch step)'
         required: false
         default: ''
+      only:
+        description: "'screens': run only the settings-screens evidence (skips the mod matrix and facade-demand steps)"
+        required: false
+        default: ''
   # workflow_dispatch needs the file on the default branch; push lets the arena
   # branch run the matrix before anything merges.
   push:
@@ -100,7 +104,7 @@ jobs:
     - name: Fetch the mods (Modrinth, Fabric loader, game version 26.3)
       id: fetch
       env:
-        MODS: ${{ inputs.mods }}
+        MODS: ${{ inputs.only == 'screens' && 'appleskin,modmenu,cloth-config' || inputs.mods }}
       run: |
         set -euo pipefail
         python3 - <<'PY'
@@ -185,6 +189,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/modmatrix/logs"
         cp prepare.log results-lib.log results-fixtures.log "$RUNNER_TEMP/modmatrix/logs/" || true
     - name: Discover 26.3 Fabric candidates (menu, sound, animation, Meteor)
+      if: inputs.only != 'screens'
       continue-on-error: true
       run: |
         set -uo pipefail
@@ -208,6 +213,7 @@ jobs:
                 print(f"::warning::DISCOVER q={q} failed: {e}")
         PY
     - name: Try each mod alone on the real game
+      if: inputs.only != 'screens'
       run: |
         set -euo pipefail
         python3 - <<'PY'
@@ -337,6 +343,7 @@ jobs:
         print("::warning::SCREENS-DETAIL " + joined[:12000], flush=True)
         PY
     - name: Facade demand (stub calls per mod, natives queue)
+      if: inputs.only != 'screens'
       run: |
         set -uo pipefail
         python3 - <<'PY'
