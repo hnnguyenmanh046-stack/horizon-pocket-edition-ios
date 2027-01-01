@@ -470,13 +470,17 @@ pub fn satisfies(version: &str, predicate: &str) -> bool {
     })
 }
 
+/// The numeric core of a version: before any `+build` and `-prerelease`.
+fn version_core(v: &str) -> &str {
+    v.split('+').next().unwrap_or(v).split('-').next().unwrap_or(v)
+}
+
 fn wildcard_match(version: &str, pattern: &str) -> Option<bool> {
     if !pattern.contains(['x', 'X', '*']) {
         return None;
     }
-    let core = |v: &str| v.split('+').next().unwrap_or(v).split('-').next().unwrap_or(v);
-    let have: Vec<&str> = core(version).split('.').collect();
-    let want: Vec<&str> = core(pattern).split('.').collect();
+    let have: Vec<&str> = version_core(version).split('.').collect();
+    let want: Vec<&str> = version_core(pattern).split('.').collect();
     if have.len() < want.len() {
         return Some(false);
     }
