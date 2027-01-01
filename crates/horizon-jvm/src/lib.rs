@@ -187,17 +187,31 @@ impl Bridge {
     pub fn stub_report(&self) -> Result<String, String> {
         let mut env = self.vm.attach_current_thread_permanently().map_err(|e| format!("attach: {e}"))?;
         let report = (|| -> jni::errors::Result<String> {
+            // With Fabric, facade classes resolve StubCounter through Knot's loader,
+            // which may be a different copy than the system classloader's (the facade jar
+            // carries its own). Ask through the game loader so we read the counts the
+            // stubs actually incremented; without Fabric both are the same class.
+            let counter = if self.fabric {
+                let name = env.new_string("dev/horizonlab/bridge/StubCounter")?;
+                let class = env
+                    .call_static_method(
+                        "dev/horizonlab/bridge/fabric/FabricBoot",
+                        "gameClass",
+                        "(Ljava/lang/String;)Ljava/lang/Class;",
+                        &[JValue::Object(&name)],
+                    )?
+                    .l()?;
+                JClass::from(class)
+            } else {
+                env.find_class("dev/horizonlab/bridge/StubCounter")?
+            };
             let value = env
-                .call_static_method(
-                    "dev/horizonlab/bridge/StubCounter",
-                    "report",
-                    "()Ljava/lang/String;",
-                    &[],
-                )?
+                .call_static_method(&counter, "report", "()Ljava/lang/String;", &[])?
                 .l()?;
             let text = JString::from(value);
             let result: String = env.get_string(&text)?.into();
             env.delete_local_ref(text)?;
+            env.delete_local_ref(counter)?;
             Ok(result)
         })();
         report.map_err(|e| describe(&mut env, e))
