@@ -563,6 +563,8 @@ jobs:
         # Surface the cargo errors as annotations too (readable where raw logs are not).
         if [ -f "$RUNNER_TEMP/hrz-cargo-build.log" ]; then
           grep -E "^error(\[|:)|^warning: unused|panicked" "$RUNNER_TEMP/hrz-cargo-build.log" | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::--- custom build output blocks ---'
+          grep -A25 "Custom build.*failed\|build script.*panicked\|process didn't exit successfully" "$RUNNER_TEMP/hrz-cargo-build.log" | head -80 | while IFS= read -r line; do echo "::error::$line"; done
           echo '::error::--- tail of the cargo log ---'
           tail -20 "$RUNNER_TEMP/hrz-cargo-build.log" | while IFS= read -r line; do echo "::error::$line"; done
         fi
