@@ -1994,3 +1994,29 @@ mods.
   Horizon's part names/scales pixel-for-pixel. Device proof line:
   `Horizon's Java bridge: player poses from the mods' models on N
   player(s)` in the bridge log.
+- Host matrix run 53146950831 (7492112, real 26.3 game): **17 of 18
+  slugs boot `started`, failures=0** — the first run with the PAL
+  GitHub-release fetch and better-combat companions:
+  `better-combat=started:8491ms` (alone it failed dependency resolution;
+  with Player Animation Library + cloth-config beside it, as installed
+  together, it starts), `player-animation-library=started:8864ms`
+  (GitHub release `PlayerAnimationLibMerged-1.2.10+mc.26.3.jar`, MIT).
+  meteor-client still skipped (no 26.3 build anywhere). Facade demand
+  same shape (17 started; better-combat d12/c46 — its extra ids are
+  `Identifier.fromNamespaceAndPath` 25x and `ParticleType.<init>(Z)V`
+  12x, all answered by the real game on the boot path).
+- Step 1 (menu) in-game entry, fidelity: **một phần**. The pause menu
+  gains a "Mods" row while the live bridge runs in an integrated world
+  (id 32, label `horizon.java_mods.button` in all 87 lang files); it
+  opens the Java Mods page, now a real screen (one button per mod with
+  a settings screen; Done on a settings screen returns to it). Missing
+  vs Java: Mod Menu's own list screen (ours lists the same factories
+  without search/scroll/icons per mod), and a title-screen button —
+  Horizon's visible title is the launcher before any world/session
+  exists, so the launcher's Java-mods tab stays the title-side entry.
+  Host proof (open/toggle/Done/persist/reopen) runs in the screens
+  step; device proof still owed.
+- Process note: several edits this pass were lost when two edit calls
+  to the same file ran in one parallel block (pose rename half,
+  `ModsPage` to_json arm, pause row, `mods` input kind). All restored
+  in a76f011 and grepped in place. Same-file edits are now sequential.
