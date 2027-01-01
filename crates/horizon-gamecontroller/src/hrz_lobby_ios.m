@@ -638,7 +638,7 @@ static SCNNode *hrz_skin_box(UIImage *skin, CGFloat w, CGFloat h, CGFloat d, NSA
                 else suffix=@"chưa xác nhận";
                 if ([item[@"heavy"] boolValue]) suffix=[suffix stringByAppendingString:@" · nặng"];
                 NSString *title=[NSString stringWithFormat:@"%@ · %@",shown,suffix];
-                UILabel *label=text(title,13,UIFontWeightSemibold,UIColor.whiteColor); label.tag=101; label.lineBreakMode=NSLineBreakByTruncatingMiddle; [row addSubview:label];
+                UILabel *titleLabel=text(title,13,UIFontWeightSemibold,UIColor.whiteColor); titleLabel.tag=101; titleLabel.lineBreakMode=NSLineBreakByTruncatingMiddle; [row addSubview:titleLabel];
                 HRZSwitch *sw=[HRZSwitch new]; sw.identifier=item[@"id"]; sw.kind=@"java-mods"; sw.on=[item[@"enabled"] boolValue]; sw.enabled=!conflict; sw.tag=102;
                 [sw addTarget:self action:@selector(changeSwitch:) forControlEvents:UIControlEventValueChanged]; [row addSubview:sw]; [self.contentList addSubview:row]; [self.rows addObject:row];
             }
