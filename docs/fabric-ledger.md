@@ -1832,3 +1832,53 @@ run by design.
   On-device behaviour (actual phone boot, RAM/time measurements on an
   iPhone XS/XR) still needs a physical device run; everything verifiable
   without one is green in CI.
+
+### Mission pass (2027-01-01): 0a tolerance, 0b demand unblocked?, 3 hand sway/use, 5 benchmark slugs
+
+- Hand bridge (step 3 numbers): Rust now parses and applies the render-state
+  fields Java already sent — top-level `bobX/bobY/viewXRot/viewYRot` for the
+  sway turn (vanilla `(view - bob) * 0.1` with the mod's numbers, camera
+  inverse unchanged) and per-hand `useDuration`/`charge`/`remaining` for the
+  use pose (duration, crossbow charge, remaining ticks; only refining a use
+  Horizon already has). Absent fields keep Horizon's own values. Commit
+  `de81e59`; integrated run 53140128551 (de81e59) passed the iOS-target
+  cargo-check probe and was in the full build at last look. Device evidence
+  pending the user's Punchy test on the new IPA.
+- 0a FabricBoot tolerance: a failing `main` (or `server`) entrypoint used to
+  abort the whole boot (`throw e`); it is now logged by mod, counted in the
+  startup status (`main_entrypoint_errors`, surfaced in the launcher banner
+  and the status file) and skipped, like the client stage already was. A
+  phone with ten mods no longer loses nine to one bad jar. Bridge JAR is
+  rebuilt from source in the integrated workflow (step 1, run 53123584308);
+  status rows land in `logs/java-mods-status.json` via `record_boot`.
+- 0b/5 facade demand, attempt 2 for this route: (a) game libraries also on
+  the parent class path in the harness (classes defined by the system loader
+  resolve references through it — fastutil). Result at run 53140799610
+  (0da5767/30fb331): cloth-config/modmenu still boot=started (9 distinct/9
+  calls); jade/appleskin moved past fastutil to a new cause:
+  `NoClassDefFoundError: net/minecraft/network/SkipPacketDecoderException`.
+  (b) Cause found: the harness facade was built from `client.jar` only, but
+  26.3 keeps shared game code in `server-game.jar`. `facade::game_jars`
+  now feeds client + server-game + server (first copy wins) and the harness
+  uses it; verdict pending in the e0795a0/a78a22d host runs. With FabricBoot
+  tolerance, even a still-failing entrypoint now lets the run reach the stub
+  report instead of dying at start.
+- 5 benchmark (DISCOVER step, run 53140799610): Modrinth search for 26.3 +
+  Fabric found `punchy-fpa` (Punchy!), `not-enough-animations`,
+  `ambientsounds`, `sound-physics-remastered`, `better-combat`,
+  `entity-model-features` (113M downloads) — all added to the matrix slugs.
+  `meteor-client` returned no 26.3 Fabric hit (only a theme addon): Meteor
+  for 26.3 build presence still unconfirmed, recorded as a fetch state, not
+  assumed. PlayerAnimator likewise returned no 26.3 build; NEA/EMF are the
+  step-4 candidates instead. Matrix re-confirmed at run 53140799610: all 10
+  original mods boot=started on the real game (6609-7261 ms host).
+- Cheat-module constraint (mission §Ràng buộc): the Java mods screen now
+  carries the notice that cheat-style modules (Meteor and alike) are for
+  single-player worlds and the user's own server only, never public
+  servers, and Horizon does not bypass any server anti-cheat (`a740413`).
+  Automatic blocking on public servers is step-7 work, not yet implemented;
+  the screen text does not claim otherwise.
+- Device zipfs run: 53139306182 (e785c0d, `jdk.zipfs` in the jlink image)
+  passed its probe and entered the full build. The a78a22d integrated run
+  53142456567 carries zipfs + hand bridge + FabricBoot tolerance + screen
+  notice in one IPA.
