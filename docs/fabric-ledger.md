@@ -1725,3 +1725,30 @@ device numbers still need a device run — host milliseconds are not a device cl
   back to CI.
 - Modrinth's API is not reachable from the sandbox either, so step 6's downloads ride
   the Actions runner (unrestricted egress) via the matrix workflow instead.
+
+### Live matrix (2027-01-01, host JDK 25 + real 26.3 client, each mod alone)
+
+Harness `tests/modrinth.rs` (real game, `HORIZON_TEST_MODS`) driven by
+`.github/workflows/hrz-jvm-host-tests.yml`, run 53092513743 — all 10 downloaded
+from Modrinth at their latest 26.3 Fabric builds, then booted one at a time:
+
+| Mod | Version (26.3) | Boot | Start-to-ready | Result |
+| --- | --- | --- | --- | --- |
+| appleskin | 3.0.10+mc26.3 | started | 7665 ms | loaded, no failure stub in output |
+| jade | 26.3.5+fabric | started | 6946 ms | loaded, no failure stub in output |
+| modmenu | 21.0.3 | started | 7238 ms | loaded |
+| cloth-config | 26.3.172+fabric | started | 6860 ms | loaded |
+| architectury-api | 22.1.9+fabric | started | 6680 ms | loaded |
+| fabric-language-kotlin | 1.14.4+kotlin.2.5.0 | started | 7164 ms | loaded |
+| lithium | mc26.3-0.26.6-fabric | started | 7600 ms | loaded |
+| ferrite-core | 9.0.0-fabric | started | 7355 ms | loaded |
+| controlling | 26.3.4 | started | 6926 ms | loaded |
+| spark | 1.10.199-fabric | started | 7292 ms | loaded (warns: profiler needs native access enabled) |
+
+Method: unit + facade + fixture tests green in the same run (`fabric` fixture
+test asserts the stub-call report sees `Base.pi()D` = 1). The modrinth matrix
+runs on the *real* 26.3 jar, so the stub counter stays empty by design
+(facade-only); per-mod stub demand needs a facade run per mod (next step).
+Renderers/heavy mods still gated off on device (step 7 tiers); lithium,
+ferrite-core and spark are in the heavy-id set and default to off on low-RAM
+phones even though they boot on a desktop JVM.
