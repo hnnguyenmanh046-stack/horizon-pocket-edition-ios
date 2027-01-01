@@ -584,6 +584,8 @@ jobs:
           grep -E "error:|fatal error" "$RUNNER_TEMP/hrz-cargo-build.log" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
           echo '::error::--- custom build output blocks ---'
           grep -B60 -A25 "process didn't exit successfully" "$RUNNER_TEMP/hrz-cargo-build.log" | head -120 | while IFS= read -r line; do echo "::error::$line"; done
+          echo '::error::--- first rustc error blocks ---'
+          grep -A16 "^error" "$RUNNER_TEMP/hrz-cargo-build.log" | head -100 | while IFS= read -r line; do echo "::error::$line"; done
           echo '::error::--- tail of the cargo log ---'
           tail -20 "$RUNNER_TEMP/hrz-cargo-build.log" | while IFS= read -r line; do echo "::error::$line"; done
         fi

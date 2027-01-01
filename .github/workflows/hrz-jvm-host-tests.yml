@@ -94,6 +94,12 @@ jobs:
           dump_errors results-fixtures.log
           exit 1
         fi
+        # The app crate must type-check here too: on the Mac runner its first error
+        # surfaces after ~1h of building. Same Java feature as the IPA build, no audio.
+        if ! cargo check --locked -p horizon-ios-game --no-default-features --features java-live-bridge-wip 2>&1 | tee results-iosgame-check.log; then
+          dump_errors results-iosgame-check.log
+          exit 1
+        fi
     - name: Fetch the mods (Modrinth, Fabric loader, game version 26.3)
       id: fetch
       env:
