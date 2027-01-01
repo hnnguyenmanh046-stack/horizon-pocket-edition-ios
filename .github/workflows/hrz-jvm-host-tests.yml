@@ -138,6 +138,7 @@ jobs:
                 entry["error"] = str(e)
             summary.append(entry)
             print(entry)
+            print(f"::warning::FETCH {slug} state={entry['state']} version={entry.get('version','')} file={entry.get('file','')} error={entry.get('error','')}")
         (out / "fetch.json").write_text(json.dumps(summary, indent=2))
         PY
         cp prepare.log results-lib.log results-fixtures.log "$(dirname "$RUNNER_TEMP")/.." 2>/dev/null || true
@@ -290,7 +291,10 @@ jobs:
             row = {**entry, "boot": "skipped", "failures": "", "distinct": 0, "total_calls": 0, "stubs_top": []}
             if entry["state"] == "fetched":
                 if fake_jar is not None:
-                    shutil.copy(fake_jar, base / "mods" / slug / "fabric-api-facade-standin.jar")
+                    try:
+                        shutil.copy(fake_jar, base / "mods" / slug / "fabric-api-facade-standin.jar")
+                    except Exception as e:
+                        row["error_line"] = f"standin copy: {e}"[:300]
                 stub_path = base / "logs" / f"{slug}-facade-stubs.txt"
                 env = {
                     **os.environ,
@@ -314,7 +318,14 @@ jobs:
                     (base / "logs" / f"{slug}-facade.log").write_text(out)
                     row["boot"] = "timeout"
                     row["exit_code"] = "timeout"
-                if row.get("boot") != "timeout":
+                except Exception as e:
+                    # One mod's harness failure must not lose every later row's evidence:
+                    # the step has no set -e, and an uncaught raise here silences the rest.
+                    out = ""
+                    row["boot"] = "error"
+                    row["exit_code"] = "error"
+                    row["error_line"] = f"{type(e).__name__}: {e}"[:300]
+                if row.get("boot") not in ("timeout", "error"):
                     f = re.search(r"== (\d+) failure\(s\)", out)
                     row["failures"] = f.group(1) if f else ""
                     if "Fabric did not start" in out or ("panicked at" in out and "started in" not in out):
@@ -326,7 +337,7 @@ jobs:
                 tail = [l.strip() for l in out.splitlines() if l.strip()][-3:]
                 row["log_tail"] = " | ".join(tail)[:500]
                 m_err = re.search(r"(Critical injection failure:[^\n]{0,700}|InjectionError:[^\n]{0,700}|InvalidInjectionException:[^\n]{0,700})", out)
-                row["error_line"] = m_err.group(1).strip()[:700] if m_err else ""
+                row["error_line"] = m_err.group(1).strip()[:700] if m_err else row.get("error_line", "")
                 if stub_path.exists():
                     for line in stub_path.read_text().splitlines():
                         parts = line.split("\t", 1)
@@ -382,9 +393,15 @@ jobs:
         except Exception as e:
             print(f"::warning::PROBE-FACADE failed: {e}")
         for r in rows:
-            print(f"::warning::FACADE-DEMAND {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} failures={r.get('failures','')} distinct={r['distinct']} calls={r['total_calls']} top={r['stubs_top'][0] if r['stubs_top'] else ''} errorline={r.get('error_line','')} logtail={r.get('log_tail','')}")
+            try:
+                print(f"::warning::FACADE-DEMAND {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} failures={r.get('failures','')} distinct={r['distinct']} calls={r['total_calls']} top={r['stubs_top'][0] if r['stubs_top'] else ''} errorline={r.get('error_line','')} logtail={r.get('log_tail','')}", flush=True)
+            except Exception as e:
+                print(f"::warning::FACADE-DEMAND-PRINT-FAILED slug={r.get('slug')} err={e}", flush=True)
         for s, c in top[:15]:
-            print(f"::warning::STUB-DEMAND-TOP {c} {s} mods={','.join(sorted(demand_mods[s]))}")
+            try:
+                print(f"::warning::STUB-DEMAND-TOP {c} {s} mods={','.join(sorted(demand_mods[s]))}", flush=True)
+            except Exception as e:
+                print(f"::warning::STUB-TOP-PRINT-FAILED err={e}", flush=True)
         PY
     - name: Upload the matrix
       if: ${{ always() }}
