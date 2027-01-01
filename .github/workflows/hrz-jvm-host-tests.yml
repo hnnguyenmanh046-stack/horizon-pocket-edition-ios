@@ -59,6 +59,18 @@ jobs:
         fi
         test -f .local/minecraft/26.3/jars/client.jar
         test -d .local/minecraft/26.3/libraries/client
+    - name: Probe the prepared 26.3 jar's names the platform compiles against
+      run: |
+        set -euo pipefail
+        JAR=.local/minecraft/26.3/jars/client.jar
+        probe() {
+          echo "::warning::javap $1 ::"
+          "$JAVA_HOME/bin/javap" -cp "$JAR" "$1" 2>&1 | grep -E "getFrameTime|getDeltaTracker|getAttackAnim|firstPersonHandsAndItems|class |public|protected" | head -12 | while IFS= read -r line; do echo "::warning::$line"; done
+        }
+        "$JAVA_HOME/bin/jar" tf "$JAR" | grep -cE '^net/minecraft/client/Minecraft\.class$' | while IFS= read -r n; do echo "::warning::named Minecraft.class entries: $n"; done
+        probe net.minecraft.client.Minecraft
+        probe net.minecraft.world.entity.LivingEntity
+        probe net.minecraft.client.player.LocalPlayer
     - name: Unit, facade and fixture-mod tests
       run: |
         set -euo pipefail
