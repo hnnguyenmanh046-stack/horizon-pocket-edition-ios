@@ -1795,3 +1795,11 @@ mods boot (matrix above) because the game itself, not stubs, answers their
 calls. Next step when revisiting: expose game libraries to Knot under the
 facade jar (FabricBoot library plumbing), or generate the facade with
 original instruction anchors preserved in mixin-targeted methods.
+- Integrated IPA run 53112376402 reached the Rust compile and failed with a
+  single E0284 in `horizon-ios-game` (`java_bridge_log.rs:196`, ambiguous
+  `parse()` feeding `.sum()`). The workflow probe now runs an iOS-target
+  `cargo check` of that crate first (run 53120562794 produced the exact
+  location in ~25 min); fixed with `parse::<u64>()` (commit `365adb6`), so
+  the next failure, if any, costs one probe cycle instead of a full build.
+  A host-side check was tried and removed: every module of the crate is
+  cfg(target_os = "ios"), so it type-checked an empty main.
