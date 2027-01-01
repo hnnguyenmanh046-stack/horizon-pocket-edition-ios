@@ -16,6 +16,8 @@ pub enum ScreenCommand<'a> {
     /// Opens the config factory exposed by a mod's Mod Menu entrypoint.
     /// This does not by itself open the Mod Menu mod's own list screen.
     ModConfig { mod_id: &'a str },
+    /// Opens the Java bridge's Mods page (every mod with a settings screen, as buttons).
+    ModsPage,
 }
 
 fn coordinate(value: f64) -> Result<f64, &'static str> {
@@ -83,6 +85,7 @@ mod tests {
     use super::*;
     #[test] fn config_factory_uses_the_expected_command() {
         assert_eq!(ScreenCommand::ModConfig { mod_id: "modmenu" }.to_json().unwrap(), "{\"kind\":\"modconfig\",\"mod\":\"modmenu\"}");
+        assert_eq!(ScreenCommand::ModsPage.to_json().unwrap(), "{\"kind\":\"mods\"}");
         for id in ["", "a", "Bad", "a\"b", "ab\\c", "ábc", "_mod"] { assert!(ScreenCommand::ModConfig { mod_id: id }.to_json().is_err()); }
     }
     #[test] fn size_is_bounded() {

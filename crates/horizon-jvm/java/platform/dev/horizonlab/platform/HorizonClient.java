@@ -614,6 +614,20 @@ public final class HorizonClient {
         return 1;
     }
 
+    /** One mod's settings screen over a fresh Mods page (the page's own buttons). */
+    static void openSettings(String id) {
+        var factory = configScreens().get(id);
+        if (factory == null) return;
+        try {
+            setScreen(factory.apply(new HorizonModsPage()));
+        } catch (Throwable t) {
+            Throwable root = t;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            Natives.log("Horizon's client: " + id + "'s settings screen failed: " + root);
+            HorizonFailures.report("its settings screen", root);
+        }
+    }
+
     /** Whether this JVM's client is Horizon's headless one. */
     public static boolean headless() {
         return minecraft != null;
@@ -1597,8 +1611,9 @@ public final class HorizonClient {
         // back to the screen it opened over): the client-only screen closes, and the player's
         // game goes back to its inventory.
         if (screen instanceof HorizonOverlayScreen) screen = null;
-        // A mod's settings screen going back to its parent (Done): Horizon's Mods page.
-        if (screen instanceof HorizonModsPage) screen = null;
+        // A mod's settings screen going back to its parent (Done) lands on the
+        // Mods page itself: it is a real screen (its buttons open the settings
+        // screens), shown like any other.
         var current = SCREENS.get(id);
         if (screen == current) return;
         boolean clientOnly = CLIENT_ONLY.contains(id);
