@@ -824,6 +824,7 @@
   "horizon.pages.split_profiles": "Кто играет?",
   "horizon.pages.split_profiles.tooltip": "Кто играет: профиль, хранимый в этой папке игры.",
   "horizon.pages.split_settings": "Настройки разделённого экрана",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Настройка разделённого экрана",
   "horizon.pages.split_setup.tooltip": "Окна и мониторы, и кто где играет.",
   "horizon.pages.studio": "Студия реплеев",

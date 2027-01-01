@@ -87,12 +87,32 @@ impl Game<'_> {
         }
         draw.begin_stage(*last);
         self.native_submit_custom_geometry(&view, draw);
+        // A Java mod's own mesh, in the same view batch the game's custom geometry uses. The
+        // call carries no condition: with the bridge feature off, `java_mesh_faces` below is a
+        // definition that returns `None`, so this costs one branch and compiles without
+        // `horizon-jvm` being present at all.
+        if let Some((faces, through)) = self.java_mesh_faces(camera)
+            && !draw.schematic_faces(&faces, through) {
+            log::debug!("Java mesh: {} vertices found no room in this view", faces.len());
+        }
         self.follow_debug_selection();
         for id in &self.debug_renderers {
             self.native_debug_renderer_draw(id, &view, draw);
         }
         self.native_render_level_stage(*last, &view, draw);
         self.commit_model_instances(draw, DVec3::from(camera), entities);
+    }
+    /// The Java mesh contract's draw half, present in every build. With the bridge feature on it
+    /// asks `java_hud_wip` for the freshest fenced frame; with it off that module is not compiled
+    /// at all, and there is simply nothing to draw. Two definitions, so no caller needs a `cfg`.
+    #[cfg(feature = "java-world-view-wip")]
+    fn java_mesh_faces(&self, camera: [f64; 3]) -> Option<(Vec<Vertex>, bool)> {
+        self.java_mesh_faces_wip(camera)
+    }
+
+    #[cfg(not(feature = "java-world-view-wip"))]
+    fn java_mesh_faces(&self, _camera: [f64; 3]) -> Option<(Vec<Vertex>, bool)> {
+        None
     }
     /// Submit unlit ARGB world lines atomically. Invalid coordinates or widths,
     /// or a batch exceeding the view's fixed capacity, leave the batch unchanged.

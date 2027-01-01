@@ -139,6 +139,33 @@ impl Game<'_> {
         });
         if removed {
             self.native_player_destroyed_block(pos, state, block_entity);
+            // Capture only an accepted break by a network player. Native hooks above stay intact.
+            #[cfg(feature = "java-world-view-wip")]
+            if self.is_logical_server() && !self.lan_acting_fake
+                && let Some(uuid) = self.lan_acting_uuid
+                && horizon_jvm::events::live_enabled()
+                && self.java_event_capture.pending().is_ok()
+            {
+                if let Some(block) = self.pack.assets.registry.state(state) {
+                    let state = if block.properties.is_empty() {
+                        block.name.clone()
+                    } else {
+                        let props = block.properties.iter().map(|(k, v)| format!("{k}={v}"))
+                            .collect::<Vec<_>>().join(",");
+                        format!("{}[{props}]", block.name)
+                    };
+                    let event = horizon_jvm::events::Event::Block {
+                        uuid: horizon_protocol::crypto::uuid_string(uuid),
+                        position: pos, state, placed: false,
+                    };
+                    if !self.java_event_capture.record(event) {
+                        log::warn!("Java event capture incomplete; refusing bridge ticks for this world");
+                    }
+                } else {
+                    self.java_event_capture.invalidate();
+                    log::warn!("Java event capture incomplete: missing broken block state");
+                }
+            }
         }
         removed
     }

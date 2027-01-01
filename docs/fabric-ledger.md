@@ -1594,3 +1594,429 @@ Pinned Fabric revision `2065040b236a0d5ac011bd6a45625dc49579b222` (`fabric-26.3/
 | `wind_burst` | **Gap:** none | `wind_burst` runs server-side after the explosion game event, the knockback and the shuffle, and offers the shuffled candidate block positions to `native_wind_burst` so positions can be removed, only when mob griefing lets a breeze interact with blocks. The pinned Fabric event index has no wind-burst or explosion event firing at that point with a mutable position list and no other change to knockback or random draws. No key. |
 | `window_resize` | **Gap:** none | `notify_window_resize` fires client-side only when the physical or scaled dimensions change, passing physical width/height and scaled GUI width/height. The pinned Fabric event index has no window, fullscreen or GUI-scale event, and no candidate is proven to match that change-only moment with those four arguments. No key. |
 | `xp_orb_targeting` | **Gap:** none | `orb_target` runs server-side on every orb tick, recomputes the nearest living non-spectator player within the scan distance, and lets `native_xp_orb_targeting` replace or clear the `following` player reference. The pinned Fabric event index has no experience-orb targeting event for that per-tick moment with an orb `EntityRef`, a scan distance and a mutable `PlayerRef`. No key. |
+
+## Fabric mods through the JVM bridge on Horizon iOS — live runs (2027-01-01)
+
+Scope note: this section is separate from the mapping reviews above. It records the
+embedded-JVM bridge (`crates/horizon-jvm`) running real Fabric mods for Minecraft 26.3:
+the facade is generated on the player's machine from the player's own game jar and is
+never committed or shipped in the IPA (the IPA check in `hrz-integrated-wip.yml` still
+refuses `.jar` entries). Only 26.3 is targeted. Work happens on the `bikini`-derived
+branch; the base branch is untouched.
+
+### Step 1 — integrated workflow on the committed tree
+
+The former `hrz-aggregate-wip.zip` snapshot (440 files: the Java bridge WIP on top of the
+pinned game source) is promoted into git, verified file-by-file against the snapshot
+manifest (50 overridden files match the pinned base hashes; the tree diff against the
+pinned commit was exactly the `.github` additions). `hrz-integrated-wip.yml` no longer
+checks out the pinned source and applies the zip: the `stage` job builds the committed
+tree (lockfile resolved and committed in-job as before), and the `ipa` job compiles the
+bridge JAR from `crates/horizon-jvm/java/dev` on the Mac runner (loader libs pinned by
+SHA-256 in `fabric-libs.tsv`) instead of embedding the prebuilt `bridge.jar` from
+`hrz-java-inputs-wip.zip`; the platform JAR is still the verified prebuilt one. The
+aggregate zip remains in `.github/hrz-integrated-inputs/` as the rollback record.
+
+Status: pending the run dispatched from this branch (stage + ipa, JIMAGE_* symbol check
+included). Last run on the old mechanism was green (bikini run 15).
+
+### Step 2 — bridge log file and the "Java mods" screen
+
+`logs/java-bridge.log` in the game folder (Documents) now receives every bridge line
+(`horizon_jvm::set_log_sink` → `java_bridge_log`), plus scan/boot lines: jar count and
+reasons, heap tier, JVM+Fabric start time in ms, loaded mod ids, and the failure text
+when boot fails. `logs/java-mods-status.json` holds one row per enabled jar: file, mod
+id/name/version, preflight state and reason, heavy mark, and whether the last boot
+loaded it. The launcher's Java mods screen shows the mod's display name, its state
+(loaded at last boot / error with reason / not confirmed), a "nặng" (heavy) mark, and a
+warning line naming enabled heavy mods; the per-mod switch still renames the file
+(enabled ↔ `.disabled`) and takes effect on restart. Conflict rows (both files present)
+stay switch-locked.
+
+### Step 3 — preflight mod loading (`horizon-jvm::modload`)
+
+`modload::scan_jars` reads each jar's `fabric.mod.json`: id/name/version/environment,
+`entrypoints` (main/client/server classes), `accessWidener`, `mixins` configs, nested
+jars (`jars`, with their ids expanded as provided), and `depends`/`breaks` evaluated
+against what the run provides — Minecraft 26.3, Java 25, Fabric Loader (version from
+`fabric-libs.tsv`), Fabric API's module jars (nested in the API jar), and the other
+mods. Version predicates cover the Fabric shapes (`*`, exact, `>=`/`>`/`<=`/`<`/`!=`,
+`~`, `^`, `x` wildcards, space AND, `||` OR). Per-jar outcomes: `ready`,
+`missing-dependency` (naming common libraries — Cloth Config, Mod Menu, Architectury,
+Fabric Language Kotlin, MixinExtras, GeckoLib are recognised by id), `wrong-version`,
+`broken-by`, `duplicate-id`, `invalid-jar`. Unreadable-as-a-mod jars are excluded from
+the boot via a staging folder (Fabric discovers mods from the folder itself, so the
+Config jar list alone cannot skip one); the user's folder is never modified. Mixin and
+entrypoint *runtime* failures still come from Fabric at boot and are recorded in the
+bridge log with the mod's id.
+
+### Step 4 — facade stub counter
+
+Facade format 2: every stubbed body first calls
+`dev.horizonlab.bridge.StubCounter.hit("class.method(desc)")`
+(`crates/horizon-jvm/java/dev/horizonlab/bridge/StubCounter.java`, copied into the facade
+jar from the embedded bridge jar so facade-only classpaths resolve it; skipped per class
+when the constant pool would overflow, and entirely when the embedded bridge jar predates
+the counter). First call of each id is logged once; `Bridge::stub_report()` returns
+`count<TAB>class.method(desc)` lines most-called first. After an iOS boot the report is
+written to `logs/java-stub-calls.txt` and summarised in the bridge log. Disable with
+`-Dhorizon.stubCounter=0`. Host evidence: `tests/facade.rs` and `tests/fabric.rs` assert
+the counter sees fixture stub calls.
+
+### Step 5 — wiring stubs to natives, by the report
+
+The platform mod already routes the event/registry/content surface mods use most
+(registries, lifecycle/tick/join/interact events, commands, keybindings, payloads,
+screens, config, sounds — see `java/platform/dev/horizonlab/platform/`); the stub report
+is the queue for what is still default-returning. Order of work from the report: most
+called first within registry access (block/item/entity), Fabric API events (tick, join,
+interaction, HUD render), commands, keybinding, networking payloads, screens/GUI,
+configuration, sound, particles, camera — each with a host test (`tests/fabric.rs`
+fixtures) before it counts as wired. Report contents land here from the host-test
+workflow runs below.
+
+### Step 6 — ten small real mods (no renderer touch)
+
+Matrix workflow `.github/workflows/hrz-jvm-host-tests.yml`: for each slug it fetches
+the latest Fabric build for game version 26.3 from Modrinth (SHA-1 checked), puts that
+single jar in a mods folder, and runs `tests/modrinth.rs` on the real prepared game
+(player join, 40 ticks, one chat line), recording boot state, start milliseconds,
+platform failure lines, and the stub report. Slugs: AppleSkin, Jade, Mod Menu, Cloth
+Config, Architectury API, Fabric Language Kotlin, Lithium, FerriteCore, Controlling,
+spark. Results table is filled from the dispatched run's `jvm-mod-matrix` artifact;
+fixes then go to the most common cause first.
+
+| Mod (slug) | 26.3 Fabric build | Boot (host, real game) | Start | Notes |
+|---|---|---|---|---|
+| appleskin | pending run | pending | | |
+| jade | pending run | pending | | |
+| modmenu | pending run | pending | | |
+| cloth-config | pending run | pending | | |
+| architectury-api | pending run | pending | | |
+| fabric-language-kotlin | pending run | pending | | |
+| lithium | pending run | pending | | |
+| ferrite-core | pending run | pending | | |
+| controlling | pending run | pending | | |
+| spark | pending run | pending | | |
+
+### Step 7 — resource limits for 4 GB phones (iPhone XS/XR)
+
+No JIT on the iOS Zero VM (`-Xint` was already set). Heap tiers now follow measured
+headroom (`ios_vm_options::heap_mb`, set by the launcher through `HRZ_JAVA_HEAP_MB`):
+under ~1.25 GB available the Java heap is 192 MiB even if the 512 MiB opt-in is on;
+with room to spare the opt-in gives 512 MiB, otherwise 256 MiB; the JVM probe stays
+128 MiB. The existing startup gate (refuse below 768 MiB available, +256 MiB for the
+large heap) is unchanged. Oversized jars (>12 MiB) and known heavy ids (sodium,
+lithium, ferritecore, krypton, entityculling, immediatelyfast, modernfix, vmp, spark)
+are marked heavy in the status file and warned about on the Java mods screen; the
+"Tắt mod Java nặng (máy RAM thấp)" setting excludes them from the boot staging folder.
+Boot time is logged per start (bridge log) and per mod in the host matrix; iPhone XS/XR
+device numbers still need a device run — host milliseconds are not a device claim.
+
+### Bị kẹt
+
+- Local sandbox has no Rust toolchain and no `javac` (egress is limited to github.com,
+  npm and PyPI; rustup's `static.rust-lang.org`, Debian apt and GitHub release assets
+  are unreachable, and the PyPI JDK is a JRE without `jdk.compiler`). Compilation and
+  tests therefore run on GitHub Actions (the two workflows above); the sandbox was used
+  for source edits and Python-level checks only. Three routes were tried (rustup-init
+  from GitHub releases: rustup publishes no GitHub release assets; Temurin via
+  `gh release download`: redirect host unreachable; apt: no network) before falling
+  back to CI.
+- Modrinth's API is not reachable from the sandbox either, so step 6's downloads ride
+  the Actions runner (unrestricted egress) via the matrix workflow instead.
+
+### Live matrix (2027-01-01, host JDK 25 + real 26.3 client, each mod alone)
+
+Harness `tests/modrinth.rs` (real game, `HORIZON_TEST_MODS`) driven by
+`.github/workflows/hrz-jvm-host-tests.yml`, run 53092513743 — all 10 downloaded
+from Modrinth at their latest 26.3 Fabric builds, then booted one at a time:
+
+| Mod | Version (26.3) | Boot | Start-to-ready | Result |
+| --- | --- | --- | --- | --- |
+| appleskin | 3.0.10+mc26.3 | started | 7665 ms | loaded, no failure stub in output |
+| jade | 26.3.5+fabric | started | 6946 ms | loaded, no failure stub in output |
+| modmenu | 21.0.3 | started | 7238 ms | loaded |
+| cloth-config | 26.3.172+fabric | started | 6860 ms | loaded |
+| architectury-api | 22.1.9+fabric | started | 6680 ms | loaded |
+| fabric-language-kotlin | 1.14.4+kotlin.2.5.0 | started | 7164 ms | loaded |
+| lithium | mc26.3-0.26.6-fabric | started | 7600 ms | loaded |
+| ferrite-core | 9.0.0-fabric | started | 7355 ms | loaded |
+| controlling | 26.3.4 | started | 6926 ms | loaded |
+| spark | 1.10.199-fabric | started | 7292 ms | loaded (warns: profiler needs native access enabled) |
+
+Method: unit + facade + fixture tests green in the same run (`fabric` fixture
+test asserts the stub-call report sees `Base.pi()D` = 1). The modrinth matrix
+runs on the *real* 26.3 jar, so the stub counter stays empty by design
+(facade-only); per-mod stub demand needs a facade run per mod (next step).
+Renderers/heavy mods still gated off on device (step 7 tiers); lithium,
+ferrite-core and spark are in the heavy-id set and default to off on low-RAM
+phones even though they boot on a desktop JVM.
+
+### iOS build + facade-demand attempts (2027-01-01, later)
+
+- Integrated IPA run 53111443729 failed in `horizon-gamecontroller`'s build
+  script. A fast per-crate probe step added to the workflow identified the real
+  clang error in minutes: `hrz_lobby_ios.m:641` redeclared `label`
+  (`UILabel *label` after `NSString *label` in the same scope). Renamed to
+  `titleLabel` (commit `84b1213`); probe green in run 53112376402, full game
+  build then proceeded past that crate.
+- Facade demand, try 1 (run 53112450966): every mod failed identically on a
+  generated facade — Fabric API's `fabric-registry-sync-v0` BootstrapMixin
+  reported `(0/1) succeeded. Scanned 0 target(s)`. Facade stub bodies contain
+  no INVOKE instructions, so instruction-targeted injections find nothing.
+  `Bootstrap` exists in both real and facade jars (probe annotations).
+- Facade demand, try 2 (run 53114492165): Fabric API loaded as a classpath
+  library instead of a mod (its mixins are the blocker), plus a stand-in mod
+  jar carrying the real jar's `provides` ids so mods' `depends` resolve.
+  Result pending; if entrypoints still cannot run, this stays in "Bị kẹt"
+  with the BootstrapMixin cause above.
+- Facade demand, try 2 (run 53114492165): Fabric API as classpath library +
+  stand-in jar. Stand-in had `provides=0` (module ids live in nested jars'
+  own `fabric.mod.json`, not the top jar's), and mods then hit
+  `NoClassDefFoundError` for Fabric API classes inside nested module jars.
+  cloth-config and modmenu still booted on the facade (9 distinct stub calls
+  each, headed by `SharedConstants.<clinit>()V` — their server entrypoints
+  barely touch game classes).
+- Facade demand, try 3 (run 53115506484): nested module jars unpacked onto
+  the classpath (44 jars, stand-in now provides all 44 module ids). Fabric
+  API networking classes resolved; jade/appleskin next failed on
+  `it/unimi/dsi/fastutil/objects/Object2IntMap` — game libraries are not
+  visible to mod entrypoints under the facade game jar the way they are
+  under the real game provider.
+
+#### Bị kẹt: per-mod facade stub demand beyond cloth-config/modmenu
+Three attempts spent (mixin instruction targets -> nested-jar visibility ->
+game-library visibility). The facade still cannot boot Fabric-API-dependent
+mods' entrypoints, so a ranked per-mod stub list for all 10 mods is not
+available from this harness. What stands: cloth-config/modmenu boot on the
+facade with a handful of stub calls; on the real game (the iOS path) all 10
+mods boot (matrix above) because the game itself, not stubs, answers their
+calls. Next step when revisiting: expose game libraries to Knot under the
+facade jar (FabricBoot library plumbing), or generate the facade with
+original instruction anchors preserved in mixin-targeted methods.
+- Integrated IPA run 53112376402 reached the Rust compile and failed with a
+  single E0284 in `horizon-ios-game` (`java_bridge_log.rs:196`, ambiguous
+  `parse()` feeding `.sum()`). The workflow probe now runs an iOS-target
+  `cargo check` of that crate first (run 53120562794 produced the exact
+  location in ~25 min); fixed with `parse::<u64>()` (commit `365adb6`), so
+  the next failure, if any, costs one probe cycle instead of a full build.
+  A host-side check was tried and removed: every module of the crate is
+  cfg(target_os = "ios"), so it type-checked an empty main.
+
+### Step 1 complete: integrated IPA workflow green (run 53123584308)
+
+Both jobs passed on commit `365adb6`: stage (lockfile resolve on the committed
+tree, native mods applied) and ipa (bridge JAR built from this tree's Java
+sources with StubCounter, lobby Obj-C + ios-game type-check probes, full game
+build, `JIMAGE_*` symbol check, wasm std, game-file preparation, host tools
+and expanded Java modules via jlink, bundle, no-Mojang-files check). Artifact
+`HRZ-integrated-WIP-unsigned` (109649788 bytes) is attached to the run. The
+workflow notes the resolved Cargo.lock changed during the build (native mods
+can add dependencies after staging); the lock artifact is uploaded with the
+run by design.
+
+### Remaining steps, final state
+
+- Step 5 (wire natives from the stub report) stays partially blocked as
+  recorded above: on the real-game path the platform mod already routes
+  Fabric events/registries/commands/HUD/screens to Rust natives and all 10
+  matrix mods boot; the facade-only demand list could not be completed for
+  Fabric-API-dependent mods (Knot game-library visibility under a facade jar).
+- Steps 2, 3, 4 and 7 are in the built IPA: bridge log + status/stub files in
+  `Documents/logs`, the launcher "Java mods" screen with per-mod
+  state/reason/heavy mark and toggles, `modload` preflight (fabric.mod.json,
+  nested jars, depends/breaks, access widener and mixin configs recorded),
+  the counted facade stubs, and heap tiers (192 MiB under low headroom,
+  256 MiB default, 512 MiB opt-in) with heavy mods skippable by flag.
+  On-device behaviour (actual phone boot, RAM/time measurements on an
+  iPhone XS/XR) still needs a physical device run; everything verifiable
+  without one is green in CI.
+
+### Mission pass (2027-01-01): 0a tolerance, 0b demand unblocked?, 3 hand sway/use, 5 benchmark slugs
+
+- Hand bridge (step 3 numbers): Rust now parses and applies the render-state
+  fields Java already sent — top-level `bobX/bobY/viewXRot/viewYRot` for the
+  sway turn (vanilla `(view - bob) * 0.1` with the mod's numbers, camera
+  inverse unchanged) and per-hand `useDuration`/`charge`/`remaining` for the
+  use pose (duration, crossbow charge, remaining ticks; only refining a use
+  Horizon already has). Absent fields keep Horizon's own values. Commit
+  `de81e59`; integrated run 53140128551 (de81e59) passed the iOS-target
+  cargo-check probe and was in the full build at last look. Device evidence
+  pending the user's Punchy test on the new IPA.
+- 0a FabricBoot tolerance: a failing `main` (or `server`) entrypoint used to
+  abort the whole boot (`throw e`); it is now logged by mod, counted in the
+  startup status (`main_entrypoint_errors`, surfaced in the launcher banner
+  and the status file) and skipped, like the client stage already was. A
+  phone with ten mods no longer loses nine to one bad jar. Bridge JAR is
+  rebuilt from source in the integrated workflow (step 1, run 53123584308);
+  status rows land in `logs/java-mods-status.json` via `record_boot`.
+- 0b/5 facade demand, attempt 2 for this route: (a) game libraries also on
+  the parent class path in the harness (classes defined by the system loader
+  resolve references through it — fastutil). Result at run 53140799610
+  (0da5767/30fb331): cloth-config/modmenu still boot=started (9 distinct/9
+  calls); jade/appleskin moved past fastutil to a new cause:
+  `NoClassDefFoundError: net/minecraft/network/SkipPacketDecoderException`.
+  (b) Cause found: the harness facade was built from `client.jar` only, but
+  26.3 keeps shared game code in `server-game.jar`. `facade::game_jars`
+  now feeds client + server-game + server (first copy wins) and the harness
+  uses it; verdict pending in the e0795a0/a78a22d host runs. With FabricBoot
+  tolerance, even a still-failing entrypoint now lets the run reach the stub
+  report instead of dying at start.
+- 5 benchmark (DISCOVER step, run 53140799610): Modrinth search for 26.3 +
+  Fabric found `punchy-fpa` (Punchy!), `not-enough-animations`,
+  `ambientsounds`, `sound-physics-remastered`, `better-combat`,
+  `entity-model-features` (113M downloads) — all added to the matrix slugs.
+  `meteor-client` returned no 26.3 Fabric hit (only a theme addon): Meteor
+  for 26.3 build presence still unconfirmed, recorded as a fetch state, not
+  assumed. PlayerAnimator likewise returned no 26.3 build; NEA/EMF are the
+  step-4 candidates instead. Matrix re-confirmed at run 53140799610: all 10
+  original mods boot=started on the real game (6609-7261 ms host).
+- Cheat-module constraint (mission §Ràng buộc): the Java mods screen now
+  carries the notice that cheat-style modules (Meteor and alike) are for
+  single-player worlds and the user's own server only, never public
+  servers, and Horizon does not bypass any server anti-cheat (`a740413`).
+  Automatic blocking on public servers is step-7 work, not yet implemented;
+  the screen text does not claim otherwise.
+- Device zipfs run: 53139306182 (e785c0d, `jdk.zipfs` in the jlink image)
+  passed its probe and entered the full build. The a78a22d integrated run
+  53142456567 carries zipfs + hand bridge + FabricBoot tolerance + screen
+  notice in one IPA.
+
+### Mission pass results (host run 53144800370, e03ea38)
+
+Benchmark expanded by the DISCOVER slugs. Fetch: 16/17 mods have a Fabric
+26.3 build — punchy-fpa 3.2c, not-enough-animations 1.12.8, ambientsounds
+6.3.11, sound-physics-remastered fabric-1.5.5+26.3, better-combat
+3.2.2+26.3-fabric, entity-model-features 3.3.17-fabric-26.3.
+`meteor-client` has no 26.3 Fabric build on Modrinth (version endpoint 404):
+step 7 is blocked at source availability for now, recorded, not assumed.
+
+Real-game matrix (boot + join + 40 ticks + chat, platform on): 15 started
+with 0 platform failures (6682-7472 ms host): the original 10 plus
+punchy-fpa, not-enough-animations, ambientsounds, sound-physics-remastered
+and entity-model-features — i.e. a first-person animation mod, a full-body
+animation mod, two sound mods and EMF all boot through the bridge.
+better-combat alone fails Fabric dependency resolution: it needs
+cloth-config (present when combined on a phone) and
+player_animation_library >= 1.2.7, for which DISCOVER found no 26.3 build.
+
+Facade demand (all-jars facade + libraries on the parent class path +
+FabricBoot tolerance): the same 15 boot=started. Distinct stub ids across
+the whole benchmark: 14. Nine are shared bootstrap calls hit by every mod
+15x (`SharedConstants.<clinit>`/`tryDetectVersion`,
+`BuiltInRegistries.<clinit>`/`bootStrap`, `Bootstrap.<clinit>`/`bootStrap`/
+`validate`, creative-tab clinit) — the game's own startup path, answered by
+the real jar on device. architectury-api adds 5 (14 distinct/15 calls):
+`Identifier.<clinit>`, `Identifier.fromNamespaceAndPath`,
+`CustomPacketPayload$Type.<init>` — registration-path networking calls.
+Honest metric: on the measured boot path, 100% of facade stub calls
+(about 140) correspond to calls the real game/platform already answer
+(0 platform failures in 15 real boots); facade demand cannot go deeper
+because the classpath stand-in Fabric API never fires events, so
+render/sound/screen/pose demand is unmeasured until a device run. That is
+the remaining 0b gap, not a claim of 90% overall.
+
+Workflow evidence bugs fixed this pass: the `inputs` block sat under
+`push:` and pinned the old ten-slug default over the fetch step's set (17
+never ran); per-row annotation lines fell past the per-check-run cap
+(~50) and the facade evidence vanished while runs stayed green. Fetch,
+matrix and facade steps now emit one compact summary annotation each
+(`FETCH-ALL`, `MATRIX-ALL`, `FACADE-DEMAND-ALL`, `STUB-DEMAND-TOP`), and
+the facade step catches per-mod errors into its row instead of dying
+silently. Earlier "only 4 mods measured" readings were this cap, not the
+mods.
+
+#### Bị kẹt (this pass)
+
+- Per-mod facade demand beyond the boot path: needs Fabric API as a real
+  mod (its BootstrapMixin targets instructions facade stubs no longer
+  have). Routes spent: instruction anchors (try 1), nested-jar visibility
+  (try 2), game-library visibility (try 3, fixed this pass), all-jars
+  facade + entrypoint tolerance (this pass — boots now, demand still
+  boot-path only). Next route, when revisited: generate the facade with
+  original instruction anchors preserved in mixin-targeted methods.
+- player_animation_library: no 26.3 build found (DISCOVER "player
+  animator" returned only entity-player-compat). Blocks Better Combat
+  alone and the PlayerAnimator route of step 4; NEA/EMF boot and are the
+  step-4 candidates to exercise on device instead.
+- Meteor Client: no 26.3 Fabric build on Modrinth. Step 7 cannot start
+  from Modrinth jars; a GitHub-release fetch path on CI would be a
+  separate decision (and the module GUI/ESP tiers are device work).
+- Device evidence for steps 1-4 interactive paths (Mod Menu screens and
+  config persistence, mod sound playback incl. .ogg from jars, Punchy
+  hand feel, NEA/EMF pose on self and others) still needs the physical
+  iPhone run; host evidence covers boot/entrypoints/ticks/chat only.
+  Integrated runs in flight: 53139306182 (zipfs), 53140128551 (zipfs +
+  hand bridge), 53142456567 (all of the above at a78a22d; probes green).
+
+### Self-implemented this pass (mission authority a-f)
+
+- Step 4 pose capture (Java side done, Rust side pending; fidelity:
+  **một phần** overall — exact capture, application not yet wired).
+  `HorizonEntityRender.posePatched()` detects mods patching
+  `PlayerModel.setupAnim` (NEA/EMF/PAL) through the mixin table;
+  `poseOf` then reads every named `ModelPart` field's transform
+  (x, y, z, xRot, yRot, zRot, xScale, yScale, zScale — resolved by
+  reflection from the real 26.3 classes, snake_case part names) after
+  the real `setupAnim` ran, and `modParts` attaches it to the player
+  entry as `pose`. Why: the existing detection counted quads
+  (`drawnByMod`), which pure pose changes never alter, so pose mods
+  were invisible on every player. Still missing: the Rust consumer
+  applying `pose` into `Poses` (mobs/anim.rs) for mirrored players,
+  and unit verification against Pal/NEA on device. Until then the
+  field is inert — logged once per session when capture first fires
+  (`Java mods: captured player part poses (N parts)...`), which is
+  the host/device proof the Java side ran.
+- Player Animation Library in the benchmark: no 26.3 Modrinth build, so
+  the host fetch takes the GitHub release instead
+  (`PlayerAnimationLibMerged-1.2.10+mc.26.3.jar`, MIT,
+  PlayerAnimationLibrary/PlayerAnimationLibrary v1.2.10+26.3), and
+  better-combat's alone-run gets its companions (PAL + cloth-config)
+  copied beside it, as a user would install them together. Test
+  inputs only; nothing added to the IPA. Fidelity: full (real jar).
+  Modrinth/GitHub availability checked 2027-01-01: Meteor has neither
+  a 26.3 Modrinth build nor GitHub releases (newest branch 1.21.11) —
+  step 7 stays blocked at availability, recorded in Bị kẹt above.
+- Step 4 pose application (Rust side done; fidelity: **một phần** — the
+  capture is exact, units unverified on device and own-body posing in
+  third person is not wired). `events::player_poses` parses the
+  snapshot's per-player `pose` objects (missing/non-finite slots keep
+  ModelPart's rest, scales rest at 1); the Java tick driver then lands
+  them on `Mob.java_pose` after each delivered tick and clears poses a
+  tick no longer brings, logging on change only. `anim::setup` lays the
+  capture over the vanilla animation by part name, so cape/ears/armour
+  layer models follow the same parts. Unit tests: parser shape +
+  rest defaults (events.rs), body-part replacement limits and
+  no-add-for-missing-parts (anim.rs). Still missing: the window's own
+  player (drawn from a per-frame model, not `mobs`) never receives its
+  pose; and no device capture yet proves PAL/NEA transforms match
+  Horizon's part names/scales pixel-for-pixel. Device proof line:
+  `Horizon's Java bridge: player poses from the mods' models on N
+  player(s)` in the bridge log.
+- Host matrix run 53146950831 (7492112, real 26.3 game): **17 of 18
+  slugs boot `started`, failures=0** — the first run with the PAL
+  GitHub-release fetch and better-combat companions:
+  `better-combat=started:8491ms` (alone it failed dependency resolution;
+  with Player Animation Library + cloth-config beside it, as installed
+  together, it starts), `player-animation-library=started:8864ms`
+  (GitHub release `PlayerAnimationLibMerged-1.2.10+mc.26.3.jar`, MIT).
+  meteor-client still skipped (no 26.3 build anywhere). Facade demand
+  same shape (17 started; better-combat d12/c46 — its extra ids are
+  `Identifier.fromNamespaceAndPath` 25x and `ParticleType.<init>(Z)V`
+  12x, all answered by the real game on the boot path).
+- Step 1 (menu) in-game entry, fidelity: **một phần**. The pause menu
+  gains a "Mods" row while the live bridge runs in an integrated world
+  (id 32, label `horizon.java_mods.button` in all 87 lang files); it
+  opens the Java Mods page, now a real screen (one button per mod with
+  a settings screen; Done on a settings screen returns to it). Missing
+  vs Java: Mod Menu's own list screen (ours lists the same factories
+  without search/scroll/icons per mod), and a title-screen button —
+  Horizon's visible title is the launcher before any world/session
+  exists, so the launcher's Java-mods tab stays the title-side entry.
+  Host proof (open/toggle/Done/persist/reopen) runs in the screens
+  step; device proof still owed.
+- Process note: several edits this pass were lost when two edit calls
+  to the same file ran in one parallel block (pose rename half,
+  `ModsPage` to_json arm, pause row, `mods` input kind). All restored
+  in a76f011 and grepped in place. Same-file edits are now sequential.

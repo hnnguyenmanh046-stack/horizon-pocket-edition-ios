@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Wer spielt?",
   "horizon.pages.split_profiles.tooltip": "Wer spielt: ein Profil, das in diesem Spielordner gespeichert ist.",
   "horizon.pages.split_settings": "Splitscreen-Einstellungen",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Splitscreen",
   "horizon.pages.split_setup.tooltip": "Spieler an diesem Computer: Controller können deiner Welt beitreten.",
   "horizon.pages.studio": "Replay Studio",

@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Cò tha a' cluich?",
   "horizon.pages.split_profiles.tooltip": "Cò a chluicheas: pròifil air a chumail sa phasgan geama seo.",
   "horizon.pages.split_settings": "Roghainnean Splitscreen",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Suidheachadh Splitscreen",
   "horizon.pages.split_setup.tooltip": "Na h-uinneagan agus na sgrùdairean, agus cò a chluicheas càite.",
   "horizon.pages.studio": "Studio Ath-chluich",

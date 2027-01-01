@@ -993,6 +993,19 @@ impl Game<'_> {
                 (players, true, upside_down)
             }
         };
+        // What the mods reported for these players: `ServerPlayer.getTabListDisplayName` and
+        // `ServerPlayer.onUpdateAbilities`, both of which vanilla shows here and nowhere else.
+        for player in players.iter_mut() {
+            if let Some(name) = self.java_tab_name(player.uuid) {
+                // The bridge carries a component; the list's own styling of a name (a spectator's
+                // italic) is dropped, because keeping it would keep the name that it styles.
+                player.name = name.to_owned();
+                player.display_name = None;
+            }
+            if let Some(mode) = self.java_tab_game_mode(player.uuid) {
+                player.game_mode = mode;
+            }
+        }
         if changed {
             // PlayerTabOverlay.setVisible: the names, said as the list comes up.
             self.say_system_now(&tab_list::narration(&players, &self.score.board));

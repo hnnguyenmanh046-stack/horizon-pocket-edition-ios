@@ -658,6 +658,9 @@ impl Loading {
         }
         if !self.setup.resumed {
             self.setup.resumed = true;
+            // iOS already resumes while the lobby is visible. Restarting renewal here would
+            // cancel a valid selection or login that the player just completed in the lobby.
+            #[cfg(not(target_os = "ios"))]
             accounts::resume();
         }
         // The menus in the skin the app carries: their own resources are what is missing.
@@ -703,6 +706,15 @@ impl Loading {
                 preparer::start(self.vanilla_root.clone());
             }
             (Files::Missing, State::SignedIn(_))
+                if !self.setup.cancelled && self.setup.form.is_none() =>
+            {
+                accounts::download_files()
+            }
+            // The iOS lobby can select an offline profile before Play. Start the same
+            // official-file download used by the setup's offline button, without making
+            // the player enter that name a second time. Keep failure/retry behavior intact.
+            #[cfg(target_os = "ios")]
+            (Files::Missing, State::OfflineProfile(_))
                 if !self.setup.cancelled && self.setup.form.is_none() =>
             {
                 accounts::download_files()

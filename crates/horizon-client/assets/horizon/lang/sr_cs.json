@@ -403,6 +403,7 @@
   "horizon.pages.split_profiles": "Ko igra?",
   "horizon.pages.split_profiles.tooltip": "Ko igra: profil koji se čuva u ovoj fascikli igre.",
   "horizon.pages.split_settings": "Podešavanja podeljenog ekrana",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Podešavanje podeljenog ekrana",
   "horizon.pages.split_setup.tooltip": "Prozori i monitori, i ko gde igra.",
   "horizon.repro.bundle": "Repro paket: %s",

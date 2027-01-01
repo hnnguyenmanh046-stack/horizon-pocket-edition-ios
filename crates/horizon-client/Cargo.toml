@@ -38,6 +38,8 @@ horizon-threads = { path = "../horizon-threads" }
 horizon-perf-format = { path = "../horizon-perf-format" }
 horizon-hdr = { path = "../horizon-hdr" }
 horizon-world = { path = "../horizon-world" }
+# Experimental Java world view only; not enabled by the iOS launcher.
+horizon-jvm = { path = "../horizon-jvm", optional = true }
 horizon-protocol = { path = "../horizon-protocol" }
 # server.properties, eula.txt and the user lists, shared with horizon-server.
 horizon-server-files = { path = "../horizon-server-files" }
@@ -80,7 +82,7 @@ toml = "1.1"
 # not a dev-dependency's, so builds, tests and examples share one build of naga, wgpu and this crate.
 naga = { version = "30.0.1", features = ["wgsl-in", "hlsl-out"] }
 miniz_oxide = "0.8"
-ab_glyph = "0.2.32"
+ab_glyph = "0.2.33"
 log = "0.4"
 regex = "1"
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
@@ -157,6 +159,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
 
 [features]
+# Read-only world bridge prototype; it does not enable Java ticks or graphics.
+java-world-view-wip = ["dep:horizon-jvm"]
+# Experimental live tick wiring; not enabled in the iOS build, not production ready.
+java-live-tick-wip = ["java-world-view-wip"]
 # Source retention only: not compiled/tested on the fork; incompatible with typed residency.
 # Do not enable (including via --all-features); integration is tracked in #3491.
 upstream-parallel-mobs = []

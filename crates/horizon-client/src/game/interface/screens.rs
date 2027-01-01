@@ -231,6 +231,12 @@ fn pause_icon_focus_ids(friends: bool) -> Vec<u8> {
 const SPLIT_SETTINGS: &str = "horizon.pages.split_settings";
 /// Starling on Android: the row back to the launcher (`ha_launcher`), the world saved first.
 const LAUNCHER: &str = "starling.launcher.button";
+/// The pause menu's Java-mods row (id 32): opens the Java bridge's Mods page (every
+/// mod with a settings screen, as buttons) when the live bridge runs in this
+/// integrated world. The row is ours; the page and its buttons are the mods' own
+/// screens' parent (`HorizonModsPage`), drawn through the screen bridge.
+const JAVA_MODS_PAGE: u8 = 32;
+const JAVA_MODS_PAGE_LABEL: &str = "horizon.java_mods.button";
 /// The pause menu's first id for the pages crates registered there: id `ADDED_PAGES + i` opens
 /// registered page `i`.
 const ADDED_PAGES: u8 = 40;
@@ -525,6 +531,19 @@ impl Game<'_> {
                 crate::ha_launcher::back_to_launcher();
                 self.begin_closing_save(true)?;
             }
+            32 => {
+                // The Java bridge's Mods page, over the game as a mod's settings
+                // screen opens: leave the pause menu first, as the dialogs do.
+                #[cfg(feature = "java-world-view-wip")]
+                {
+                    self.pause_focus = None;
+                    self.set_screen(Screen::Playing);
+                    self.capture(true);
+                    if let Err(error) = self.java_request_mods_page() {
+                        log::warn!("Horizon's Java bridge: the Mods page could not be opened ({error})");
+                    }
+                }
+            }
             id @ ADDED_PAGES.. => {
                 let page = usize::from(id - ADDED_PAGES);
                 self.open_options_at(false, horizon_client::options_ui::Page::Added(page));
@@ -562,6 +581,10 @@ impl Game<'_> {
             .chain(
                 (cfg!(target_os = "android") && !self.options.split_guest)
                     .then_some((LAUNCHER, 31)),
+            )
+            .chain(
+                (horizon_jvm::events::live_enabled() && self.integrated.is_some())
+                    .then_some((JAVA_MODS_PAGE_LABEL, JAVA_MODS_PAGE)),
             )
     }
     pub(super) fn pause_click(&mut self) -> Result<()> {

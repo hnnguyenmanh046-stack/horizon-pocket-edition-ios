@@ -736,12 +736,16 @@ impl crate::Instance for Instance {
                     "libEGL.dll",
                 )
             }
-        } else if cfg!(target_vendor = "apple") {
+        } else if cfg!(target_os = "ios") {
+            // iOS experiment: a separately supplied and signed EGL framework may be embedded
+            // in the app. This does not ship EGL or claim that any driver is compatible.
             unsafe {
                 khronos_egl::DynamicInstance::<khronos_egl::EGL1_4>::load_required_from_filename(
-                    "libEGL.dylib",
-                )
+                    "@rpath/libEGL.framework/libEGL",
+                ).or_else(|_| khronos_egl::DynamicInstance::<khronos_egl::EGL1_4>::load_required_from_filename("libEGL.dylib"))
             }
+        } else if cfg!(target_vendor = "apple") {
+            unsafe { khronos_egl::DynamicInstance::<khronos_egl::EGL1_4>::load_required_from_filename("libEGL.dylib") }
         } else {
             unsafe { khronos_egl::DynamicInstance::<khronos_egl::EGL1_4>::load_required() }
         };
@@ -927,11 +931,30 @@ impl crate::Instance for Instance {
 
         let inner = self.inner.lock();
 
+        // UIView.layer must be queried on the UIKit main thread. Fail closed if the
+        // caller is on another thread; the caller may try the Metal backend instead.
+        // The owning winit Window must outlive the surface, as on other platforms.
+        #[cfg(target_os = "ios")]
+        let ios_native_layer = if let Rwh::UiKit(handle) = window_handle {
+            if objc2::MainThreadMarker::new().is_none() {
+                return Err(crate::InstanceError::new("iOS EGL surface requires the main thread".into()));
+            }
+            let layer: *mut objc2::runtime::AnyObject = unsafe {
+                objc2::msg_send![handle.ui_view.as_ptr().cast::<objc2::runtime::AnyObject>(), layer]
+            };
+            if layer.is_null() {
+                return Err(crate::InstanceError::new("iOS UIView has no layer".into()));
+            }
+            Some(layer as usize)
+        } else { None };
+
         match (window_handle, display_handle) {
             (Rwh::Xlib(_), _) => {}
             (Rwh::Xcb(_), _) => {}
             (Rwh::Win32(_), _) => {}
             (Rwh::AppKit(_), _) => {}
+            #[cfg(target_os = "ios")]
+            (Rwh::UiKit(_), _) => {}
             (Rwh::OhosNdk(_), _) => {}
             #[cfg(target_os = "android")]
             (Rwh::AndroidNdk(handle), _) => {
@@ -981,6 +1004,8 @@ impl crate::Instance for Instance {
             config: inner.config,
             presentable: inner.supports_native_window,
             raw_window_handle: window_handle,
+            #[cfg(target_os = "ios")]
+            ios_native_layer,
             swapchain: RwLock::new(None),
             srgb_kind: inner.srgb_kind,
         })
@@ -1102,6 +1127,8 @@ pub struct Surface {
     config: khronos_egl::Config,
     pub(super) presentable: bool,
     raw_window_handle: raw_window_handle::RawWindowHandle,
+    #[cfg(target_os = "ios")]
+    ios_native_layer: Option<usize>,
     swapchain: RwLock<Option<Swapchain>>,
     srgb_kind: SrgbFrameBufferKind,
 }
@@ -1268,6 +1295,10 @@ impl crate::Surface for Surface {
                         handle.a_native_window.as_ptr()
                     }
                     (WindowKind::Unknown, Rwh::OhosNdk(handle)) => handle.native_window.as_ptr(),
+                    #[cfg(target_os = "ios")]
+                    (WindowKind::Unknown, Rwh::UiKit(_)) => {
+                        self.ios_native_layer.ok_or(crate::SurfaceError::Other("missing iOS EGL layer"))? as *mut ffi::c_void
+                    },
                     #[cfg(unix)]
                     (WindowKind::Wayland, Rwh::Wayland(handle)) => {
                         let window = wayland_sys::ffi_dispatch!(

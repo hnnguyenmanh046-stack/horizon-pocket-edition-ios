@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Hver er að leika?",
   "horizon.pages.split_profiles.tooltip": "Hver spilar: prófíl sem geymdur er í þessari leikjamöppu.",
   "horizon.pages.split_settings": "Stillingar fyrir skiptan skjá",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Skiptiskjár uppsetning",
   "horizon.pages.split_setup.tooltip": "Gluggarnir og skjáirnir, og hver spilar hvar.",
   "horizon.pages.studio": "Endurspilunarstofa",

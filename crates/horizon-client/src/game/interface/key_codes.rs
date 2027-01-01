@@ -99,6 +99,98 @@ pub(super) fn keyboard_button(playing: bool, action: KeyAction) -> Option<bool> 
     playing.then_some(action != KeyAction::Release)
 }
 
+/// The pair of numbers the bridge's screen-key protocol wants for `key`:
+/// `(HorizonClient's own code, the GLFW code)`. The first is the number the platform's scancoding
+/// uses - 41 stands for Escape there, and that is what `HorizonClient.input` checks to close a
+/// client-only screen - and the second is GLFW's, which is what a mod's own `keyPressed` reads.
+/// Sending both is what lets one message serve the bridge's guard and the mod's handler.
+/// `None` is a key the table does not carry: typing still reaches the screen through its
+/// character, and the log says which key had no code.
+pub(super) fn java_screen_key_pair(key: winit::keyboard::KeyCode) -> Option<(u16, u16)> {
+    use winit::keyboard::KeyCode;
+    Some(match key {
+        // GLFW's named keys, and the platform scancode the bridge reads.
+        KeyCode::Escape => (41, 256),
+        KeyCode::Enter => (40, 257),
+        KeyCode::Tab => (43, 258),
+        KeyCode::Backspace => (42, 259),
+        KeyCode::Insert => (73, 260),
+        KeyCode::Delete => (76, 261),
+        KeyCode::ArrowRight => (79, 262),
+        KeyCode::ArrowLeft => (80, 263),
+        KeyCode::ArrowDown => (81, 264),
+        KeyCode::ArrowUp => (82, 265),
+        KeyCode::PageUp => (75, 266),
+        KeyCode::PageDown => (78, 267),
+        KeyCode::Home => (74, 268),
+        KeyCode::End => (77, 269),
+        KeyCode::CapsLock => (57, 280),
+        KeyCode::Space => (44, 32),
+        // Letters and digits: the scancodes run in order (A is 4, 1 is 30 with 0 last), and the
+        // GLFW codes are the ASCII values, lowercase.
+        KeyCode::KeyA => (4, 97),
+        KeyCode::KeyB => (5, 98),
+        KeyCode::KeyC => (6, 99),
+        KeyCode::KeyD => (7, 100),
+        KeyCode::KeyE => (8, 101),
+        KeyCode::KeyF => (9, 102),
+        KeyCode::KeyG => (10, 103),
+        KeyCode::KeyH => (11, 104),
+        KeyCode::KeyI => (12, 105),
+        KeyCode::KeyJ => (13, 106),
+        KeyCode::KeyK => (14, 107),
+        KeyCode::KeyL => (15, 108),
+        KeyCode::KeyM => (16, 109),
+        KeyCode::KeyN => (17, 110),
+        KeyCode::KeyO => (18, 111),
+        KeyCode::KeyP => (19, 112),
+        KeyCode::KeyQ => (20, 113),
+        KeyCode::KeyR => (21, 114),
+        KeyCode::KeyS => (22, 115),
+        KeyCode::KeyT => (23, 116),
+        KeyCode::KeyU => (24, 117),
+        KeyCode::KeyV => (25, 118),
+        KeyCode::KeyW => (26, 119),
+        KeyCode::KeyX => (27, 120),
+        KeyCode::KeyY => (28, 121),
+        KeyCode::KeyZ => (29, 122),
+        KeyCode::Digit1 => (30, 49),
+        KeyCode::Digit2 => (31, 50),
+        KeyCode::Digit3 => (32, 51),
+        KeyCode::Digit4 => (33, 52),
+        KeyCode::Digit5 => (34, 53),
+        KeyCode::Digit6 => (35, 54),
+        KeyCode::Digit7 => (36, 55),
+        KeyCode::Digit8 => (37, 56),
+        KeyCode::Digit9 => (38, 57),
+        KeyCode::Digit0 => (39, 48),
+        KeyCode::Minus => (45, 45),
+        KeyCode::Equal => (46, 61),
+        KeyCode::BracketLeft => (47, 91),
+        KeyCode::BracketRight => (48, 93),
+        KeyCode::Backslash => (49, 92),
+        KeyCode::Semicolon => (51, 59),
+        KeyCode::Quote => (52, 39),
+        KeyCode::Backquote => (53, 96),
+        KeyCode::Comma => (54, 44),
+        KeyCode::Period => (55, 46),
+        KeyCode::Slash => (56, 47),
+        KeyCode::F1 => (58, 290),
+        KeyCode::F2 => (59, 291),
+        KeyCode::F3 => (60, 292),
+        KeyCode::F4 => (61, 293),
+        KeyCode::F5 => (62, 294),
+        KeyCode::F6 => (63, 295),
+        KeyCode::F7 => (64, 296),
+        KeyCode::F8 => (65, 297),
+        KeyCode::F9 => (66, 298),
+        KeyCode::F10 => (67, 299),
+        KeyCode::F11 => (68, 300),
+        KeyCode::F12 => (69, 301),
+        _ => return None,
+    })
+}
+
 /// Gameplay owns the keyboard: `Screen::Playing`, no title, and nothing open
 /// over the world (`screen_over_playing`: a server dialog, a book or lectern,
 /// a sign editor, a prompt). Each is a `Screen` in vanilla, so `Gui.setScreen`

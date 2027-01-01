@@ -2167,6 +2167,17 @@ impl Game<'_> {
                         self.lan_log_event(event);
                     }
                     self.lan_player_chatted(sender, &raw);
+                    // Java receives only chat accepted by the native hooks and broadcast.
+                    #[cfg(feature = "java-world-view-wip")]
+                    if horizon_jvm::events::live_enabled() && self.is_logical_server() {
+                        let event = horizon_jvm::events::Event::Chat {
+                            uuid: horizon_protocol::crypto::uuid_string(sender),
+                            text: raw.clone(),
+                        };
+                        if self.java_event_capture.pending().is_ok() && !self.java_event_capture.record(event) {
+                            log::warn!("Java event capture incomplete; refusing bridge ticks for this world");
+                        }
+                    }
                 }
                 HostEvent::ChatSessionStarted(update) => {
                     let host = self.lan.as_mut()?;

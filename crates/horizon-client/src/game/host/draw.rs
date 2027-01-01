@@ -11,6 +11,15 @@ impl DrawContext for GameDrawContext<'_, '_> {
     fn size(&self) -> [f32; 2] {
         self.game.native_size(&*self.surface)
     }
+    fn clip_mark(&self) -> usize {
+        self.surface.vertices.len()
+    }
+    fn translate_since(&mut self, mark: usize, offset: [f32; 2]) -> bool {
+        self.surface.translate_since_checked(mark, offset)
+    }
+    fn clip_since(&mut self, mark: usize, rect: [f32; 4]) -> bool {
+        self.surface.clip_since_checked(mark, rect)
+    }
     fn item_model(&mut self, item: ItemKey, model: &str, at: [f32; 2], size: f32) -> bool {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;

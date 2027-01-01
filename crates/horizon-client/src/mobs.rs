@@ -1611,6 +1611,11 @@ pub struct Mob {
     /// A pose laid over this player's body after the vanilla animation (`anim::setup`), timed on
     /// `age`: a Horizon emote (docs/cosmetics.md), given by the game. Visual only.
     pub emote: Option<Arc<dyn anim::BodyPose>>,
+    /// Part transforms the Java mods' player model finished with (their
+    /// `PlayerModel.setupAnim` patches, captured by the bridge): `anim::setup`
+    /// lays them over the vanilla pose each frame. Visual only, set only while
+    /// the Java bridge runs, cleared as soon as a tick brings none.
+    pub java_pose: Option<Arc<anim::JavaBodyPose>>,
     /// A mannequin's `DATA_PROFILE` (ResolvableProfile): the profile's
     /// `textures` property resolves to `skin` like a player's.
     pub profile: Option<horizon_protocol::entity_data::Profile>,
@@ -3560,6 +3565,7 @@ impl Mob {
     ) -> Self {
         let mut mob = Self {
             emote: None,
+            java_pose: None,
             attachment_lifetime: Default::default(),
             join: Default::default(),
             id,

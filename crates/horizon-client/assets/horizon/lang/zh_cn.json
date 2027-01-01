@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "谁在玩？",
   "horizon.pages.split_profiles.tooltip": "谁在玩：保存在此游戏文件夹中的一份档案。",
   "horizon.pages.split_settings": "分屏设置",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "分屏",
   "horizon.pages.split_setup.tooltip": "在本机游玩的玩家：手柄可以加入你的世界。",
   "horizon.pages.studio": "回放 Studio",

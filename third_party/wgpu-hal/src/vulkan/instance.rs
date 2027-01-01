@@ -260,7 +260,7 @@ impl super::Instance {
         if cfg!(all(
             unix,
             not(target_os = "android"),
-            not(target_os = "macos")
+            not(target_vendor = "apple")
         )) {
             // VK_KHR_xlib_surface
             extensions.push(khr::xlib_surface::NAME);
@@ -277,8 +277,9 @@ impl super::Instance {
             // VK_KHR_win32_surface
             extensions.push(khr::win32_surface::NAME);
         }
-        if cfg!(target_os = "macos") {
-            // VK_EXT_metal_surface
+        if cfg!(target_vendor = "apple") {
+            // Both AppKit and UIKit surface creation use VK_EXT_metal_surface.
+            // Portability enumeration is needed when using MoltenVK via a loader.
             extensions.push(ext::metal_surface::NAME);
             extensions.push(khr::portability_enumeration::NAME);
         }
@@ -558,7 +559,12 @@ impl super::Instance {
                 .flags(vk::MetalSurfaceCreateFlagsEXT::empty())
                 .layer(layer.as_ptr().as_ptr());
 
-            unsafe { metal_loader.create_metal_surface(&vk_info, None).unwrap() }
+            unsafe { metal_loader.create_metal_surface(&vk_info, None) }.map_err(|err| {
+                crate::InstanceError::with_source(
+                    String::from("Vulkan failed to create a Metal surface"),
+                    err,
+                )
+            })?
         };
 
         Ok(self.create_surface_from_vk_surface_khr(surface, None))
@@ -610,7 +616,18 @@ impl super::Instance {
                     // a new release can happen.
                     #[cfg(target_env = "ohos")]
                     let loaded = ash::Entry::load_from("libvulkan.so");
-                    #[cfg(not(target_env = "ohos"))]
+                    // iOS has no system Vulkan loader. An app may embed a signed,
+                    // dynamically loadable MoltenVK framework in its own bundle.
+                    // Loading it directly avoids relying on global library paths.
+                    #[cfg(target_os = "ios")]
+                    let loaded = match std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.parent().map(|dir| dir.join("Frameworks/MoltenVK.framework/MoltenVK")))
+                    {
+                        Some(path) => ash::Entry::load_from(path),
+                        None => ash::Entry::load(),
+                    };
+                    #[cfg(all(not(target_env = "ohos"), not(target_os = "ios")))]
                     let loaded = ash::Entry::load();
                     loaded
                 }

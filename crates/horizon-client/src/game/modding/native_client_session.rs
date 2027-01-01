@@ -99,8 +99,9 @@ impl Game<'_> {
     /// This read collects no history and sends nothing anywhere.
     pub(super) fn native_client_frame_stats(&self) -> Option<ClientFrameStats> {
         self.native_session()?;
+        // Use the same projection as the PvP FPS widget and F3's iOS benchmark line.
         Some(ClientFrameStats {
-            fps: self.fps,
+            fps: self.hud_fps_reading(),
             rendered_frames: self.frames,
             frame_time_ns: self
                 .debug_charts

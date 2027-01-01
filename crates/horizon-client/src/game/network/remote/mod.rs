@@ -12,6 +12,8 @@ mod attack_target;
 mod break_prediction;
 mod fall_sound;
 mod interaction_actions;
+#[cfg(target_os = "ios")]
+pub(super) mod hrz_mining_debug;
 mod interaction_prediction;
 mod level_format;
 mod raw_ingress;
@@ -1724,6 +1726,8 @@ impl Game<'_> {
 
     /// Disconnect and return to the multiplayer screen (DisconnectedScreen).
     pub(super) fn leave_server(&mut self, reason: Option<String>) -> Result<()> {
+        #[cfg(feature = "java-world-view-wip")]
+        { self.java_hud_frame = None; self.java_screen_retire(); }
         if reason.is_none() && self.integrated.as_ref().is_some_and(|s| !s.stopped()) {
             return self.begin_closing_save(false);
         }
@@ -3994,6 +3998,65 @@ impl Game<'_> {
     pub(in crate::game) fn apply_packet(&mut self, packet: C) -> Result<()> {
         self.observe_client_packet(&packet);
         match packet {
+            // Private experimental mod-screen frames and their open/close notices, from
+            // the integrated world only: the session's epoch and owner come from this
+            // client's own state, never from the packet.
+            #[cfg(feature = "java-world-view-wip")]
+            C::CustomPayload(p) if p.channel == horizon_jvm::events::screen_session::SCREEN_CHANNEL => {
+                if self.integrated.is_some() && horizon_jvm::events::live_enabled() {
+                    let accepted = horizon_jvm::events::screen_session::decode_frame(&p.data)
+                        .is_some_and(|frame| self.accept_java_screen_frame(frame).is_ok());
+                    if !accepted {
+                        self.java_screen_retire();
+                        log::warn!("Java mod screen frame refused (invalid or unsupported)");
+                    }
+                }
+            }
+            #[cfg(feature = "java-world-view-wip")]
+            C::CustomPayload(p) if p.channel == horizon_jvm::events::screen_session::OVERLAY_CHANNEL => {
+                // A mod's overlay: refused frames stop being drawn, and only a session for the
+                // wrong world or player retires it. It never reaches the screen's input lease.
+                if self.integrated.is_some() && horizon_jvm::events::live_enabled()
+                    && let Some(frame) = horizon_jvm::events::screen_session::decode_frame(&p.data)
+                    && self.accept_java_overlay_frame(frame).is_err()
+                {
+                    log::warn!("Java mod overlay frame refused (invalid or unsupported)");
+                }
+            }
+            #[cfg(feature = "java-world-view-wip")]
+            C::CustomPayload(p) if p.channel == horizon_jvm::events::screen_session::MOD_FEED_CHANNEL => {
+                // What the mods want on screen that is not a frame of its own: a player-list name,
+                // an ability change, a hurt, a ticket count. A record the client cannot read is
+                // dropped as a whole and never takes the mod screen's session down with it.
+                if self.integrated.is_some() && horizon_jvm::events::live_enabled()
+                    && let Ok(text) = std::str::from_utf8(&p.data)
+                    && self.accept_java_mod_feedback(text).is_err()
+                {
+                    log::warn!("Java mod feedback refused (invalid or not for this player)");
+                }
+            }
+            #[cfg(feature = "java-world-view-wip")]
+            C::CustomPayload(p) if p.channel == horizon_jvm::events::screen_session::SCREEN_STATE_CHANNEL => {
+                let open = horizon_jvm::events::screen_session::decode_state(&p.data);
+                if self.integrated.is_none() || !horizon_jvm::events::live_enabled() || open.is_none() {
+                    self.java_screen_retire();
+                } else if self.java_screen_state(open == Some(true)).is_err() {
+                    self.java_screen_retire();
+                    log::warn!("Java mod screen state refused (no session for this world)");
+                }
+            }
+            // Private experimental HUD frames are accepted only from the integrated world.
+            #[cfg(feature = "java-world-view-wip")]
+            C::CustomPayload(p) if p.channel == super::java_hud_wip::HUD_CHANNEL => {
+                if self.integrated.is_some() && horizon_jvm::events::live_enabled() {
+                    let accepted = std::str::from_utf8(&p.data).ok()
+                        .is_some_and(|frame| self.accept_java_hud_frame(frame).is_ok());
+                    if !accepted {
+                        self.java_hud_frame = None;
+                        log::warn!("Java HUD frame refused (invalid or unsupported)");
+                    }
+                }
+            }
             // ClientCommonPacketListenerImpl.handlePing runs on the game
             // thread, after all preceding packets (especially teleports).
             C::Ping(p) => self.send(S::Pong(p)),
@@ -6413,6 +6476,12 @@ impl Game<'_> {
                 self.store_skin(OFFLINE.into(), rgba.to_vec());
             }
             capes.insert(local, OFFLINE.into());
+        }
+        // The iOS launcher switch changes only the local player's visible skin on this
+        // device. It does not alter account data, capes, or what the server sends others.
+        if !self.hrz_show_own_skin() {
+            resolved.retain(|(uuid, _)| *uuid != local);
+            slim.remove(&local);
         }
         // PlayerInfo.getSkin: the downloaded skin and its model, else the
         // profile's default skin (DefaultPlayerSkin.get), slim or wide.
@@ -9797,6 +9866,17 @@ impl Game<'_> {
         if stop || !ready {
             self.stop_remote_mining();
         }
+        // Opt-in local diagnostics; never changes attack state or mining timings.
+        #[cfg(target_os = "ios")]
+        if let Some(remote) = self.remote.as_ref() {
+            hrz_mining_debug::record(hrz_mining_debug::Snapshot {
+                local: false, ready, using_item: self.using.is_some(), miss_time: self.clicks.miss_time,
+                attack_down: self.left,
+                physical_left: self.physical_buttons.contains(&winit::event::MouseButton::Left),
+                mining: self.mining.is_some(), destroying: remote.is_destroying,
+                delay: remote.destroy_delay.min(i32::MAX as u32) as i32,
+            });
+        }
         if !ready {
             // A screen's opening released the keys (`KeyMapping.releaseAll`).
             self.hotbar_presses.clear();
@@ -10103,6 +10183,22 @@ impl Game<'_> {
     }
     /// ChatScreen.handleChatInput fires the client event for chat, not commands.
     pub(super) fn send_chat_from_screen(&mut self, message: &str) {
+        // A mod's settings screen, asked for in the chat box. The bridge runs in this process, so
+        // the request goes to it directly and never enters a server's command tree; with the bridge
+        // off, or away from an integrated world, the line is sent as it always was. The launcher's
+        // Mods page cannot be the way in: it runs before a world exists, with no game to ask.
+        #[cfg(feature = "java-world-view-wip")]
+        if let Some(mod_id) = super::java_hud_wip::java_mod_config_request(message)
+            && self.integrated.is_some()
+            && horizon_jvm::events::live_enabled()
+        {
+            let outcome = match self.java_request_mod_config(mod_id) {
+                Ok(()) => format!("Horizon: asking the Java client for {mod_id}'s settings"),
+                Err(error) => format!("Horizon: {mod_id}'s settings could not be opened ({error})"),
+            };
+            self.chat_line(horizon_client::text::Text::literal(&outcome));
+            return;
+        }
         if message.starts_with('/') || !mod_api::__private::listened(mod_api::HookId::ClientChat) {
             self.send_signed_chat_input(message);
         } else if let Some(uuid) = self.remote.as_ref().map(|r| r.profile) {

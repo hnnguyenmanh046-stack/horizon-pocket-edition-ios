@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Kush po luan?",
   "horizon.pages.split_profiles.tooltip": "Kush luan: një profil i mbajtur në këtë dosje loje.",
   "horizon.pages.split_settings": "Cilësimet e ekranit të ndarë",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Konfigurimi i ekranit të ndarë",
   "horizon.pages.split_setup.tooltip": "Dritaret dhe monitorët, dhe kush luan ku.",
   "horizon.pages.studio": "Studio e riprodhimit",

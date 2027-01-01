@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Ո՞վ է խաղում:",
   "horizon.pages.split_profiles.tooltip": "Ով է խաղում. պրոֆիլ, որը պահվում է այս խաղի պանակում:",
   "horizon.pages.split_settings": "Splitscreen-ի կարգավորումներ",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Splitscreen-ի կարգավորում",
   "horizon.pages.split_setup.tooltip": "Պատուհաններն ու մոնիտորները, և ով որտեղ է խաղում:",
   "horizon.pages.studio": "Replay Studio",

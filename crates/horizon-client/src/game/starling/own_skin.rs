@@ -128,6 +128,33 @@ fn title_layout_in(w: f32, h: f32) -> Option<TitleLayout> {
 }
 
 impl Game<'_> {
+    /// iOS launcher switch: only this device's own-player appearance, never the account or
+    /// other players. Refresh at most once a second so a renderer frame does not read disk.
+    pub(in crate::game) fn hrz_show_own_skin(&self) -> bool {
+        #[cfg(target_os = "ios")]
+        {
+            use std::cell::RefCell;
+            thread_local! {
+                static CACHE: RefCell<Option<(PathBuf, Instant, bool)>> = const { RefCell::new(None) };
+            }
+            let marker = Self::player_dir().join("HRZOwnSkinDisabled.enable");
+            return CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                let now = Instant::now();
+                if let Some((path, at, enabled)) = cache.as_ref() {
+                    if *path == marker && now.saturating_duration_since(*at) < Duration::from_secs(1) {
+                        return *enabled;
+                    }
+                }
+                let enabled = !marker.is_file();
+                *cache = Some((marker, now, enabled));
+                enabled
+            });
+        }
+        #[cfg(not(target_os = "ios"))]
+        { true }
+    }
+
     /// Where horizon-player.txt is: beside options.txt.
     fn player_dir() -> PathBuf {
         Self::options_path()
@@ -283,6 +310,9 @@ impl Game<'_> {
 
     /// `worn_skin`, telling a skin still to come from the default one.
     fn own_worn(&mut self) -> Worn {
+        if !self.hrz_show_own_skin() {
+            return Worn::Default;
+        }
         if let Some((skin, slim)) = self.own_skin_sprite() {
             return Worn::Skin(skin, slim);
         }

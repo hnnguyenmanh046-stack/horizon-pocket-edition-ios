@@ -897,6 +897,25 @@ impl Game<'_> {
             self.touch.tap_from = Some(p);
             self.touch.tap_screen = Some(self.screen_mark());
         }
+        // A mod's own screen (Mod Menu, Punchy's settings) takes the finger: neither the touch
+        // controls nor the world acts on the same tap. `self.cursor` was just synced to this
+        // touch in the interface's own units, which is the space the screen drew itself in.
+        #[cfg(feature = "java-world-view-wip")]
+        if self.java_screen_takes_input() {
+            use horizon_jvm::events::screen_commands::ScreenCommand;
+            let (x, y) = (f64::from(self.cursor.0), f64::from(self.cursor.1));
+            match t.phase {
+                TouchPhase::Started => {
+                    self.java_screen_pointer(&ScreenCommand::Press { x, y, button: 0, modifiers: 0, double: false });
+                }
+                TouchPhase::Moved => self.java_screen_pointer(&ScreenCommand::Move { x, y }),
+                TouchPhase::Ended | TouchPhase::Cancelled => {
+                    self.java_screen_pointer(&ScreenCommand::Release { x, y, button: 0, modifiers: 0 });
+                }
+                _ => {}
+            }
+            return true;
+        }
         // The chat bar: a tap is its key, and the finger stays the bar's until it lifts.
         if t.phase == TouchPhase::Started
             && let Some(i) = self.chat_bar_at(p)

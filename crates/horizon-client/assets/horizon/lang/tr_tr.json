@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Kim oynuyor?",
   "horizon.pages.split_profiles.tooltip": "Kim oynuyor: bu oyun klasöründe tutulan bir profil.",
   "horizon.pages.split_settings": "Bölünmüş Ekran Ayarları",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Bölünmüş Ekran Kurulumu",
   "horizon.pages.split_setup.tooltip": "Pencereler ve monitörler, ve kimin nerede oynadığı.",
   "horizon.pages.studio": "Tekrar Stüdyosu",

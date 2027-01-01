@@ -186,6 +186,43 @@ impl Game<'_> {
         self.draw_touch(batch);
         self.draw_kinetic_info(batch);
 
+        // Java HUD is opt-in and stays below the chat/command overlay.
+        #[cfg(feature = "java-world-view-wip")]
+        if self.screen == super::Screen::Playing
+            && horizon_jvm::events::live_enabled()
+            && let Some(frame) = self.java_hud_frame.as_ref()
+        {
+            self.draw_java_hud_frame(batch, frame);
+        }
+        // Above the HUD and below a mod's own screen: REI's and JEI's ingredient lists are
+        // overlays - they draw over the world but must not swallow the screen's clicks.
+        #[cfg(feature = "java-world-view-wip")]
+        if self.screen == super::Screen::Playing
+            && horizon_jvm::events::live_enabled()
+            && let Some(frame) = self.java_overlay_frame()
+        {
+            self.draw_java_hud_frame(batch, frame);
+        }
+        // What the mods reported for this screen: a hurt of the local player, a chunk loader's
+        // tickets, a game mode the mods put the player in. Feedback, not a screen, so it sits below
+        // the mod's own screen and never takes its input.
+        #[cfg(feature = "java-world-view-wip")]
+        if self.screen == super::Screen::Playing
+            && horizon_jvm::events::live_enabled()
+            && let Some(frame) = self.java_feedback_frame()
+        {
+            self.draw_java_hud_frame(batch, &frame);
+        }
+        // A mod's own screen (Mod Menu, Punchy's settings) is the topmost thing here: only a frame
+        // that validated against this client's atlas draws.
+        #[cfg(feature = "java-world-view-wip")]
+        if self.screen == super::Screen::Playing
+            && horizon_jvm::events::live_enabled()
+            && let Some(frame) = self.java_screen_frame()
+        {
+            self.draw_java_hud_frame(batch, frame);
+        }
+
         let area = self.interface_area(batch);
         self.draw_chat_bar(batch);
         self.draw_command_prompt(batch);

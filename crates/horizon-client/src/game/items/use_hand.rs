@@ -1,6 +1,39 @@
 use super::*;
 
 impl Game<'_> {
+    /// Capture a confirmed placement; not a cancellable pre-placement callback.
+    #[cfg(feature = "java-world-view-wip")]
+    fn java_capture_placed_block(&mut self, target: [i32; 3]) {
+        if self.is_logical_server() && !self.lan_acting_fake
+            && let Some(uuid) = self.lan_acting_uuid
+            && horizon_jvm::events::live_enabled()
+            && self.java_event_capture.pending().is_ok()
+        {
+            let actual = self.world.block(target[0], target[1], target[2]);
+            if let Some(block) = self.pack.assets.registry.state(actual) {
+                let state = if block.properties.is_empty() {
+                    block.name.clone()
+                } else {
+                    let props = block.properties.iter().map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>().join(",");
+                    format!("{}[{props}]", block.name)
+                };
+                let event = horizon_jvm::events::Event::Block {
+                    uuid: horizon_protocol::crypto::uuid_string(uuid),
+                    position: target, state, placed: true,
+                };
+                if !self.java_event_capture.record(event) {
+                    log::warn!("Java placement event capture incomplete; bridge must stop for this world");
+                }
+            } else {
+                self.java_event_capture.invalidate();
+                log::warn!("Java placement event capture incomplete: missing block state");
+            }
+        }
+    }
+
+    #[cfg(not(feature = "java-world-view-wip"))]
+    fn java_capture_placed_block(&mut self, _target: [i32; 3]) {}
     /// `Level.playSound(player, ...)`: a guest's client already predicted the
     /// fire-starter sound, so play it locally on the server and forward it to
     /// the other guests without leaving it in the broadcast capture.
@@ -708,6 +741,8 @@ impl Game<'_> {
             }
         }
         self.process_level_events()?;
+        // Keep the cfg outside this mixin target so RightHarvest can be staged.
+        self.java_capture_placed_block(target);
         // BlockItem.place: the used statistic and the placed_block trigger.
         self.award_stat("used", &stack.item, 1);
         self.trigger_block("minecraft:placed_block", target, &stack);

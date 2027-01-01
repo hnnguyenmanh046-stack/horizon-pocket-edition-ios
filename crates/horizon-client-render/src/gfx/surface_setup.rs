@@ -49,6 +49,13 @@ pub(super) fn set_up_surface(
     config.present_mode = keep_mode
         .filter(|mode| caps.present_modes.contains(mode))
         .unwrap_or_else(|| super::first_present_mode(&caps.present_modes));
+    #[cfg(target_os = "ios")]
+    log::info!(
+        "HRZ renderer surface: present mode {:?}, supported {:?}, requested maximum frame latency {} (not measured display Hz)",
+        config.present_mode,
+        caps.present_modes,
+        config.desired_maximum_frame_latency,
+    );
     if log_step {
         startup_step(format_args!(
             "device ready; configuring the surface ({}x{} {:?}, {:?}){}",

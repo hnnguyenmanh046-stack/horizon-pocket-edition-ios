@@ -2,6 +2,24 @@
 //! and the idle step (`about_to_wait`).
 use super::*;
 
+// Bounded experimental frame requests; does not change the display refresh rate.
+#[cfg(target_os = "ios")]
+mod hrz_ios_unlock {
+    use std::time::{Duration, Instant};
+    const INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 120);
+    #[derive(Default)]
+    pub struct Clock { next: Option<Instant> }
+    impl Clock {
+        pub fn decide(&mut self, enabled: bool, now: Instant) -> Option<(bool, Instant)> {
+            if !enabled { self.next = None; return None; }
+            if let Some(next) = self.next { if now < next { return Some((false, next)); } }
+            let next = now + INTERVAL;
+            self.next = Some(next);
+            Some((true, next))
+        }
+    }
+}
+
 // Optional iOS experiment: run one extra normal game frame from the event-loop
 // idle callback, without waiting for UIKit's next redraw request. It does not
 // change the display rate or bypass the platform's presentation limits.
@@ -217,6 +235,36 @@ impl Game<'_> {
                 return;
             }
         }
+        // A mod's own screen (Mod Menu, Punchy's settings) takes the click: neither the world
+        // nor the game's HUD acts on it too. Coordinates are the GUI pixels the screen was
+        // drawn in, which is also where the game keeps its own cursor.
+        #[cfg(feature = "java-world-view-wip")]
+        if let Some((button, pressed, modifiers)) = mouse
+            && self.java_screen_takes_input()
+        {
+            use horizon_jvm::events::screen_commands::ScreenCommand;
+            let (x, y) = (f64::from(self.cursor.0), f64::from(self.cursor.1));
+            let button = u8::try_from(button).unwrap_or(u8::MAX);
+            let modifiers = (modifiers & 0x3F) as u8;
+            let command = if pressed {
+                ScreenCommand::Press { x, y, button, modifiers, double: false }
+            } else {
+                ScreenCommand::Release { x, y, button, modifiers }
+            };
+            self.java_screen_pointer(&command);
+            return;
+        }
+        // What the screen needs after the game has moved its cursor: the pointer's new place
+        // and the wheel's steps, in the same GUI units.
+        #[cfg(feature = "java-world-view-wip")]
+        let java_pointer_frame = match &event {
+            WindowEvent::CursorMoved { .. } => Some(None),
+            WindowEvent::MouseWheel { delta, .. } => Some(Some(match delta {
+                MouseScrollDelta::LineDelta(x, y) => (f64::from(*x), f64::from(*y)),
+                MouseScrollDelta::PixelDelta(p) => (p.x / 30.0, p.y / 30.0),
+            })),
+            _ => None,
+        };
         if mouse.is_some()
             && let WindowEvent::MouseInput { state, button, .. } = &event
         {
@@ -224,6 +272,16 @@ impl Game<'_> {
         }
         let resized = matches!(event, WindowEvent::Resized(_));
         self.handle_window_event_inner(event_loop, event);
+        #[cfg(feature = "java-world-view-wip")]
+        if let Some(scroll) = java_pointer_frame.filter(|_| self.java_screen_takes_input()) {
+            use horizon_jvm::events::screen_commands::ScreenCommand;
+            let (x, y) = (f64::from(self.cursor.0), f64::from(self.cursor.1));
+            if scroll.is_none() {
+                self.java_screen_pointer(&ScreenCommand::Move { x, y });
+            } else if let Some((horizontal, vertical)) = scroll {
+                self.java_screen_pointer(&ScreenCommand::Scroll { x, y, horizontal, vertical });
+            }
+        }
         if resized {
             self.notify_window_resize();
         }
@@ -364,7 +422,19 @@ impl Game<'_> {
         // live gameplay with VSync off and /rfps active. iOS may still block on
         // drawable acquisition; this does not change physical refresh rate.
         #[cfg(target_os = "ios")]
-        let direct = RFPS_DIRECT.load(std::sync::atomic::Ordering::Relaxed)
+        let unlock_allowed = (self.hrz_render_bench_enabled() || (self.settings.max_fps >= 260 && !self.settings.vsync))
+            && self.focused && !self.pause && self.screen == Screen::Playing
+            && self.title.is_none() && self.player.is_some()
+            && !self.options.offscreen && !self.options.paced_by_split
+            && self.options.frames.is_none() && !self.scripted_run()
+            && self.renderer.as_ref().is_some_and(|r| !r.detached);
+        #[cfg(target_os = "ios")]
+        let unlock_schedule = {
+            thread_local! { static CLOCK: std::cell::RefCell<hrz_ios_unlock::Clock> = Default::default(); }
+            CLOCK.with(|clock| clock.borrow_mut().decide(unlock_allowed, Instant::now()))
+        };
+        #[cfg(target_os = "ios")]
+        let direct = unlock_schedule.is_some_and(|(due, _)| due) || unlock_schedule.is_none() && RFPS_DIRECT.load(std::sync::atomic::Ordering::Relaxed)
             && self.focused && !self.pause && self.screen == Screen::Playing
             && self.title.is_none() && self.player.is_some() && !self.settings.vsync
             && !self.options.offscreen && !self.options.paced_by_split
@@ -372,12 +442,14 @@ impl Game<'_> {
             && self.renderer.as_ref().is_some_and(|r| r.render_rate.active() && !r.detached);
         #[cfg(not(target_os = "ios"))]
         let direct = false;
+        #[cfg(not(target_os = "ios"))]
+        let unlock_schedule: Option<(bool, Instant)> = None;
         // Keep the earlier, separately switchable rate-limited pump as a
         // comparison, but never stack it with the direct experiment.
         #[cfg(target_os = "ios")]
-        if !direct && RFPS_PUMP.load(std::sync::atomic::Ordering::Relaxed)
+        if unlock_schedule.is_none() && !direct && RFPS_PUMP.load(std::sync::atomic::Ordering::Relaxed)
             && self.focused && !self.pause && self.screen == Screen::Playing
-            && self.title.is_none() && self.player.is_some()
+            && self.title.is_none() && self.player.is_some() && !self.settings.vsync
             && !self.options.offscreen && !self.options.paced_by_split
             && self.options.frames.is_none() && !self.scripted_run()
             && self.renderer.as_ref().is_some_and(|r| r.render_rate.active())
@@ -397,7 +469,7 @@ impl Game<'_> {
                     WindowEvent::RedrawRequested,
                     input_trace::InputOrigin::Game,
                 );
-            } else {
+            } else if unlock_schedule.is_none() {
                 w.request_redraw();
             }
         } else if self.options.headless {
@@ -408,6 +480,11 @@ impl Game<'_> {
                 WindowEvent::RedrawRequested,
                 input_trace::InputOrigin::Game,
             );
+            return;
+        }
+        if let Some((_, next)) = unlock_schedule {
+            self.frame_drawn = false;
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next));
             return;
         }
         // Consume the last frame's result: a hidden compositor may stop sending
@@ -510,6 +587,17 @@ impl ApplicationHandler for Game<'_> {
         } else {
             None
         };
+        // A mod's own screen (Mod Menu, Punchy's settings) owns the keyboard while it is open,
+        // and it has to be asked before the window's own key handling runs: letters typed into a
+        // search box must not also walk the player, and Escape must reach the bridge, which closes
+        // the screen. A screen that cannot take the key leaves it to the game, so there is always
+        // a way out.
+        #[cfg(feature = "java-world-view-wip")]
+        let java_screen_keys = key
+            .as_ref()
+            .is_some_and(|(event, modifiers)| self.java_screen_key(event, *modifiers));
+        #[cfg(feature = "java-world-view-wip")]
+        let key = if java_screen_keys { None } else { key };
         // iOS: what a keyboard or a pointer sent says the player went to them. Only here, where the
         // window's own events come: the control system makes pointer events of its own for the
         // menus, which are fingers, not a mouse.

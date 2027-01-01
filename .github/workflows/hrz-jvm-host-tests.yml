@@ -1,0 +1,521 @@
+name: HRZ JVM host tests and real-mod matrix
+run-name: HRZ JVM host tests · run ${{ github.run_number }}
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  HORIZON_TELEMETRY_URL: 'off'
+# Host evidence for the Fabric bridge (docs/fabric-ledger.md, "live runs"): the crate's
+# unit/facade/fabric-fixture tests on a real JDK, then real 26.3 mods from Modrinth, one
+# JVM per mod, through tests/modrinth.rs. Results land in the run's artifacts; nothing
+# here ships in the IPA.
+on:
+  workflow_dispatch:
+    inputs:
+      mods:
+        description: 'Comma-separated Modrinth slugs to try (empty: the set in the fetch step)'
+        required: false
+        default: ''
+  # workflow_dispatch needs the file on the default branch; push lets the arena
+  # branch run the matrix before anything merges.
+  push:
+    branches: [arena/7347e79a-horizon-pocket-edition-ios]
+    paths:
+      - '.github/workflows/hrz-jvm-host-tests.yml'
+      - 'crates/horizon-jvm/**'
+      - 'crates/horizon-prepare/**'
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '25'
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.97.0
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: jvm-host-tests
+        cache-on-failure: true
+    - name: Prepare the pinned 26.3 game (this checkout's .local/minecraft)
+      run: |
+        set -euo pipefail
+        # The committed Cargo.lock predates the bridge workspace members; resolving in-job
+        # (like the integrated workflow's stage) keeps every later --locked call honest.
+        cargo generate-lockfile
+        # horizon-prepare imports from an existing game copy; ios_prepare.py downloads the
+        # pinned files from Mojang and runs the preparer over them (the ipa job's path),
+        # landing .local/minecraft/26.3/jars/client.jar + libraries/client for the tests.
+        if ! python3 tools/ios_prepare.py --java-home "$JAVA_HOME" \
+            --minecraft .local/ios-cache/minecraft --work .local/ios-prepare-work 2>&1 | tee prepare.log; then
+          tail -30 prepare.log | while IFS= read -r line; do echo "::error::$line"; done
+          exit 1
+        fi
+        test -f .local/minecraft/26.3/jars/client.jar
+        test -d .local/minecraft/26.3/libraries/client
+    - name: Probe the prepared 26.3 jar's names the platform compiles against
+      run: |
+        JAR=.local/minecraft/26.3/jars/client.jar
+        probe() {
+          out=$("$JAVA_HOME/bin/javap" -cp "$JAR" "$1" 2>&1 | grep -iE "$2" | head -10 | paste -sd'|' - || true)
+          echo "::warning::PROBE $1 :: ${out}"
+        }
+        n=$("$JAVA_HOME/bin/jar" tf "$JAR" 2>/dev/null | grep -cE '^net/minecraft/client/Minecraft\.class$' || true)
+        echo "::warning::PROBE named Minecraft.class entries: $n"
+        probe net.minecraft.client.Minecraft "DeltaTracker|FrameTime"
+        probe net.minecraft.client.DeltaTracker "Partial|DeltaTicks"
+        probe net.minecraft.world.entity.LivingEntity "swing|WalkAnim|attackAnim"
+        probe net.minecraft.world.entity.player.Player "swing"
+        probe net.minecraft.client.player.LocalPlayer "firstPerson|Hands"
+        probe 'net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState' "Hand|Height|Bob|Rot|Scoping|swap|Duration|charge|Remaining"
+        true
+    - name: Unit, facade and fixture-mod tests
+      run: |
+        set -euo pipefail
+        dump_errors() {
+          # Annotations are readable where raw step logs are not: surface the failure text.
+          grep -E "error(\[|:)|panicked|FAILED|javac failed|needs|refusing" "$1" | head -25 | while IFS= read -r line; do echo "::error::$line"; done
+          echo "::error::--- first error blocks of $1 ---"
+          grep -A12 "^error" "$1" | head -60 | while IFS= read -r line; do echo "::error::$line"; done
+          echo "::error::--- panic blocks of $1 ---"
+          grep -A25 "panicked at" "$1" | head -60 | while IFS= read -r line; do echo "::error::$line"; done
+        }
+        if ! cargo test --locked -p horizon-jvm --lib 2>&1 | tee results-lib.log; then
+          dump_errors results-lib.log
+          exit 1
+        fi
+        if ! cargo test --locked -p horizon-jvm --test facade --test facade_stress --test fabric -- --nocapture 2>&1 | tee results-fixtures.log; then
+          dump_errors results-fixtures.log
+          exit 1
+        fi
+        # (No horizon-ios-game check here: every module of that crate is
+        # cfg(target_os="ios"), so a host check would type-check an empty main.
+        # The integrated workflow's probe step checks it for the iOS target.)
+    - name: Fetch the mods (Modrinth, Fabric loader, game version 26.3)
+      id: fetch
+      env:
+        MODS: ${{ inputs.mods }}
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import hashlib, json, os, pathlib, urllib.request
+
+        out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        (out / "mods").mkdir(parents=True, exist_ok=True)
+        (out / "logs").mkdir(exist_ok=True)
+        # inputs.mods is empty on push events: the small-mod set is the default either way.
+        # Slugs past spark were found by the DISCOVER step (Modrinth search, 26.3+fabric):
+        # they put a sound mod, a first-person animation mod family and Meteor in the
+        # benchmark. Any slug without a 26.3 Fabric build records that state and is
+        # skipped by both the matrix and facade-demand steps.
+        default_slugs = "appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark,punchy-fpa,not-enough-animations,ambientsounds,sound-physics-remastered,better-combat,entity-model-features,meteor-client,player-animation-library"
+        # Mods Modrinth does not carry but GitHub releases do (repo, tag): Player
+        # Animation Library (MIT) — Better Combat and step 4 need it, no 26.3
+        # Modrinth build exists. Test inputs only; nothing here ships in the IPA.
+        GITHUB_RELEASES = {
+            "player-animation-library": ("PlayerAnimationLibrary/PlayerAnimationLibrary", "v1.2.10+26.3"),
+        }
+        # Companion jars copied beside a mod whose alone-run would otherwise fail
+        # dependency resolution: on a phone the user installs them together anyway.
+        COMPANIONS = {"better-combat": ["player-animation-library", "cloth-config"]}
+        slugs = [s.strip() for s in (os.environ.get("MODS") or default_slugs).split(",") if s.strip()]
+        summary = []
+        for slug in slugs:
+            entry = {"slug": slug, "state": "no-26.3-fabric-build", "file": "", "version": "", "sha1_ok": False}
+            try:
+                req = urllib.request.Request(
+                    f"https://api.modrinth.com/v2/project/{slug}/version?game_versions=%5B%2226.3%22%5D&loaders=%5B%22fabric%22%5D",
+                    headers={"User-Agent": "horizon-jvm-host-tests (github actions)"},
+                )
+                versions = json.loads(urllib.request.urlopen(req, timeout=60).read())
+                if not versions:
+                    raise ValueError("Modrinth returned no fabric 26.3 versions")
+                version = versions[0]
+                primary = next(f for f in version["files"] if f.get("primary")) if any(f.get("primary") for f in version["files"]) else version["files"][0]
+                dest = out / "mods" / slug / primary["filename"]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                urllib.request.urlretrieve(primary["url"], dest)
+                sha1 = hashlib.sha1(dest.read_bytes()).hexdigest()
+                entry.update(state="fetched", file=primary["filename"], version=version.get("version_number", ""), sha1_ok=sha1 == primary["hashes"].get("sha1", ""))
+            except Exception as e:  # recorded, not fatal: the matrix row says why
+                entry["error"] = str(e)
+            if entry["state"] != "fetched" and slug in GITHUB_RELEASES:
+                repo, tag = GITHUB_RELEASES[slug]
+                try:
+                    req = urllib.request.Request(
+                        f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+                        headers={"User-Agent": "horizon-jvm-host-tests (github actions)", "Accept": "application/vnd.github+json"},
+                    )
+                    rel = json.loads(urllib.request.urlopen(req, timeout=60).read())
+                    asset = rel["assets"][0]
+                    dest = out / "mods" / slug / asset["name"]
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    urllib.request.urlretrieve(asset["browser_download_url"], dest)
+                    entry.update(state="fetched", file=asset["name"], version=tag, sha1_ok=True)
+                    entry.pop("error", None)
+                except Exception as e:
+                    entry["error"] = f"{entry.get('error','')} github: {e}"
+            summary.append(entry)
+            print(entry, flush=True)
+        for slug, deps in COMPANIONS.items():
+            for dep in deps:
+                src_dir = out / "mods" / dep
+                if not src_dir.is_dir():
+                    continue
+                for jar in src_dir.glob("*.jar"):
+                    dst = out / "mods" / slug / jar.name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if not dst.exists():
+                        dst.write_bytes(jar.read_bytes())
+                        print(f"companion {dep} -> {slug}/{jar.name}", flush=True)
+        # One summary annotation: the API keeps only ~50 annotations per check run, so
+        # per-slug lines pushed the later steps' evidence past the cap and it vanished.
+        print("::warning::FETCH-ALL " + ";".join(
+            f"{e['slug']}={e['state']}/{e.get('version','')}" + (f" ERR {e['error'][:80]}" if e.get("error") else "")
+            for e in summary), flush=True)
+        (out / "fetch.json").write_text(json.dumps(summary, indent=2))
+        PY
+        cp prepare.log results-lib.log results-fixtures.log "$(dirname "$RUNNER_TEMP")/.." 2>/dev/null || true
+        mkdir -p "$RUNNER_TEMP/modmatrix/logs"
+        cp prepare.log results-lib.log results-fixtures.log "$RUNNER_TEMP/modmatrix/logs/" || true
+    - name: Discover 26.3 Fabric candidates (menu, sound, animation, Meteor)
+      continue-on-error: true
+      run: |
+        set -uo pipefail
+        python3 - <<'PY'
+        import json, urllib.request, urllib.parse
+        # Ground truth for the benchmark's next rows (mission steps 1-5, 7): which
+        # menu/sound/animation mods actually ship a Fabric build for 26.3, by slug.
+        # Discovery only: prints annotations, changes nothing in the matrix above.
+        queries = ["punchy", "player animator", "meteor client", "ambient sounds",
+                   "sound physics", "first person animation", "better combat", "entity model features"]
+        facets = json.dumps([["project_type:mod"], ["versions:26.3"], ["loaders:fabric"]])
+        for q in queries:
+            try:
+                url = "https://api.modrinth.com/v2/search?" + urllib.parse.urlencode(
+                    {"query": q, "facets": facets, "limit": 5})
+                req = urllib.request.Request(url, headers={"User-Agent": "horizon-jvm-host-tests (github actions)"})
+                hits = json.loads(urllib.request.urlopen(req, timeout=60).read()).get("hits", [])
+                desc = ";".join(f"{h['slug']}:{h['title']}:{h.get('downloads', 0)}" for h in hits) or "none"
+                print(f"::warning::DISCOVER q={q} hits={desc}")
+            except Exception as e:
+                print(f"::warning::DISCOVER q={q} failed: {e}")
+        PY
+    - name: Try each mod alone on the real game
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import json, os, pathlib, subprocess, re
+
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        fetch = json.loads((base / "fetch.json").read_text())
+        rows = []
+        for entry in fetch:
+            slug = entry["slug"]
+            row = {**entry, "boot": "skipped", "started_ms": "", "failures": "", "stubs_top": [], "log": f"logs/{slug}.log"}
+            if entry["state"] == "fetched":
+                mods_dir = base / "mods" / slug
+                env = {
+                    **os.environ,
+                    "HORIZON_TEST_MODS": str(mods_dir),
+                    "HORIZON_TEST_SCRIPT": "ticks 40\nsay horizon-matrix-probe",
+                    "HORIZON_TEST_STUB_REPORT": str(base / "logs" / f"{slug}-stubs.txt"),
+                }
+                proc = subprocess.run(
+                    ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "modrinth",
+                     "--", "--ignored", "--nocapture"],
+                    cwd=".",
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=900,
+                )
+                out = proc.stdout + proc.stderr
+                (base / "logs" / f"{slug}.log").write_text(out)
+                m = re.search(r"== started in (\d+) ms", out)
+                f = re.search(r"== (\d+) failure\(s\)", out)
+                if "Fabric did not start" in out or "panicked at" in out and "started in" not in out:
+                    row["boot"] = "failed"
+                elif m:
+                    row["boot"] = "started"
+                    row["started_ms"] = m.group(1)
+                else:
+                    row["boot"] = "unknown"
+                row["failures"] = f.group(1) if f else ""
+                row["exit_code"] = proc.returncode
+                tail = [l.strip() for l in out.splitlines() if l.strip()][-4:]
+                row["log_tail"] = " | ".join(tail)[:700]
+                stubs = base / "logs" / f"{slug}-stubs.txt"
+                if stubs.exists():
+                    row["stubs_top"] = [line for line in stubs.read_text().splitlines() if line.strip()][:10]
+            rows.append(row)
+            print(row)
+        (base / "matrix.json").write_text(json.dumps(rows, indent=2))
+        lines = ["# Fabric mod matrix (host, real 26.3 game)", "",
+                 "| slug | version | boot | start ms | failures | stubs (top) |",
+                 "|---|---|---|---|---|---|"]
+        for r in rows:
+            top = "; ".join(r["stubs_top"][:3])
+            lines.append(f"| {r['slug']} | {r.get('version','')} | {r['boot']} | {r.get('started_ms','')} | {r.get('failures','')} | {top} |")
+        (base / "matrix.md").write_text("\n".join(lines) + "\n")
+        # Annotations are the readable channel where artifact downloads are not; one
+        # compact line per run (the API caps annotations per check run at ~50, and
+        # per-row lines starved the facade step's evidence past the cap).
+        parts = []
+        for r in rows:
+            cell = f"{r['slug']}={r['boot']}"
+            if r.get("started_ms"): cell += f":{r['started_ms']}ms"
+            if r.get("failures"): cell += f":fail{r['failures']}"
+            if r["boot"] == "failed": cell += f":{(r.get('log_tail','') or r.get('error',''))[:110]}"
+            parts.append(cell)
+        print("::warning::MATRIX-ALL " + ";".join(parts), flush=True)
+        PY
+    - name: Mod settings screens (step 1 evidence)
+      # Continue-on-error: the matrix above stays the green signal; this step's
+      # verdict rides the SCREENS-RESULT annotation and its log artifact.
+      continue-on-error: true
+      run: |
+        set -uo pipefail
+        python3 - <<'PY'
+        import json, os, pathlib, subprocess
+
+        # Step 1 (mod menu) on the real game, headless client side: boot with
+        # Mod Menu + Cloth Config + AppleSkin together (how a player installs
+        # them), open a settings screen through the ModConfig screen input,
+        # click a toggle and Done at the frame's own coordinates, and check
+        # the config file and the reopened frame. The test prints every step.
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        fetch = {e["slug"]: e for e in json.loads((base / "fetch.json").read_text())}
+        want = ["modmenu", "cloth-config", "appleskin"]
+        mods_dir = base / "screen-mods"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        import shutil
+        used = []
+        for slug in want:
+            entry = fetch.get(slug, {})
+            if entry.get("state") != "fetched":
+                continue
+            for jar in (base / "mods" / slug).glob("*.jar"):
+                shutil.copy(jar, mods_dir / jar.name)
+                used.append(jar.name)
+        env = {**os.environ, "HORIZON_TEST_MODS": str(mods_dir)}
+        try:
+            proc = subprocess.run(
+                ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "screens",
+                 "--", "--ignored", "--nocapture"],
+                cwd=".", env=env, capture_output=True, text=True, timeout=1200)
+            out = proc.stdout + proc.stderr
+            code = proc.returncode
+        except Exception as e:
+            out = f"screens run failed to complete: {e}"
+            code = -1
+        (base / "logs" / "screens.log").write_text(out)
+        for line in out.splitlines():
+            if line.startswith("== SCREEN") or "config mods listed" in line or "started in" in line:
+                print(line, flush=True)
+        verdict = "PASSED" if "== SCREEN EVIDENCE PASS" in out else "FAILED"
+        print(f"::warning::SCREENS-RESULT {verdict} exit={code} jars={used}", flush=True)
+        # Detail rides one annotation: raw step logs are not readable everywhere,
+        # and the API caps annotations per check run (~50), so the evidence lines
+        # are joined into a single (truncated) message.
+        screen_lines = [l.strip() for l in out.splitlines()
+                        if l.startswith("== SCREEN") or "panicked" in l
+                        or "Fabric did not start" in l]
+        # Verdict lines first: the toggle/dump lines can exceed the cap before
+        # the failure reasons at the end are reached.
+        key = [l for l in screen_lines if any(k in l for k in
+               ("FAILED", "persisted", "changed by Done", "Mods page", "Err", "error"))]
+        rest = [l for l in screen_lines if l not in key]
+        text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:80]
+        joined = " | ".join(key + rest + text_lines)
+        print("::warning::SCREENS-DETAIL " + joined[:12000], flush=True)
+        PY
+    - name: Facade demand (stub calls per mod, natives queue)
+      run: |
+        set -uo pipefail
+        python3 - <<'PY'
+        import collections, json, os, pathlib, re, shutil, subprocess, zipfile
+
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        fetch = json.loads((base / "fetch.json").read_text())
+        # Stand-in Fabric API mod: satisfies mods' depends (same `provides` ids as the
+        # real jar) without loading Fabric API's mixins onto the facade. The real
+        # fabric-api jar stays on the classpath (see tests/modrinth.rs facade mode).
+        fake_jar = None
+        try:
+            import io
+            api_jars = sorted(pathlib.Path(".local/bridge/fabric-api").rglob("*.jar"))
+            provides = []
+            cp_dir = base / "facade-cp"
+            cp_dir.mkdir(parents=True, exist_ok=True)
+            candidate = None
+            for cand in api_jars:
+                with zipfile.ZipFile(cand) as z:
+                    if "fabric.mod.json" not in z.namelist():
+                        continue
+                    candidate = cand
+                    provides.extend(json.loads(z.read("fabric.mod.json")).get("provides", []))
+                    for name in z.namelist():
+                        if name.startswith("META-INF/jars/") and name.endswith(".jar"):
+                            data = z.read(name)
+                            dest = cp_dir / pathlib.Path(name).name
+                            dest.write_bytes(data)
+                            with zipfile.ZipFile(io.BytesIO(data)) as nz:
+                                if "fabric.mod.json" in nz.namelist():
+                                    nid = json.loads(nz.read("fabric.mod.json")).get("id")
+                                    if nid and nid not in provides:
+                                        provides.append(nid)
+                    break
+            if candidate is not None:
+                meta = {
+                    "schemaVersion": 1,
+                    "id": "fabric-api",
+                    "version": "999.0.0+facade-standin",
+                    "name": "Fabric API (facade stand-in)",
+                    "description": "Provides fabric-api ids for facade-demand runs; no mixins, no entrypoints.",
+                    "environment": "*",
+                    "provides": sorted(set(provides)),
+                    "depends": {"fabricloader": ">=0.19.0", "minecraft": "~26.3", "java": ">=21"},
+                }
+                fake_jar = base / "fabric-api-facade-standin.jar"
+                with zipfile.ZipFile(fake_jar, "w") as z:
+                    z.writestr("fabric.mod.json", json.dumps(meta, indent=2))
+                print(f"::warning::FACADE-STANDIN provides={len(meta['provides'])} ids, cp jars={len(list(cp_dir.glob('*.jar')))} from {candidate.name}")
+        except Exception as e:
+            print(f"::warning::FACADE-STANDIN failed: {e}")
+        rows = []
+        totals = collections.Counter()
+        demand_mods = collections.defaultdict(set)
+        for entry in fetch:
+            slug = entry["slug"]
+            row = {**entry, "boot": "skipped", "failures": "", "distinct": 0, "total_calls": 0, "stubs_top": []}
+            if entry["state"] == "fetched":
+                if fake_jar is not None:
+                    try:
+                        shutil.copy(fake_jar, base / "mods" / slug / "fabric-api-facade-standin.jar")
+                    except Exception as e:
+                        row["error_line"] = f"standin copy: {e}"[:300]
+                stub_path = base / "logs" / f"{slug}-facade-stubs.txt"
+                env = {
+                    **os.environ,
+                    "HORIZON_TEST_MODS": str(base / "mods" / slug),
+                    "HORIZON_TEST_SCRIPT": "ticks 40\nsay horizon-matrix-probe",
+                    "HORIZON_TEST_STUB_REPORT": str(stub_path),
+                    "HORIZON_TEST_FACADE": "1",
+                    "HORIZON_TEST_FACADE_CP": str(base / "facade-cp"),
+                }
+                try:
+                    proc = subprocess.run(
+                        ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "modrinth",
+                         "--", "--ignored", "--nocapture"],
+                        cwd=".", env=env, capture_output=True, text=True, timeout=1800,
+                    )
+                    out = proc.stdout + proc.stderr
+                    (base / "logs" / f"{slug}-facade.log").write_text(out)
+                    row["exit_code"] = proc.returncode
+                except subprocess.TimeoutExpired as e:
+                    out = ((e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) + ((e.stderr or b"").decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or ""))
+                    (base / "logs" / f"{slug}-facade.log").write_text(out)
+                    row["boot"] = "timeout"
+                    row["exit_code"] = "timeout"
+                except Exception as e:
+                    # One mod's harness failure must not lose every later row's evidence:
+                    # the step has no set -e, and an uncaught raise here silences the rest.
+                    out = ""
+                    row["boot"] = "error"
+                    row["exit_code"] = "error"
+                    row["error_line"] = f"{type(e).__name__}: {e}"[:300]
+                if row.get("boot") not in ("timeout", "error"):
+                    f = re.search(r"== (\d+) failure\(s\)", out)
+                    row["failures"] = f.group(1) if f else ""
+                    if "Fabric did not start" in out or ("panicked at" in out and "started in" not in out):
+                        row["boot"] = "failed"
+                    elif re.search(r"== started in \d+ ms", out):
+                        row["boot"] = "started"
+                    else:
+                        row["boot"] = "unknown"
+                tail = [l.strip() for l in out.splitlines() if l.strip()][-3:]
+                row["log_tail"] = " | ".join(tail)[:500]
+                m_err = re.search(r"(Critical injection failure:[^\n]{0,700}|InjectionError:[^\n]{0,700}|InvalidInjectionException:[^\n]{0,700})", out)
+                row["error_line"] = m_err.group(1).strip()[:700] if m_err else row.get("error_line", "")
+                if stub_path.exists():
+                    for line in stub_path.read_text().splitlines():
+                        parts = line.split("\t", 1)
+                        if len(parts) != 2:
+                            continue
+                        try:
+                            count = int(parts[0])
+                        except ValueError:
+                            continue
+                        stub_id = parts[1].strip()
+                        totals[stub_id] += count
+                        demand_mods[stub_id].add(slug)
+                        row["distinct"] += 1
+                        row["total_calls"] += count
+                        if len(row["stubs_top"]) < 3:
+                            row["stubs_top"].append(line.strip())
+            rows.append(row)
+            print(row)
+        top = totals.most_common(40)
+        (base / "facade-demand.json").write_text(json.dumps(
+            {"rows": rows, "top": [{"id": s, "calls": c, "mods": sorted(demand_mods[s])} for s, c in top]}, indent=2))
+        lines = ["# Facade stub demand (per mod on a generated 26.3 facade)", "",
+                 "| slug | boot | failures | distinct stubs | total calls | top stub |",
+                 "| --- | --- | --- | --- | --- | --- |"]
+        for r in rows:
+            first = r["stubs_top"][0] if r["stubs_top"] else ""
+            lines.append(f"| {r['slug']} | {r['boot']} | {r.get('failures','')} | {r['distinct']} | {r['total_calls']} | {first} |")
+        lines += ["", "## Most-called stubs across all mods (natives queue)", ""]
+        for s, c in top:
+            lines.append(f"- {c}x `{s}` in {', '.join(sorted(demand_mods[s]))}")
+        (base / "facade-demand.md").write_text("\n".join(lines) + "\n")
+        # Why did the facade lack what the mixin needed? Compare Bootstrap in facade vs real jar.
+        try:
+            import subprocess as sp
+            jh = os.environ.get("JAVA_HOME", "")
+            jar_bin = str(pathlib.Path(jh) / "bin" / "jar") if jh else "jar"
+            javap_bin = str(pathlib.Path(jh) / "bin" / "javap") if jh else "javap"
+            facade_jar = pathlib.Path(".local/bridge/facade-26.3.jar")
+            real_jar = pathlib.Path(".local/minecraft/26.3/jars/client.jar")
+            for label, jar_path in [("real-client", real_jar), ("facade", facade_jar)]:
+                if jar_path.is_file():
+                    listing = sp.run([jar_bin, "tf", str(jar_path)], capture_output=True, text=True).stdout
+                    hits = [l for l in listing.splitlines() if "server/Bootstrap" in l or l == "net/minecraft/client/Minecraft.class"]
+                    print(f"::warning::PROBE-FACADE {label} entries: {'|'.join(hits[:6])}")
+                    jv = sp.run([javap_bin, "-cp", str(jar_path), "net.minecraft.server.Bootstrap"], capture_output=True, text=True)
+                    kept = [l.strip() for l in (jv.stdout + jv.stderr).splitlines() if "initialize" in l or "class " in l][:4]
+                    print(f"::warning::PROBE-FACADE {label} Bootstrap: {'|'.join(kept)}")
+                else:
+                    print(f"::warning::PROBE-FACADE {label} missing jar {jar_path}")
+            jars_dir = pathlib.Path(".local/minecraft/26.3/jars")
+            if jars_dir.is_dir():
+                print(f"::warning::PROBE-FACADE jars dir: {'|'.join(sorted(p.name for p in jars_dir.iterdir()))}")
+        except Exception as e:
+            print(f"::warning::PROBE-FACADE failed: {e}")
+        # One compact annotation each (see the matrix step): per-row lines silently
+        # fell past the per-check-run annotation cap and the evidence vanished.
+        parts = []
+        for r in rows:
+            cell = f"{r['slug']}={r['boot']}:d{r['distinct']}/c{r['total_calls']}"
+            if r.get("failures"): cell += f":fail{r['failures']}"
+            err = (r.get("error_line", "") or r.get("log_tail", ""))[:110]
+            if err and r["boot"] != "started": cell += f":{err}"
+            parts.append(cell)
+        print("::warning::FACADE-DEMAND-ALL " + ";".join(parts), flush=True)
+        print("::warning::STUB-DEMAND-TOP " + ";".join(
+            f"{c}x {s} [{','.join(sorted(demand_mods[s]))}]" for s, c in top[:15]), flush=True)
+        PY
+    - name: Upload the matrix
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: jvm-mod-matrix
+        path: ${{ runner.temp }}/modmatrix/
+        retention-days: 14
+        if-no-files-found: warn

@@ -648,7 +648,8 @@ impl Game<'_> {
         // Book search terms and resolved result icons belong to these resources.
         self.recipe_ui.reset_screen();
         self.refresh_remote_language();
-        self.audio.reload_with(&self.pack.source, sounds);
+        self.audio
+            .reload_with(&super::java_sound_root::with_mods(&self.pack.source), sounds);
         self.clear_lod();
         // A pack that may replace leaf models falls back to `Off` before the
         // reload marks every section dirty.
@@ -725,6 +726,9 @@ pub(super) fn stage_pack(
     let mod_image = horizon_client_render::render_slots::world_drawn_hooked();
     // The sound events, the GUI sprites' metadata and the language are read here too, not in
     // the frame that applies the reload (about 20 ms of it).
+    // Fabric's sound layers join the audio root here, so the staged registry and the root the
+    // reload hands to `Audio` agree; only sound-scoped names are merged.
+    let sound_source = super::java_sound_root::with_mods(&source);
     let (render, atlas, panorama, (sounds, ui_metadata, language)) = std::thread::scope(|s| {
         let atlas = super::resource_load::named_scope(s, "pack-assets", || {
             HudAtlas::build_over_with_image(&source, &source, mod_image).map_err(|e| e.to_string())
@@ -734,7 +738,7 @@ pub(super) fn stage_pack(
         });
         let small = super::resource_load::named_scope(s, "pack-assets", || {
             (
-                horizon_client::sound_events::SoundRegistry::load(&source),
+                horizon_client::sound_events::SoundRegistry::load(&sound_source),
                 horizon_client::ui::read_metadata(&source),
                 lang::Language::load(&[&source], &lang::code()),
             )

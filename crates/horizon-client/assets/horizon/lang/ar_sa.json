@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "من يلعب؟",
   "horizon.pages.split_profiles.tooltip": "من يلعب: ملف تعريف محفوظ في مجلد اللعبة هذا.",
   "horizon.pages.split_settings": "إعدادات تقسيم الشاشة",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "إعداد تقسيم الشاشة",
   "horizon.pages.split_setup.tooltip": "النوافذ والشاشات ومن يلعب أين.",
   "horizon.pages.studio": "استوديو إعادة التشغيل",

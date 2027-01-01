@@ -662,6 +662,7 @@
   "horizon.pages.split_profiles": "Kdo igra?",
   "horizon.pages.split_profiles.tooltip": "Kdo igra: profil, shranjen v tej mapi igre.",
   "horizon.pages.split_settings": "Nastavitve razdeljenega zaslona",
+  "horizon.java_mods.button": "Mods",
   "horizon.pages.split_setup": "Nastavitev razdeljenega zaslona",
   "horizon.pages.split_setup.tooltip": "Okna in monitorji ter kdo kje igra.",
   "horizon.pages.studio": "Studio ponovitev",
