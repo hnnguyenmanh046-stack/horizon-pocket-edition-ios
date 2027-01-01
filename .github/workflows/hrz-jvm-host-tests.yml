@@ -199,6 +199,90 @@ jobs:
             for top in r["stubs_top"][:3]:
                 print(f"::warning::MATRIX-STUB {r['slug']} {top}")
         PY
+    - name: Facade demand (stub calls per mod, natives queue)
+      run: |
+        set -uo pipefail
+        python3 - <<'PY'
+        import collections, json, os, pathlib, re, subprocess
+
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        fetch = json.loads((base / "fetch.json").read_text())
+        rows = []
+        totals = collections.Counter()
+        demand_mods = collections.defaultdict(set)
+        for entry in fetch:
+            slug = entry["slug"]
+            row = {**entry, "boot": "skipped", "failures": "", "distinct": 0, "total_calls": 0, "stubs_top": []}
+            if entry["state"] == "fetched":
+                stub_path = base / "logs" / f"{slug}-facade-stubs.txt"
+                env = {
+                    **os.environ,
+                    "HORIZON_TEST_MODS": str(base / "mods" / slug),
+                    "HORIZON_TEST_SCRIPT": "ticks 40\nsay horizon-matrix-probe",
+                    "HORIZON_TEST_STUB_REPORT": str(stub_path),
+                    "HORIZON_TEST_FACADE": "1",
+                }
+                try:
+                    proc = subprocess.run(
+                        ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "modrinth",
+                         "--", "--ignored", "--nocapture"],
+                        cwd=".", env=env, capture_output=True, text=True, timeout=1800,
+                    )
+                    out = proc.stdout + proc.stderr
+                    (base / "logs" / f"{slug}-facade.log").write_text(out)
+                    row["exit_code"] = proc.returncode
+                except subprocess.TimeoutExpired as e:
+                    out = ((e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")) + ((e.stderr or b"").decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or ""))
+                    (base / "logs" / f"{slug}-facade.log").write_text(out)
+                    row["boot"] = "timeout"
+                    row["exit_code"] = "timeout"
+                if row.get("boot") != "timeout":
+                    f = re.search(r"== (\d+) failure\(s\)", out)
+                    row["failures"] = f.group(1) if f else ""
+                    if "Fabric did not start" in out or ("panicked at" in out and "started in" not in out):
+                        row["boot"] = "failed"
+                    elif re.search(r"== started in \d+ ms", out):
+                        row["boot"] = "started"
+                    else:
+                        row["boot"] = "unknown"
+                tail = [l.strip() for l in out.splitlines() if l.strip()][-3:]
+                row["log_tail"] = " | ".join(tail)[:500]
+                if stub_path.exists():
+                    for line in stub_path.read_text().splitlines():
+                        parts = line.split("\t", 1)
+                        if len(parts) != 2:
+                            continue
+                        try:
+                            count = int(parts[0])
+                        except ValueError:
+                            continue
+                        stub_id = parts[1].strip()
+                        totals[stub_id] += count
+                        demand_mods[stub_id].add(slug)
+                        row["distinct"] += 1
+                        row["total_calls"] += count
+                        if len(row["stubs_top"]) < 3:
+                            row["stubs_top"].append(line.strip())
+            rows.append(row)
+            print(row)
+        top = totals.most_common(40)
+        (base / "facade-demand.json").write_text(json.dumps(
+            {"rows": rows, "top": [{"id": s, "calls": c, "mods": sorted(demand_mods[s])} for s, c in top]}, indent=2))
+        lines = ["# Facade stub demand (per mod on a generated 26.3 facade)", "",
+                 "| slug | boot | failures | distinct stubs | total calls | top stub |",
+                 "| --- | --- | --- | --- | --- | --- |"]
+        for r in rows:
+            first = r["stubs_top"][0] if r["stubs_top"] else ""
+            lines.append(f"| {r['slug']} | {r['boot']} | {r.get('failures','')} | {r['distinct']} | {r['total_calls']} | {first} |")
+        lines += ["", "## Most-called stubs across all mods (natives queue)", ""]
+        for s, c in top:
+            lines.append(f"- {c}x `{s}` in {', '.join(sorted(demand_mods[s]))}")
+        (base / "facade-demand.md").write_text("\n".join(lines) + "\n")
+        for r in rows:
+            print(f"::warning::FACADE-DEMAND {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} failures={r.get('failures','')} distinct={r['distinct']} calls={r['total_calls']} top={r['stubs_top'][0] if r['stubs_top'] else ''} logtail={r.get('log_tail','')}")
+        for s, c in top[:15]:
+            print(f"::warning::STUB-DEMAND-TOP {c} {s} mods={','.join(sorted(demand_mods[s]))}")
+        PY
     - name: Upload the matrix
       if: ${{ always() }}
       uses: actions/upload-artifact@v4

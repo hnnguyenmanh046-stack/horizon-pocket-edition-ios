@@ -13,6 +13,10 @@
 //!
 //! Every answer, teleport and failure is printed: this is how a mod's needs are found.
 //!
+//! With `HORIZON_TEST_FACADE=1` the same session boots on a generated facade of the
+//! game (no platform mod), and `HORIZON_TEST_STUB_REPORT` gets the counted stub calls:
+//! which game methods the mod (and Fabric API) reach for first, most called first.
+//!
 //! ```sh
 //! HORIZON_TEST_MODS=/path/to/mods HORIZON_TEST_SCRIPT='/sethome base
 //! move 100 70 100
@@ -47,6 +51,30 @@ fn real_mods_in_a_scripted_session() {
         std::fs::copy(&jar, mods.join(jar.file_name().unwrap())).unwrap();
     }
     let fabric_api = horizon_jvm::libs::ensure_fabric_api(&work.join("fabric-api")).unwrap();
+    // HORIZON_TEST_FACADE=1: boot on a generated facade of the real game (platform mod
+    // off) instead of the game itself, so every game call the mod makes is counted by
+    // the stub counter — the evidence queue for which natives to wire next. The facade
+    // jar is built once (HORIZON_TEST_FACADE_JAR or .local/bridge/facade-26.3.jar) and
+    // reused; the real game libraries (gson, fastutil, ...) stay on the class path.
+    let facade_mode = std::env::var_os("HORIZON_TEST_FACADE").is_some();
+    let (game_jar, platform) = if facade_mode {
+        let jar = std::env::var_os("HORIZON_TEST_FACADE_JAR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| work.join("facade-26.3.jar"));
+        if !jar.is_file() {
+            if let Some(parent) = jar.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            horizon_jvm::facade::build(
+                &[horizon_jvm::facade::game_jar(&root).unwrap()],
+                &jar,
+            )
+            .unwrap();
+        }
+        (jar, false)
+    } else {
+        (horizon_jvm::facade::game_jar(&root).unwrap(), true)
+    };
     horizon_jvm::set_log_sink(Some(record));
     let started = std::time::Instant::now();
     let config = horizon_jvm::Config {
@@ -56,10 +84,10 @@ fn real_mods_in_a_scripted_session() {
         class_path: Vec::new(),
         class_archive: None,
         fabric: Some(horizon_jvm::Fabric {
-            game_jar: horizon_jvm::facade::game_jar(&root).unwrap(),
+            game_jar,
             libraries: horizon_jvm::facade::game_libraries(&root).unwrap(),
             add_mods: vec![fabric_api],
-            platform: true,
+            platform,
             mods: mods.clone(),
             game_dir: dir.clone(),
             version: "26.3".into(),
