@@ -121,24 +121,29 @@ fn texts(frame: &str) -> Vec<TextOp> {
     out
 }
 
-/// The frame's drawn extent (its background blit): click points outside it are on
-/// scrolled-off content a headless click cannot reach either.
+/// The frame's screen extent: its background blit (the largest drawn rect).
+/// Content beyond it is scrolled off-screen (a tall config list draws its
+/// entries past the bottom), and a click there reaches nothing.
 fn frame_bounds(frame: &str) -> (f64, f64) {
     let Ok(serde_json::Value::Array(ops)) = serde_json::from_str::<serde_json::Value>(frame) else {
         return (0.0, 0.0);
     };
-    let (mut w, mut h) = (0.0f64, 0.0f64);
+    let (mut w, mut h, mut area) = (0.0f64, 0.0f64, 0.0f64);
     for op in &ops {
         let Some(o) = op.as_object() else {
             continue;
         };
-        if let (Some(x1), Some(y1)) = (
-            o.get("x1").and_then(|v| v.as_f64()),
-            o.get("y1").and_then(|v| v.as_f64()),
-        ) {
-            let (bx, by) = posed(o, x1, y1);
-            w = w.max(bx);
-            h = h.max(by);
+        let num = |k: &str| o.get(k).and_then(|v| v.as_f64());
+        if let (Some(x0), Some(y0), Some(x1), Some(y1)) =
+            (num("x0"), num("y0"), num("x1"), num("y1"))
+        {
+            let a = (x1 - x0) * (y1 - y0);
+            if a > area {
+                let (bx, by) = posed(o, x1, y1);
+                area = a;
+                w = bx;
+                h = by;
+            }
         }
     }
     (w, h)
@@ -343,22 +348,33 @@ fn mod_settings_screens_open_click_and_persist() {
         let after_click = frames.last().cloned().unwrap_or_default();
         dump(&format!("{id} frame after toggle"), &after_click);
         let (bw2, bh2) = frame_bounds(&after_click);
-        let Some(done) = texts(&after_click)
+        let done = texts(&after_click)
             .into_iter()
             .find(|t| is_done(&t.text) && t.cx <= bw2 && t.cy <= bh2)
+            .or_else(|| {
+                texts(&after_click).into_iter().find(|t| {
+                    t.text.trim().to_ascii_lowercase().contains("done")
+                        && t.cx <= bw2
+                        && t.cy <= bh2
+                })
+            })
             .or_else(|| {
                 texts(&frame)
                     .into_iter()
                     .find(|t| is_done(&t.text) && t.cx <= bw && t.cy <= bh)
-            })
-        else {
-            failures.push(format!("{id}: no Done button in its settings screen"));
-            send(STEVE_UUID, &ScreenCommand::Close);
-            pump(&steve, &world, &mut tick, &mut frames, 2);
-            continue;
-        };
-        println!("== SCREEN {id} Done @ ({:.0},{:.0}); clicking it", done.cx, done.cy);
-        click(STEVE_UUID, done.cx, done.cy);
+            });
+        match done {
+            Some(done) => {
+                println!("== SCREEN {id} Done @ ({:.0},{:.0}); clicking it", done.cx, done.cy);
+                click(STEVE_UUID, done.cx, done.cy);
+            }
+            None => {
+                // No Done button: leaving the screen is how these save
+                // (cloth-config writes its entries when the screen closes).
+                println!("== SCREEN {id} has no Done button; closing it to save");
+                send(STEVE_UUID, &ScreenCommand::Close);
+            }
+        }
         pump(&steve, &world, &mut tick, &mut frames, 4);
         // Done returns to the Mods page (the settings screens' parent), whose
         // buttons are the listed mods' names.

@@ -332,9 +332,9 @@ jobs:
         key = [l for l in screen_lines if any(k in l for k in
                ("FAILED", "persisted", "changed by Done", "Mods page", "Err", "error"))]
         rest = [l for l in screen_lines if l not in key]
-        text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:40]
+        text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:80]
         joined = " | ".join(key + rest + text_lines)
-        print("::warning::SCREENS-DETAIL " + joined[:7000], flush=True)
+        print("::warning::SCREENS-DETAIL " + joined[:12000], flush=True)
         PY
     - name: Facade demand (stub calls per mod, natives queue)
       run: |
