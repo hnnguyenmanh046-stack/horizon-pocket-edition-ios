@@ -11,6 +11,11 @@ env:
 # here ships in the IPA.
 on:
   workflow_dispatch:
+    inputs:
+      mods:
+        description: 'Comma-separated Modrinth slugs to try (empty: the set in the fetch step)'
+        required: false
+        default: ''
   # workflow_dispatch needs the file on the default branch; push lets the arena
   # branch run the matrix before anything merges.
   push:
@@ -19,11 +24,6 @@ on:
       - '.github/workflows/hrz-jvm-host-tests.yml'
       - 'crates/horizon-jvm/**'
       - 'crates/horizon-prepare/**'
-    inputs:
-      mods:
-        description: 'Comma-separated Modrinth slugs to try (default: the small-mod set)'
-        required: false
-        default: 'appleskin,jade,modmenu,cloth-config,architectury-api,fabric-language-kotlin,lithium,ferrite-core,controlling,spark'
 jobs:
   host:
     runs-on: ubuntu-latest
@@ -137,8 +137,12 @@ jobs:
             except Exception as e:  # recorded, not fatal: the matrix row says why
                 entry["error"] = str(e)
             summary.append(entry)
-            print(entry)
-            print(f"::warning::FETCH {slug} state={entry['state']} version={entry.get('version','')} file={entry.get('file','')} error={entry.get('error','')}")
+            print(entry, flush=True)
+        # One summary annotation: the API keeps only ~50 annotations per check run, so
+        # per-slug lines pushed the later steps' evidence past the cap and it vanished.
+        print("::warning::FETCH-ALL " + ";".join(
+            f"{e['slug']}={e['state']}/{e.get('version','')}" + (f" ERR {e['error'][:80]}" if e.get("error") else "")
+            for e in summary), flush=True)
         (out / "fetch.json").write_text(json.dumps(summary, indent=2))
         PY
         cp prepare.log results-lib.log results-fixtures.log "$(dirname "$RUNNER_TEMP")/.." 2>/dev/null || true
@@ -224,11 +228,17 @@ jobs:
             top = "; ".join(r["stubs_top"][:3])
             lines.append(f"| {r['slug']} | {r.get('version','')} | {r['boot']} | {r.get('started_ms','')} | {r.get('failures','')} | {top} |")
         (base / "matrix.md").write_text("\n".join(lines) + "\n")
-        # Annotations are the readable channel where artifact downloads are not.
+        # Annotations are the readable channel where artifact downloads are not; one
+        # compact line per run (the API caps annotations per check run at ~50, and
+        # per-row lines starved the facade step's evidence past the cap).
+        parts = []
         for r in rows:
-            print(f"::warning::MATRIX {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} started_ms={r.get('started_ms','')} failures={r.get('failures','')} version={r.get('version','')} state={r.get('state','')} file={r.get('file','')} error={r.get('error','')} logtail={r.get('log_tail','')}")
-            for top in r["stubs_top"][:3]:
-                print(f"::warning::MATRIX-STUB {r['slug']} {top}")
+            cell = f"{r['slug']}={r['boot']}"
+            if r.get("started_ms"): cell += f":{r['started_ms']}ms"
+            if r.get("failures"): cell += f":fail{r['failures']}"
+            if r["boot"] == "failed": cell += f":{(r.get('log_tail','') or r.get('error',''))[:110]}"
+            parts.append(cell)
+        print("::warning::MATRIX-ALL " + ";".join(parts), flush=True)
         PY
     - name: Facade demand (stub calls per mod, natives queue)
       run: |
@@ -392,16 +402,18 @@ jobs:
                 print(f"::warning::PROBE-FACADE jars dir: {'|'.join(sorted(p.name for p in jars_dir.iterdir()))}")
         except Exception as e:
             print(f"::warning::PROBE-FACADE failed: {e}")
+        # One compact annotation each (see the matrix step): per-row lines silently
+        # fell past the per-check-run annotation cap and the evidence vanished.
+        parts = []
         for r in rows:
-            try:
-                print(f"::warning::FACADE-DEMAND {r['slug']} boot={r['boot']} exit={r.get('exit_code','')} failures={r.get('failures','')} distinct={r['distinct']} calls={r['total_calls']} top={r['stubs_top'][0] if r['stubs_top'] else ''} errorline={r.get('error_line','')} logtail={r.get('log_tail','')}", flush=True)
-            except Exception as e:
-                print(f"::warning::FACADE-DEMAND-PRINT-FAILED slug={r.get('slug')} err={e}", flush=True)
-        for s, c in top[:15]:
-            try:
-                print(f"::warning::STUB-DEMAND-TOP {c} {s} mods={','.join(sorted(demand_mods[s]))}", flush=True)
-            except Exception as e:
-                print(f"::warning::STUB-TOP-PRINT-FAILED err={e}", flush=True)
+            cell = f"{r['slug']}={r['boot']}:d{r['distinct']}/c{r['total_calls']}"
+            if r.get("failures"): cell += f":fail{r['failures']}"
+            err = (r.get("error_line", "") or r.get("log_tail", ""))[:110]
+            if err and r["boot"] != "started": cell += f":{err}"
+            parts.append(cell)
+        print("::warning::FACADE-DEMAND-ALL " + ";".join(parts), flush=True)
+        print("::warning::STUB-DEMAND-TOP " + ";".join(
+            f"{c}x {s} [{','.join(sorted(demand_mods[s]))}]" for s, c in top[:15]), flush=True)
         PY
     - name: Upload the matrix
       if: ${{ always() }}
