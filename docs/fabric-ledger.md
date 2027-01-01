@@ -1882,3 +1882,70 @@ run by design.
   passed its probe and entered the full build. The a78a22d integrated run
   53142456567 carries zipfs + hand bridge + FabricBoot tolerance + screen
   notice in one IPA.
+
+### Mission pass results (host run 53144800370, e03ea38)
+
+Benchmark expanded by the DISCOVER slugs. Fetch: 16/17 mods have a Fabric
+26.3 build — punchy-fpa 3.2c, not-enough-animations 1.12.8, ambientsounds
+6.3.11, sound-physics-remastered fabric-1.5.5+26.3, better-combat
+3.2.2+26.3-fabric, entity-model-features 3.3.17-fabric-26.3.
+`meteor-client` has no 26.3 Fabric build on Modrinth (version endpoint 404):
+step 7 is blocked at source availability for now, recorded, not assumed.
+
+Real-game matrix (boot + join + 40 ticks + chat, platform on): 15 started
+with 0 platform failures (6682-7472 ms host): the original 10 plus
+punchy-fpa, not-enough-animations, ambientsounds, sound-physics-remastered
+and entity-model-features — i.e. a first-person animation mod, a full-body
+animation mod, two sound mods and EMF all boot through the bridge.
+better-combat alone fails Fabric dependency resolution: it needs
+cloth-config (present when combined on a phone) and
+player_animation_library >= 1.2.7, for which DISCOVER found no 26.3 build.
+
+Facade demand (all-jars facade + libraries on the parent class path +
+FabricBoot tolerance): the same 15 boot=started. Distinct stub ids across
+the whole benchmark: 14. Nine are shared bootstrap calls hit by every mod
+15x (`SharedConstants.<clinit>`/`tryDetectVersion`,
+`BuiltInRegistries.<clinit>`/`bootStrap`, `Bootstrap.<clinit>`/`bootStrap`/
+`validate`, creative-tab clinit) — the game's own startup path, answered by
+the real jar on device. architectury-api adds 5 (14 distinct/15 calls):
+`Identifier.<clinit>`, `Identifier.fromNamespaceAndPath`,
+`CustomPacketPayload$Type.<init>` — registration-path networking calls.
+Honest metric: on the measured boot path, 100% of facade stub calls
+(about 140) correspond to calls the real game/platform already answer
+(0 platform failures in 15 real boots); facade demand cannot go deeper
+because the classpath stand-in Fabric API never fires events, so
+render/sound/screen/pose demand is unmeasured until a device run. That is
+the remaining 0b gap, not a claim of 90% overall.
+
+Workflow evidence bugs fixed this pass: the `inputs` block sat under
+`push:` and pinned the old ten-slug default over the fetch step's set (17
+never ran); per-row annotation lines fell past the per-check-run cap
+(~50) and the facade evidence vanished while runs stayed green. Fetch,
+matrix and facade steps now emit one compact summary annotation each
+(`FETCH-ALL`, `MATRIX-ALL`, `FACADE-DEMAND-ALL`, `STUB-DEMAND-TOP`), and
+the facade step catches per-mod errors into its row instead of dying
+silently. Earlier "only 4 mods measured" readings were this cap, not the
+mods.
+
+#### Bị kẹt (this pass)
+
+- Per-mod facade demand beyond the boot path: needs Fabric API as a real
+  mod (its BootstrapMixin targets instructions facade stubs no longer
+  have). Routes spent: instruction anchors (try 1), nested-jar visibility
+  (try 2), game-library visibility (try 3, fixed this pass), all-jars
+  facade + entrypoint tolerance (this pass — boots now, demand still
+  boot-path only). Next route, when revisited: generate the facade with
+  original instruction anchors preserved in mixin-targeted methods.
+- player_animation_library: no 26.3 build found (DISCOVER "player
+  animator" returned only entity-player-compat). Blocks Better Combat
+  alone and the PlayerAnimator route of step 4; NEA/EMF boot and are the
+  step-4 candidates to exercise on device instead.
+- Meteor Client: no 26.3 Fabric build on Modrinth. Step 7 cannot start
+  from Modrinth jars; a GitHub-release fetch path on CI would be a
+  separate decision (and the module GUI/ESP tiers are device work).
+- Device evidence for steps 1-4 interactive paths (Mod Menu screens and
+  config persistence, mod sound playback incl. .ogg from jars, Punchy
+  hand feel, NEA/EMF pose on self and others) still needs the physical
+  iPhone run; host evidence covers boot/entrypoints/ticks/chat only.
+  Integrated runs in flight: 53139306182 (zipfs), 53140128551 (zipfs +
+  hand bridge), 53142456567 (all of the above at a78a22d; probes green).
