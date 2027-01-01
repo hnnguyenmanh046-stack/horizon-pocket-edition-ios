@@ -1771,3 +1771,27 @@ phones even though they boot on a desktop JVM.
   jar carrying the real jar's `provides` ids so mods' `depends` resolve.
   Result pending; if entrypoints still cannot run, this stays in "Bị kẹt"
   with the BootstrapMixin cause above.
+- Facade demand, try 2 (run 53114492165): Fabric API as classpath library +
+  stand-in jar. Stand-in had `provides=0` (module ids live in nested jars'
+  own `fabric.mod.json`, not the top jar's), and mods then hit
+  `NoClassDefFoundError` for Fabric API classes inside nested module jars.
+  cloth-config and modmenu still booted on the facade (9 distinct stub calls
+  each, headed by `SharedConstants.<clinit>()V` — their server entrypoints
+  barely touch game classes).
+- Facade demand, try 3 (run 53115506484): nested module jars unpacked onto
+  the classpath (44 jars, stand-in now provides all 44 module ids). Fabric
+  API networking classes resolved; jade/appleskin next failed on
+  `it/unimi/dsi/fastutil/objects/Object2IntMap` — game libraries are not
+  visible to mod entrypoints under the facade game jar the way they are
+  under the real game provider.
+
+#### Bị kẹt: per-mod facade stub demand beyond cloth-config/modmenu
+Three attempts spent (mixin instruction targets -> nested-jar visibility ->
+game-library visibility). The facade still cannot boot Fabric-API-dependent
+mods' entrypoints, so a ranked per-mod stub list for all 10 mods is not
+available from this harness. What stands: cloth-config/modmenu boot on the
+facade with a handful of stub calls; on the real game (the iOS path) all 10
+mods boot (matrix above) because the game itself, not stubs, answers their
+calls. Next step when revisiting: expose game libraries to Knot under the
+facade jar (FabricBoot library plumbing), or generate the facade with
+original instruction anchors preserved in mixin-targeted methods.
