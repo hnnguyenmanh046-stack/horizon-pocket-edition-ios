@@ -1978,3 +1978,19 @@ mods.
   Modrinth/GitHub availability checked 2027-01-01: Meteor has neither
   a 26.3 Modrinth build nor GitHub releases (newest branch 1.21.11) —
   step 7 stays blocked at availability, recorded in Bị kẹt above.
+- Step 4 pose application (Rust side done; fidelity: **một phần** — the
+  capture is exact, units unverified on device and own-body posing in
+  third person is not wired). `events::player_poses` parses the
+  snapshot's per-player `pose` objects (missing/non-finite slots keep
+  ModelPart's rest, scales rest at 1); the Java tick driver then lands
+  them on `Mob.java_pose` after each delivered tick and clears poses a
+  tick no longer brings, logging on change only. `anim::setup` lays the
+  capture over the vanilla animation by part name, so cape/ears/armour
+  layer models follow the same parts. Unit tests: parser shape +
+  rest defaults (events.rs), body-part replacement limits and
+  no-add-for-missing-parts (anim.rs). Still missing: the window's own
+  player (drawn from a per-frame model, not `mobs`) never receives its
+  pose; and no device capture yet proves PAL/NEA transforms match
+  Horizon's part names/scales pixel-for-pixel. Device proof line:
+  `Horizon's Java bridge: player poses from the mods' models on N
+  player(s)` in the bridge log.
