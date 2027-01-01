@@ -255,8 +255,10 @@ impl Game<'_> {
             })
         });
         let heights = java_heights.unwrap_or_else(|| self.heights.interpolated(a));
-        // The hand sway: both hands turn by a tenth of the bobs' lag.
-        let to_world = self.sway.to_world(a, &self.view);
+        // The hand sway: both hands turn by a tenth of the bobs' lag. The bridge's bobs, when
+        // it sent a render state, are the numbers a hand-animation mod actually moves.
+        let to_world = self.java_hand_sway_world(a, &self.view)
+            .unwrap_or_else(|| self.sway.to_world(a, &self.view));
         let eye = self.eye_position().unwrap_or_default();
         let light = self.world.light(
             eye[0].floor() as i32,
@@ -414,6 +416,21 @@ impl Game<'_> {
             // The other hand may hold an equal stack: only the used
             // hand's item is in use, only the main hand's selected.
             owner.using_this_item &= used_hand == Some(hand);
+            // The bridge's use state refines the pose only: it never starts a use Horizon did
+            // not, and each piece it sent replaces its own (duration, charge, remaining).
+            if owner.using_this_item {
+                if let Some((duration, charge, remaining)) = self.java_hand_use(i) {
+                    if duration > 0 {
+                        owner.use_duration = duration;
+                    }
+                    if charge > 0 {
+                        owner.crossbow_charge_duration = charge;
+                    }
+                    if remaining >= 0 {
+                        owner.use_item_remaining_ticks = remaining;
+                    }
+                }
+            }
             if hand == Hand::Off {
                 owner.is_selected = false;
                 owner.is_carried = false;
@@ -553,6 +570,34 @@ impl Game<'_> {
         &self, _partial: f32,
     ) -> (Option<f32>, Option<[f32; 2]>, Option<[f32; 2]>, Option<[f32; 2]>) {
         (None, None, None, None)
+    }
+
+    /// The bridge's sway matrix, or `None` for Horizon's own. The same two-definitions rule
+    /// as `java_hand_values`: the injected body holds nothing but the call.
+    #[cfg(feature = "java-world-view-wip")]
+    fn java_hand_sway_world(
+        &self, partial: f32, camera: &horizon_client::camera::Camera,
+    ) -> Option<glam::Mat4> {
+        self.java_sway_world(partial, camera)
+    }
+
+    #[cfg(not(feature = "java-world-view-wip"))]
+    fn java_hand_sway_world(
+        &self, _partial: f32, _camera: &horizon_client::camera::Camera,
+    ) -> Option<glam::Mat4> {
+        None
+    }
+
+    /// One hand's bridge use state (`getUseDuration`, charge, remaining), or `None` when the
+    /// bridge has no fresh pose with that hand using.
+    #[cfg(feature = "java-world-view-wip")]
+    fn java_hand_use(&self, index: usize) -> Option<(i32, i32, i32)> {
+        self.java_hand_use_at(index)
+    }
+
+    #[cfg(not(feature = "java-world-view-wip"))]
+    fn java_hand_use(&self, _index: usize) -> Option<(i32, i32, i32)> {
+        None
     }
 
     /// The probe's mailbox clear at the start of a hand render. Two definitions and

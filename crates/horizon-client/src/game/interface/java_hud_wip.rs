@@ -183,6 +183,14 @@ pub(super) struct JavaHand {
     pub old_height: Option<f32>,
     /// The displayed stack's swap animation scale: 1 for most items, less for a spear.
     pub swap_scale: Option<f32>,
+    /// `getUseDuration` for this hand's use, when the bridge extracted a render state.
+    /// `None` keeps Horizon's own duration. A mod that stretches a use (a longer
+    /// draw, a slower eat) shows up here before anywhere else.
+    pub use_duration: Option<i32>,
+    /// `CrossbowItem.getChargeDuration`: how long this crossbow takes to charge.
+    pub charge: Option<i32>,
+    /// `useItemRemainingTicks`: ticks left in this use, or -1 when not using.
+    pub remaining: Option<i32>,
 }
 
 /// Both of the player's hands, as one message. `uuid` is checked against the client's own local
@@ -196,6 +204,13 @@ pub(super) struct JavaHandPose {
     pub attack_left: bool,
     /// `isScoping`: the item is being aimed through.
     pub scoping: bool,
+    /// `LocalPlayer.xBob`/`yBob` and the view rotations they lag behind, as extracted by
+    /// `FirstPersonHandsAndItemsRenderState`. Both bobs are interpolated by Java already;
+    /// `None` (no render state extracted) keeps Horizon's own sway.
+    pub bob_x: Option<f32>,
+    pub bob_y: Option<f32>,
+    pub view_x_rot: Option<f32>,
+    pub view_y_rot: Option<f32>,
 }
 
 const MAX_HAND_ITEM_BYTES: usize = 512;
@@ -231,6 +246,7 @@ fn parse_hand(value: Option<&Value>) -> Result<JavaHand, &'static str> {
         return Ok(JavaHand {
             item: None, count: 0, swing: 0.0, using: false, use_ticks: 0,
             height: None, old_height: None, swap_scale: None,
+            use_duration: None, charge: None, remaining: None,
         });
     };
     let item = match op.get("item") {
@@ -250,6 +266,9 @@ fn parse_hand(value: Option<&Value>) -> Result<JavaHand, &'static str> {
         height: hand_optional(op, "height", -4.0, 4.0)?,
         old_height: hand_optional(op, "oldHeight", -4.0, 4.0)?,
         swap_scale: hand_optional(op, "swapScale", 0.0, 16.0)?,
+        use_duration: hand_optional(op, "useDuration", 0.0, 1.0e7)?.map(|n| n as i32),
+        charge: hand_optional(op, "charge", 0.0, 1.0e7)?.map(|n| n as i32),
+        remaining: hand_optional(op, "remaining", -1.0, 1.0e7)?.map(|n| n as i32),
     })
 }
 
@@ -273,6 +292,12 @@ impl JavaHandPose {
                 Some(_) => return Err("hand attack hand is not a hand"),
             },
             scoping: root.get("scoping").and_then(Value::as_bool).unwrap_or(false),
+            // The sway inputs: degrees, yaw unwrapped as vanilla keeps it, so the bound is wide.
+            // Absent (no render state) stays None and Horizon keeps its own sway.
+            bob_x: hand_optional(&root, "bobX", -1.0e6, 1.0e6)?,
+            bob_y: hand_optional(&root, "bobY", -1.0e6, 1.0e6)?,
+            view_x_rot: hand_optional(&root, "viewXRot", -1.0e6, 1.0e6)?,
+            view_y_rot: hand_optional(&root, "viewYRot", -1.0e6, 1.0e6)?,
         })
     }
 }
@@ -816,6 +841,55 @@ impl Game<'_> {
                 hands.map(|h| h.swap_scale.unwrap_or(1.0).max(f32::MIN_POSITIVE))
             }),
         )
+    }
+
+    /// The freshest accepted pose, if the bridge is live and the pose is still inside its
+    /// freshness window: the one gate every hand accessor shares.
+    fn java_hand_fresh_pose(&self) -> Option<&JavaHandPose> {
+        let fresh = self.java_hand_at
+            .is_some_and(|at| at.elapsed() <= Self::JAVA_HAND_FRESH);
+        match self.java_hand.as_ref() {
+            Some(pose) if fresh && horizon_jvm::events::live_enabled() => Some(pose),
+            _ => None,
+        }
+    }
+
+    /// The hands' world matrix from the bridge's own sway (`xBob`/`yBob` against the view
+    /// rotations): `(viewXRot - xBob) * 0.1` and `(viewYRot - yBob) * 0.1`, vanilla's formula
+    /// with the mod's numbers. Java interpolates the bobs itself, so Horizon's `HandSway` is
+    /// copied and only its bobs replaced; the camera still supplies the view inverse it always
+    /// has. `None` when the bridge sent no render state: Horizon's sway stands.
+    pub(super) fn java_sway_world(
+        &self, partial: f32, camera: &horizon_client::camera::Camera,
+    ) -> Option<glam::Mat4> {
+        let pose = self.java_hand_fresh_pose()?;
+        let mut sway = self.sway;
+        sway.x_bob = pose.bob_x?;
+        sway.y_bob = pose.bob_y?;
+        sway.x_bob_o = sway.x_bob;
+        sway.y_bob_o = sway.y_bob;
+        // The turn itself from the render state's own view rotations, the pair the bobs lag
+        // behind; the camera inverse is the one piece Horizon always supplies.
+        let [x, y] = sway.rotation(partial, pose.view_x_rot?, pose.view_y_rot?);
+        Some(
+            crate::camera::view_matrix(camera.y_rot, camera.x_rot).inverse()
+                * glam::Mat4::from_rotation_x(x.to_radians())
+                * glam::Mat4::from_rotation_y(y.to_radians()),
+        )
+    }
+
+    /// One hand's use state as the bridge extracted it: (`getUseDuration`, crossbow charge
+    /// duration, `useItemRemainingTicks`). A zero duration or charge and -1 remaining mean the
+    /// bridge sent nothing for that piece, so the caller keeps its own value. Only a hand the
+    /// bridge says is using reports here at all: a client-side animation never starts a use.
+    pub(super) fn java_hand_use_at(&self, index: usize) -> Option<(i32, i32, i32)> {
+        let pose = self.java_hand_fresh_pose()?;
+        let hand = if index == 0 { &pose.main } else { &pose.off };
+        hand.using.then_some((
+            hand.use_duration.unwrap_or(0),
+            hand.charge.unwrap_or(0),
+            hand.remaining.unwrap_or(-1),
+        ))
     }
 }
 
