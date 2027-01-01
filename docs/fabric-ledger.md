@@ -1752,3 +1752,22 @@ runs on the *real* 26.3 jar, so the stub counter stays empty by design
 Renderers/heavy mods still gated off on device (step 7 tiers); lithium,
 ferrite-core and spark are in the heavy-id set and default to off on low-RAM
 phones even though they boot on a desktop JVM.
+
+### iOS build + facade-demand attempts (2027-01-01, later)
+
+- Integrated IPA run 53111443729 failed in `horizon-gamecontroller`'s build
+  script. A fast per-crate probe step added to the workflow identified the real
+  clang error in minutes: `hrz_lobby_ios.m:641` redeclared `label`
+  (`UILabel *label` after `NSString *label` in the same scope). Renamed to
+  `titleLabel` (commit `84b1213`); probe green in run 53112376402, full game
+  build then proceeded past that crate.
+- Facade demand, try 1 (run 53112450966): every mod failed identically on a
+  generated facade — Fabric API's `fabric-registry-sync-v0` BootstrapMixin
+  reported `(0/1) succeeded. Scanned 0 target(s)`. Facade stub bodies contain
+  no INVOKE instructions, so instruction-targeted injections find nothing.
+  `Bootstrap` exists in both real and facade jars (probe annotations).
+- Facade demand, try 2 (run 53114492165): Fabric API loaded as a classpath
+  library instead of a mod (its mixins are the blocker), plus a stand-in mod
+  jar carrying the real jar's `provides` ids so mods' `depends` resolve.
+  Result pending; if entrypoints still cannot run, this stays in "Bị kẹt"
+  with the BootstrapMixin cause above.
