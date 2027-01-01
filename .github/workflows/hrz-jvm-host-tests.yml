@@ -70,9 +70,14 @@ jobs:
         "$JAVA_HOME/bin/jar" tf "$JAR" | grep -cE '^net/minecraft/client/Minecraft\.class$' | while IFS= read -r n; do echo "::warning::named Minecraft.class entries: $n"; done
         probe net.minecraft.client.Minecraft
         probe net.minecraft.world.entity.LivingEntity
+        probe net.minecraft.world.entity.player.Player
         probe net.minecraft.client.player.LocalPlayer
         probe net.minecraft.client.DeltaTracker
         probe 'net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState'
+        echo "::warning::swing scan LivingEntity/Player ::"
+        for cls in net.minecraft.world.entity.LivingEntity net.minecraft.world.entity.player.Player; do
+          "$JAVA_HOME/bin/javap" -cp "$JAR" "$cls" 2>&1 | grep -i "swing" | head -8 | while IFS= read -r line; do echo "::warning::$cls :: $line"; done
+        done
     - name: Unit, facade and fixture-mod tests
       run: |
         set -euo pipefail

@@ -3991,7 +3991,7 @@ public final class HorizonClient {
     private static void sendHand(java.util.UUID id) {
         if (minecraft == null || minecraft.player == null || !id.equals(minecraft.player.getUUID())) return;
         net.minecraft.client.player.LocalPlayer player = minecraft.player;
-        float partial = minecraft.getFrameTime();
+        float partial = minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(true);
         var hands = new com.google.gson.JsonObject();
         for (var hand : new net.minecraft.world.InteractionHand[] {
                 net.minecraft.world.InteractionHand.MAIN_HAND, net.minecraft.world.InteractionHand.OFF_HAND }) {
