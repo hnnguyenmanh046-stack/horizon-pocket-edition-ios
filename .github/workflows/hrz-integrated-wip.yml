@@ -444,7 +444,16 @@ jobs:
                 tail -200 "$log" || true
                 echo '::endgroup::'
               done < "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-log-paths.txt"
+              # Surfaces the actual make/configure error in a check-run annotation
+              # (full step logs are not readable through the Actions log endpoint).
+              if [ -n "$n" ]; then
+                tail -12 "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-1.log" | sed 's/^/::error::OPENJDK-CONFIG /'
+              fi
             fi
+            find "$W338_WORK" -name 'make-error.log' -o -name '*error*.log' 2>/dev/null | head -3 | while IFS= read -r errlog; do
+              echo "::error::OPENJDK-ERROR-LOG $errlog"
+              tail -12 "$errlog" | sed 's/^/::error::OPENJDK-ERROR /'
+            done
           fi
           return "$rc"
         }
