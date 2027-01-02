@@ -78,6 +78,10 @@ jobs:
         probe net.minecraft.world.entity.player.Player "swing"
         probe net.minecraft.client.player.LocalPlayer "firstPerson|Hands"
         probe 'net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState' "Hand|Height|Bob|Rot|Scoping|swap|Duration|charge|Remaining"
+        probe net.minecraft.client.gui.screens.Screen "extract|render|mouseClicked|keyPressed|clearWidgets|init"
+        probe net.minecraft.client.input.MouseButtonEvent "public"
+        probe net.minecraft.client.input.KeyEvent "public"
+        probe net.minecraft.client.gui.GuiGraphicsExtractor "fill|text|extract"
         true
     - name: Unit, facade and fixture-mod tests
       run: |
@@ -351,6 +355,25 @@ jobs:
         text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:80]
         joined = " | ".join(key + rest + text_lines)
         print("::warning::SCREENS-DETAIL " + joined[:12000], flush=True)
+        PY
+    - name: Horizon Modules framework (step 3 evidence)
+      run: |
+        set -uo pipefail
+        python3 - <<'PY'
+        import os, pathlib, subprocess
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        env = {**os.environ, "HORIZON_TEST_MODS": str(base / "screen-mods") if (base / "screen-mods").is_dir() else str(base / "mods" / "modmenu")}
+        proc = subprocess.run(
+            ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "modules",
+             "--", "--ignored", "--nocapture"],
+            cwd=".", env=env, capture_output=True, text=True, timeout=900)
+        out = proc.stdout + proc.stderr
+        (base / "logs" / "modules.log").write_text(out)
+        for line in out.splitlines():
+            if line.startswith("== MODULES-RESULT") or "panicked" in line:
+                print("::warning::" + line[:900], flush=True)
+        if proc.returncode != 0:
+            raise SystemExit(f"Horizon Modules evidence failed (exit {proc.returncode})")
         PY
     - name: Facade demand (stub calls per mod, natives queue)
       if: inputs.only != 'screens'
