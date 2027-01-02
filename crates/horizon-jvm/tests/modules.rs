@@ -49,7 +49,8 @@ fn horizon_modules_persist_and_guard() {
         let class = bridge.find_class(env, "dev/horizonlab/platform/modules/HorizonModules")?;
         let value = env.call_static_method(class, "selfTest", "()Ljava/lang/String;", &[])?
             .l()?;
-        Ok(env.get_string(jni::objects::JString::from(value))?.into())
+        let text = jni::objects::JString::from(value);
+        Ok(env.get_string(&text)?.into())
     }).unwrap_or_else(|e| panic!("HorizonModules.selfTest failed: {}", horizon_jvm::describe(&mut env, e)));
     println!("== MODULES-RESULT {result}");
     assert!(result.contains("modules=15"), "{result}");

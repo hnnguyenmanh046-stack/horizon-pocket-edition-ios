@@ -374,13 +374,19 @@ fn mod_settings_screens_open_click_and_persist() {
         // Dump the drawn rects and texts near the toggle so a missed click can be
         // diagnosed from the frame's own geometry (scroll poses, shifted widgets).
         if let Ok(serde_json::Value::Array(ops)) = serde_json::from_str::<serde_json::Value>(&frame) {
-            let near: Vec<String> = ops.iter().filter_map(|op| {
+            let mut near: Vec<(f64, String)> = ops.iter().filter_map(|op| {
                 let o = op.as_object()?;
                 let num = |k: &str| o.get(k).and_then(|v| v.as_f64());
                 let (Some(x0), Some(y0), Some(x1), Some(y1)) = (num("x0"), num("y0"), num("x1"), num("y1")) else { return None };
-                if x0 > ox + 120.0 || x1 < ox - 120.0 || y0 > oy + 60.0 || y1 < oy - 60.0 { return None }
-                Some(format!("{}[{:.0},{:.0},{:.0},{:.0}]", o.get("op").and_then(|v| v.as_str()).unwrap_or("?"), posed(o, x0, y0).0, posed(o, y0, y0).1, posed(o, x1, y1).0, posed(o, y1, y1).1))
-            }).take(12).collect();
+                let (ax, ay) = posed(o, x0, y0);
+                let (bx, by) = posed(o, x1, y1);
+                let (x0, y0, x1, y1) = (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
+                if x0 > ox + 120.0 || x1 < ox - 120.0 || y0 > oy + 30.0 || y1 < oy - 30.0 { return None }
+                if (x1 - x0) < 5.0 || (y1 - y0) < 8.0 { return None }
+                Some((x0, format!("{}[{:.0},{:.0},{:.0},{:.0}]", o.get("op").and_then(|v| v.as_str()).unwrap_or("?"), x0, y0, x1, y1)))
+            }).collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let near: Vec<String> = near.into_iter().take(24).map(|(_, s)| s).collect();
             println!("== SCREEN {id} toggle rects near ({ox:.0},{oy:.0}): {}", near.join(" "));
         }
         // Did the click flip it in the UI? (Separates a missed click from a
