@@ -2312,3 +2312,31 @@ failure too), the real results are:
   applies to the pinned `build-zero.sh`, the patched script and the extracted
   step pass `bash -n`, the workflow round-trip is byte-identical, and a simulated
   failing build returned rc 1 with every report emitted.
+
+### Integrated IPA: isolated OpenJDK probe GREEN, and why the error was invisible (2027-01-02)
+
+- Probe run `53277030401` (`e51bfd7`, job/check-run `164990792037`) is **SUCCESS**:
+  the integrated OpenJDK step ran alone on `macos-15-intel` from 09:15:05Z to
+  09:44:36Z (29m31s) and completed, including the target Zero build, host tools,
+  `jmod`, `jlink` and the jimage entry assertions with the **corrected**
+  `jdk/nio/zipfs/ZipFileSystemProvider.class` entry. The previous probe
+  (`53273923833`, `7fa1f10`) failed in the same step after 25m25s. The only
+  functional difference between the two revisions is that expected entry string,
+  so the evidence indicates the earlier failures were the wrong assertion, not an
+  OpenJDK compile/configure error — but the old log line (`Missing ...`) was never
+  readable, so this is stated as evidence, not as a quoted log.
+- **Root cause of the invisible diagnostics: the per-step annotation cap.** Both
+  probe check-runs returned exactly 11 annotations — one Node.js deprecation
+  warning plus exactly 10 from the step. Workflow-command annotations are capped
+  at 10 per step, so the old trap's twelve `OPENJDK-CONFIG` lines exhausted the
+  cap and every later `OPENJDK-BUILD` / `OPENJDK-TAIL` line was silently dropped.
+  That, not a missing log, is why three failing runs yielded no root cause.
+- The step's reporting was changed accordingly: stage markers are now plain log
+  lines (`OPENJDK-STAGE ...`) instead of `::notice::` annotations, a single
+  `::notice::OPENJDK-RESULT reached-step-done` marks success, and a failure emits
+  **one** combined `::error::OPENJDK-REPORT` annotation (last stages, error
+  lines, log tail, config.log tail, newlines escaped as `%0A`) plus at most two
+  `OPENJDK-ERROR-LOG` annotations. Local simulation: failing build returned rc 1
+  with exactly one annotation containing the simulated `Missing ...` line;
+  succeeding build returned rc 0; the patcher still applies to the pinned
+  `build-zero.sh` and both scripts pass `bash -n`.

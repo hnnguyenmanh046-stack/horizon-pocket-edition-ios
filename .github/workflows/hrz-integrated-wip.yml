@@ -422,7 +422,10 @@ jobs:
         # The Actions log endpoint and artifact downloads are not readable from every
         # development sandbox, so stage markers and the report below become check-run
         # annotations, which are readable through the API.
-        hrz_stage() { echo "::notice::OPENJDK-STAGE $*"; }
+        # Stage markers stay plain log lines on purpose: workflow-command annotations
+        # are capped at 10 per step, and spending that cap on progress markers is what
+        # previously hid the actual error. The failure report below quotes them.
+        hrz_stage() { echo "OPENJDK-STAGE $*"; }
         hrz_build() {
           set -e
           hrz_stage step-start
@@ -456,15 +459,15 @@ jobs:
         # Stage markers, so the report can say which phase died: libffi, configure, the
         # native static libs, the java modules, or the static-libs image step.
         sub('"$HERE/build-libffi.sh" "$TARGET"',
-            'echo "::notice::OPENJDK-STAGE libffi-start"\n"$HERE/build-libffi.sh" "$TARGET"\necho "::notice::OPENJDK-STAGE libffi-done"')
+            'echo "OPENJDK-STAGE libffi-start"\n"$HERE/build-libffi.sh" "$TARGET"\necho "OPENJDK-STAGE libffi-done"')
         sub('# java-only targets stay in a separate make call',
-            'echo "::notice::OPENJDK-STAGE configure-done"\n# java-only targets stay in a separate make call')
+            'echo "OPENJDK-STAGE configure-done"\n# java-only targets stay in a separate make call')
         sub('make CONF="$CONF" JOBS="${JOBS:-4}" hotspot-static-libs java.base-static-libs',
-            'echo "::notice::OPENJDK-STAGE native-static-libs-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" hotspot-static-libs java.base-static-libs\necho "::notice::OPENJDK-STAGE native-static-libs-done"')
+            'echo "OPENJDK-STAGE native-static-libs-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" hotspot-static-libs java.base-static-libs\necho "OPENJDK-STAGE native-static-libs-done"')
         sub('make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java',
-            'echo "::notice::OPENJDK-STAGE java-modules-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java\necho "::notice::OPENJDK-STAGE java-modules-done"')
+            'echo "OPENJDK-STAGE java-modules-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java\necho "OPENJDK-STAGE java-modules-done"')
         sub('make CONF="$CONF" static-libs-image-only',
-            'echo "::notice::OPENJDK-STAGE static-libs-image-start"\nmake CONF="$CONF" static-libs-image-only\necho "::notice::OPENJDK-STAGE static-libs-image-done"')
+            'echo "OPENJDK-STAGE static-libs-image-start"\nmake CONF="$CONF" static-libs-image-only\necho "OPENJDK-STAGE static-libs-image-done"')
         p.write_text(s)
         PY
           # Explicitly target the device in configure's early compiler probes. These
@@ -537,6 +540,7 @@ jobs:
           cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"
           shasum -a 256 "$GITHUB_WORKSPACE/hrz-generated/modules"
           hrz_stage step-done
+          echo "::notice::OPENJDK-RESULT reached-step-done"
         }
         hrz_build 2>&1 | tee "$RUNNER_TEMP/hrz-openjdk-build.log"
         rc=${PIPESTATUS[0]}
@@ -551,23 +555,19 @@ jobs:
         work=temp/'w338'
         diag=temp/'hrz-openjdk-diagnostics'
         diag.mkdir(parents=True,exist_ok=True)
-        def emit(label,text):
-            text=str(text)[:30000].replace('%','%25').replace('\r','%0D').replace('\n','%0A')
-            print('::error::%s %s'%(label,text))
         def read(p):
             try:
                 return p.read_text(encoding='utf-8',errors='replace')
             except OSError as e:
                 return 'unreadable %s: %s'%(p,e)
-        def clip(lines,n=600):
+        def clip(lines,n=400):
             return '\n'.join(l[:n] for l in lines)
+        def esc(text):
+            return str(text)[:28000].replace('%','%25').replace('\r','%0D').replace('\n','%0A')
         log=temp/'hrz-openjdk-build.log'
         lines=read(log).splitlines()
         stages=[l for l in lines if 'OPENJDK-STAGE' in l]
-        emit('OPENJDK-STAGES',clip(stages[-12:]) or '(no stage marker reached)')
-        emit('OPENJDK-BUILD-TAIL',clip(lines[-100:]) or '(build log empty)')
-        hits=[l for l in lines if re.search(r'error|failed|failure|undefined|no rule|cannot|unrecognized|exception|stop\.|\*\*\*',l,re.I)]
-        emit('OPENJDK-BUILD-ERRORS',clip(hits[-40:]) or '(no matching lines)')
+        hits=[l for l in lines if re.search(r'error|failed|failure|undefined|no rule|cannot|unrecognized|exception|stop\.|\*\*\*|missing',l,re.I)]
         build=work/'src/openjdk-mobile/build'
         configs=sorted(build.rglob('config.log')) if build.is_dir() else []
         for i,c in enumerate(configs[:4]):
@@ -575,10 +575,15 @@ jobs:
                 shutil.copy(c,diag/('config-%d.log'%(i+1)))
             except OSError:
                 pass
+        # One single annotation, emitted before anything else: workflow-command
+        # annotations are capped at 10 per step, so several small reports would push
+        # each other out and hide the line that matters.
+        parts=['LAST STAGES:\n'+(clip(stages[-8:]) or '(none)'),
+               'ERROR LINES:\n'+(clip(hits[-25:]) or '(none)'),
+               'LOG TAIL:\n'+(clip(lines[-45:]) or '(empty)')]
         if configs:
-            emit('OPENJDK-CONFIG-TAIL',clip(read(configs[0]).splitlines()[-40:]))
-        else:
-            emit('OPENJDK-CONFIG-TAIL','(no config.log found under %s)'%build)
+            parts.append('CONFIG LOG TAIL (%s):\n%s'%(configs[0],clip(read(configs[0]).splitlines()[-15:])))
+        print('::error::OPENJDK-REPORT '+esc('\n-----\n'.join(parts)))
         found=[]
         if build.is_dir():
             for pat in ('*error*.log','make-error.log'):
@@ -590,7 +595,7 @@ jobs:
             seen.add(e)
             if len(seen)>2:
                 break
-            emit('OPENJDK-ERROR-LOG %s'%e,clip(read(e).splitlines()[-40:]))
+            print('::error::OPENJDK-ERROR-LOG %s %s'%(e,esc(clip(read(e).splitlines()[-25:])[:4000])))
         PY
         fi
         exit "$rc"
