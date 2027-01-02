@@ -450,7 +450,7 @@ jobs:
             assert s.count(a)==1, 'expected exactly one occurrence of: '+a
             s=s.replace(a,b)
         sub('make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java',
-            'make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java')
+            'make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java java.prefs-java java.datatransfer-java java.desktop-java jdk.zipfs-java')
         # AC_PROG_CC tests the compiler before OpenJDK's --with-extra-cflags
         # are applied. Scope the target clang wrappers to this configure only:
         # host tools and the host OpenJDK must continue using native clang.
@@ -464,8 +464,8 @@ jobs:
             'echo "OPENJDK-STAGE configure-done"\n# java-only targets stay in a separate make call')
         sub('make CONF="$CONF" JOBS="${JOBS:-4}" hotspot-static-libs java.base-static-libs',
             'echo "OPENJDK-STAGE native-static-libs-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" hotspot-static-libs java.base-static-libs\necho "OPENJDK-STAGE native-static-libs-done"')
-        sub('make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java',
-            'echo "OPENJDK-STAGE java-modules-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java\necho "OPENJDK-STAGE java-modules-done"')
+        sub('make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java java.prefs-java java.datatransfer-java java.desktop-java jdk.zipfs-java',
+            'echo "OPENJDK-STAGE java-modules-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java java.prefs-java java.datatransfer-java java.desktop-java jdk.zipfs-java\necho "OPENJDK-STAGE java-modules-done"')
         sub('make CONF="$CONF" static-libs-image-only',
             'echo "OPENJDK-STAGE static-libs-image-start"\nmake CONF="$CONF" static-libs-image-only\necho "OPENJDK-STAGE static-libs-image-done"')
         p.write_text(s)
@@ -525,7 +525,7 @@ jobs:
           test -n "$PLATFORM"
           hrz_stage jmod-start
           "$HOSTJDK/bin/jmod" create --class-path "$JDK/jdk/modules/java.base" --target-platform "$PLATFORM" "$LINK/jmods/java.base.jmod"
-          MODULES=java.base,java.logging,jdk.unsupported,jdk.charsets,java.sql,java.compiler,java.xml,java.transaction.xa,jdk.zipfs
+          MODULES=java.base,java.logging,jdk.unsupported,jdk.charsets,java.sql,java.compiler,java.xml,java.transaction.xa,java.prefs,java.datatransfer,java.desktop,jdk.zipfs
           MODULE_PATH="$LINK/jmods"
           for module in ${MODULES//,/ }; do
             if [ "$module" != java.base ]; then test -f "$JDK/jdk/modules/$module/module-info.class"; MODULE_PATH+=":$JDK/jdk/modules/$module"; fi
@@ -534,7 +534,7 @@ jobs:
           "$HOSTJDK/bin/jlink" --module-path "$MODULE_PATH" --add-modules "$MODULES" --strip-debug --output "$LINK/image"
           hrz_stage jlink-done
           "$HOSTJDK/bin/jimage" list "$LINK/image/lib/modules" > "$LINK/image-contents.txt"
-          for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class' 'jdk/nio/zipfs/ZipFileSystemProvider.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
+          for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class' 'java/beans/PropertyChangeEvent.class' 'jdk/nio/zipfs/ZipFileSystemProvider.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
           hrz_stage image-entries-verified
           mkdir -p "$GITHUB_WORKSPACE/hrz-generated"
           cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"

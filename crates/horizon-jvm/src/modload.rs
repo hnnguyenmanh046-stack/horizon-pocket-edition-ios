@@ -208,8 +208,13 @@ pub fn read_meta(jar_bytes: &[u8]) -> Result<Meta, String> {
             .map_err(|e| format!("fabric.mod.json không đọc được: {e}"))?;
         text
     };
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("fabric.mod.json hỏng: {e}"))?;
+    // Fabric's lenient Gson reader accepts raw line breaks and tabs inside quoted
+    // strings; some ETF 7.2.x metadata ships them in its description. Normalize that whitespace
+    // before serde_json's strict parse, while leaving every other control byte
+    // (and all other malformed JSON) rejected.
+    let normalized = text.replace(['\n', '\r', '\t'], " ");
+    let value: serde_json::Value = serde_json::from_str(&normalized)
+        .map_err(|e| format!("fabric.mod.json hỏng: {e}"))?;
     let obj = value
         .as_object()
         .ok_or_else(|| "fabric.mod.json không phải một đối tượng".to_string())?;
@@ -704,6 +709,36 @@ mod tests {
         assert!(meta.entrypoints.contains(&("client".into(), "dev.m.Client".into())));
         // A bare string entrypoint is not valid Fabric JSON; it is skipped, not fatal.
         assert!(!meta.entrypoints.iter().any(|(_, c)| c == "dev.m.Server"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn meta_accepts_fabric_raw_line_breaks_but_not_other_controls() {
+        let dir = std::env::temp_dir().join(format!("hrz-modload-lenient-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let etf = jar(
+            &dir,
+            "etf.jar",
+            "{\"id\":\"entity_texture_features\",\"version\":\"7.2.11\",\"description\":\"Adds support for entity textures\nSupports OptiFine:\r\n - Random & Custom textures\tand emissive textures\",\"entrypoints\":{\"client\":[\"traben.entity_texture_features.ETFInit\"]}}",
+            &[],
+        );
+        let meta = read_meta(&std::fs::read(etf).unwrap()).unwrap();
+        assert_eq!(meta.id, "entity_texture_features");
+        assert_eq!(meta.version, "7.2.11");
+        assert!(meta.entrypoints.contains(&(
+            "client".into(),
+            "traben.entity_texture_features.ETFInit".into()
+        )));
+
+        let bad = jar(
+            &dir,
+            "bad-control.jar",
+            "{\"id\":\"bad\",\"description\":\"not accepted: \u{1}\"}",
+            &[],
+        );
+        let error = read_meta(&std::fs::read(bad).unwrap()).unwrap_err();
+        assert!(error.contains("fabric.mod.json hỏng:"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
