@@ -2173,3 +2173,37 @@ tests", "Mod settings screens (step 1 evidence)", "Horizon Modules framework
   players and own third-person body; Step 2.4 top-20 gameplay stub
   implementations and 90% share across the 10 named benchmark mods; device
   measurement for 4 GB iPhone XS/XR.
+
+### Full host run 62 (53229709330, commit `a590c89`) — Step 5 + 18-mod matrix
+
+Every step of `hrz-jvm-host-tests.yml` completed. Reading the step **annotations**
+(not just the job conclusion — these diagnostic steps emit `::warning::` on
+failure too), the real results are:
+
+- **Step 5 (đầy đủ on the facade):** `BOOTSTRAP-MIXIN APPLIED booted=True
+  failure=False` with the real Fabric API `BootstrapMixin` loaded against the
+  generated facade (`modmenu-21.0.3.jar` + `fabric-api-facade-standin.jar`, real
+  API on the class path). The genuine fix is facade format 3's explicit
+  `INVOKE Lnet/minecraft/server/Bootstrap;wrapStreams()V` anchor in
+  `crates/horizon-jvm/src/facade.rs`; **no mixins were disabled**. The earlier
+  `a590c89` fix (clone `fabric_api` path in `tests/modrinth.rs`) removed the
+  `E0382` compile error that had made run 61's green job report `FAILED` in
+  these annotations.
+- **18 benchmark mods (recorded names, all 26.3 Fabric):** `appleskin`, `jade`,
+  `modmenu`, `cloth-config`, `architectury-api`, `fabric-language-kotlin`,
+  `lithium`, `ferrite-core`, `controlling`, `spark`, `punchy-fpa`,
+  `not-enough-animations`, `ambientsounds`, `sound-physics-remastered`,
+  `better-combat`, `entity-model-features`, `meteor-client`
+  (GPL-3.0 DeeKahy build `mc26.3-3407b83e1`, runner-only test input),
+  `player-animation-library`. `MATRIX-ALL`: **18 started, 0 failures, 10.1–11.0 s
+  each**; `FETCH-ALL`: all 18 fetched; `FACADE-DEMAND-ALL`: 18 started, 0 failures.
+- **Honest 0b share (xấp xỉ, NOT the 90% claim):** `STUB-MEASURE calls=223
+  throughHorizon=0 (0.0%) bridgeJava=223 game=0`. All 223 calls are the
+  facade harness's boot path (`Identifier.fromNamespaceAndPath` 25x;
+  `SharedConstants.<clinit>`/`tryDetectVersion` 18x each; `BuiltInRegistries`
+  `<clinit>`/`bootStrap` 18x each; `Bootstrap` `<clinit>`/`bootStrap`/`validate`/
+  `wrapStreams` 18x each; `CreativeModeTabs` `<clinit>`/`validate` 18x each;
+  `ParticleType.<init>(Z)V` 12x; `CustomPacketPayload$Type` 1–2x). These are
+  the game's own startup path, answered by the real game Java on a device, not
+  by Horizon's Rust; the device `java-stub-calls.txt` (gameplay demand) is still
+  needed before the top-20 Rust implementations and any 90% claim.
