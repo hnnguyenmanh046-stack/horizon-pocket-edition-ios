@@ -373,6 +373,8 @@ jobs:
             if line.startswith("== MODULES-RESULT") or "panicked" in line:
                 print("::warning::" + line[:900], flush=True)
         if proc.returncode != 0:
+            for line in [l.strip() for l in out.splitlines() if l.strip()][-20:]:
+                print("::error::MODULES " + line[:600], flush=True)
             raise SystemExit(f"Horizon Modules evidence failed (exit {proc.returncode})")
         PY
     - name: Facade demand (stub calls per mod, natives queue)

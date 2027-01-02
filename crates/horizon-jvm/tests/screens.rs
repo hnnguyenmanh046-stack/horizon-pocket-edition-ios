@@ -370,31 +370,34 @@ fn mod_settings_screens_open_click_and_persist() {
             continue;
         };
         let (before_text, (ox, oy)) = (toggle.text.clone(), (toggle.ox, toggle.oy));
-        println!("== SCREEN {id} toggle {before_text:?} @ ({ox:.0},{oy:.0}); clicking it");
-        // The glyphs themselves, not the button's centre: a button's label is
-        // drawn centred in it, so the label's origin is inside the button and
-        // the click lands on it whatever the frame's other rects are.
-        click(STEVE_UUID, ox + 2.0, oy + 4.0);
-        pump(&steve, &world, &mut tick, &mut frames, 3);
-        let mut after_click = frames.last().cloned().unwrap_or_default();
-        dump(&format!("{id} frame after toggle"), &after_click);
+        println!("== SCREEN {id} toggle {before_text:?} @ ({ox:.0},{oy:.0}) centre ({:.0},{:.0})", toggle.cx, toggle.cy);
         // Did the click flip it in the UI? (Separates a missed click from a
         // save that never landed.) The value's own glyphs move a little when
         // the text changes ("Yes" is wider than "No"), so the value is looked
         // up near where its glyphs were.
         let flipped_at = |f: &str| toggle_near(f, (ox, oy)).map(|t| t.text);
-        let now = flipped_at(&after_click);
-        println!("== SCREEN {id} toggle after click: {now:?} (was {before_text:?})");
-        if now.as_deref() == Some(before_text.as_str()) {
-            println!("== SCREEN {id} first click missed; clicking the text itself @ ({ox:.0},{oy:.0})");
-            click(STEVE_UUID, ox + 2.0, oy + 4.0);
+        // Try several points inside the widget: Cloth Config's boolean button
+        // is drawn with a scroll pose, so its hit box can be offset from the
+        // text's own origin. Stop as soon as the value flips.
+        let points = [
+            (ox + 2.0, oy + 4.0),
+            (toggle.cx, toggle.cy),
+            (toggle.cx, oy + 4.0),
+            (ox - 8.0, oy + 4.0),
+            (ox + 30.0, oy + 4.0),
+        ];
+        let mut after_click = frame.clone();
+        for (px, py) in points {
+            click(STEVE_UUID, px, py);
             pump(&steve, &world, &mut tick, &mut frames, 3);
-            if let Some(f) = frames.last().cloned() {
-                let now2 = flipped_at(&f);
-                println!("== SCREEN {id} toggle after origin click: {now2:?}");
-                after_click = f;
+            after_click = frames.last().cloned().unwrap_or_default();
+            let now = flipped_at(&after_click);
+            println!("== SCREEN {id} click @ ({px:.0},{py:.0}) -> {now:?} (was {before_text:?})");
+            if now.as_deref().is_some_and(|v| v != before_text) {
+                break;
             }
         }
+        dump(&format!("{id} frame after toggle"), &after_click);
         let (bw2, bh2) = frame_bounds(&after_click);
         // The save button: Cloth Config's is "Save & Quit", and it is only
         // enabled once an entry was edited, so it is clicked after the toggle.
