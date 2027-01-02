@@ -1077,7 +1077,7 @@ mod tests {
         let class = Class::parse(&stub).unwrap();
         let method = class.methods.iter().find(|m| class.pool.utf8(m.name) == Some("bootStrap")).unwrap();
         let code = method.attributes.iter().find(|a| a.name == "Code").unwrap().body;
-        let max_stack = u16::from_be_bytes([code[2], code[3]]);
+        let max_stack = u16::from_be_bytes([code[0], code[1]]);
         let code_len = u32::from_be_bytes([code[4], code[5], code[6], code[7]]) as usize;
         let instructions = &code[8..8 + code_len];
         // ldc_w StubCounter id; invokestatic StubCounter.hit; invokestatic Bootstrap.wrapStreams; return
