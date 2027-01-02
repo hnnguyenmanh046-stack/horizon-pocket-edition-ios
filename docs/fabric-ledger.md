@@ -2340,3 +2340,31 @@ failure too), the real results are:
   with exactly one annotation containing the simulated `Missing ...` line;
   succeeding build returned rc 0; the patcher still applies to the pinned
   `build-zero.sh` and both scripts pass `bash -n`.
+
+### Integrated IPA run 37 GREEN (2027-01-02)
+
+- Fresh integrated run `53273478705` (`e8509e8`) finished **FAILURE** at
+  11:33:07Z: `stage` succeeded, but the `ipa` job's expanded-Java-modules step
+  failed from 10:50:35Z to 11:32:29Z. It predates the `c35b5fb` zipfs
+  correction and the later diagnostics commits, and produced no IPA.
+- The first isolated probe, `53273923833` (`7fa1f10`), also finished **FAILURE**
+  at 09:11:03Z (OpenJDK step 08:44:56–09:10:21Z). The corrected probe
+  `53277030401` (`e51bfd7`) finished **SUCCESS**, including the real
+  `jdk/nio/zipfs/ZipFileSystemProvider.class` assertion.
+- Integrated run **37, `53280302189` (`eaa2f2f`), finished SUCCESS** at
+  12:27:51Z; both `stage` and `ipa` are green in the Actions API. Its expanded
+  Java modules step succeeded from 11:38:20Z to 12:17:40Z and emitted
+  `OPENJDK-RESULT reached-step-done`. MoltenVK verification and bundling then
+  succeeded, as did the no-Mojang-files check.
+- The real-IPA verifier succeeded from 12:26:38Z to 12:26:50Z: it read
+  `CFBundleExecutable` from the packaged `Info.plist`, found the exact freshly
+  built `bridge-built.jar` bytes in that executable, and compared
+  `StubCounter.class`, `FabricBoot.class` and `FabricSoundResources.class`
+  against the source build. The upload step also succeeded. Artifact
+  `HRZ-integrated-WIP-unsigned` is ID `18465127795`, 109,834,507 bytes, with
+  14-day retention. This is build/package evidence, **not** an on-device boot,
+  control, gameplay, RAM or FPS result; steps A–E still require their own work
+  and iPhone XS/XR plus older/newer-iOS coverage.
+- The build again reported that native-mod resolution changed `Cargo.lock`; the
+  run preserved artifact `cargo-lock` (ID `18462414502`). The separate host
+  evidence remains run 62 (`53229709330`), not a substitute for this IPA run.
