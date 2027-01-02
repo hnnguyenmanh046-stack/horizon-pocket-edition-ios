@@ -550,7 +550,7 @@ jobs:
         done
         "$HOSTJDK/bin/jlink" --module-path "$MODULE_PATH" --add-modules "$MODULES" --strip-debug --output "$LINK/image"
         "$HOSTJDK/bin/jimage" list "$LINK/image/lib/modules" > "$LINK/image-contents.txt"
-        for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class' 'sun/nio/fs/ZipFileSystemProvider.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
+        for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class' 'jdk/nio/zipfs/ZipFileSystemProvider.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
         mkdir -p "$GITHUB_WORKSPACE/hrz-generated"
         cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"
         shasum -a 256 "$GITHUB_WORKSPACE/hrz-generated/modules"

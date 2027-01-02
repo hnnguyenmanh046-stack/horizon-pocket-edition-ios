@@ -1879,9 +1879,11 @@ run by design.
   Automatic blocking on public servers is step-7 work, not yet implemented;
   the screen text does not claim otherwise.
 - Device zipfs run: 53139306182 (e785c0d, `jdk.zipfs` in the jlink image)
-  passed its probe and entered the full build. The a78a22d integrated run
-  53142456567 carries zipfs + hand bridge + FabricBoot tolerance + screen
-  notice in one IPA.
+  **was cancelled during the game build; its OpenJDK step never ran** (see the
+  2027-01-02 reconciliation entry below). The a78a22d integrated run 53142456567
+  was cancelled the same way and produced no IPA either; the zipfs + hand bridge
+  + FabricBoot tolerance + screen notice combination has **not** been validated
+  in a completed integrated build.
 
 ### Mission pass results (host run 53144800370, e03ea38)
 
@@ -1947,8 +1949,9 @@ mods.
   config persistence, mod sound playback incl. .ogg from jars, Punchy
   hand feel, NEA/EMF pose on self and others) still needs the physical
   iPhone run; host evidence covers boot/entrypoints/ticks/chat only.
-  Integrated runs in flight: 53139306182 (zipfs), 53140128551 (zipfs +
-  hand bridge), 53142456567 (all of the above at a78a22d; probes green).
+  Integrated runs 53139306182, 53140128551 and 53142456567 were all cancelled
+  before their OpenJDK/IPA steps (see the 2027-01-02 reconciliation entry); none
+  is evidence of a green zipfs or IPA build.
 
 ### Self-implemented this pass (mission authority a-f)
 
@@ -2225,10 +2228,15 @@ failure too), the real results are:
 
 ### Integrated IPA verification hardening (2027-01-02)
 
-- Run 35 (`53260280237`, started from `6f55662`) has a green `stage` job. At
-  07:43 UTC its `ipa` job was still in "Build game with native mods and
-  experimental Java"; it is not a green IPA result and does not include the
-  two workflow commits below.
+- Run 35 (`53260280237`, `6f55662`) **finished FAILURE** at 08:41:11Z: `stage`
+  succeeded, then the `ipa` job's step 22 "Build expanded Java modules (fixture
+  process, not game validated)" failed from 08:01:18Z to 08:40:33Z. MoltenVK,
+  bundling, IPA verification and IPA upload were skipped, so run 35 produced **no
+  IPA**. It predates `ff1c3fb`, `4447b04` and `e8509e8`. Its check-run annotations
+  contain only `OPENJDK-CONFIG` `#define` lines and source bridge/platform notices;
+  they do not establish the compiler/configure root cause. The diagnostics
+  artifact `hrz-openjdk-configure-diagnostics` (ID `18455113730`) still cannot be
+  downloaded from this sandbox (blob EOF).
 - The final-IPA check originally read
   `Payload/HorizonPE.app/horizon-ios-game`. `packaging/ios/project.yml`
   instead copies the Rust executable to `$EXECUTABLE_NAME`, which is
@@ -2241,3 +2249,33 @@ failure too), the real results are:
   output descriptors and exit status. The edited step passes `bash -n` and a
   local trap/exit-status test. A fresh integrated dispatch on `4447b04` or
   later is required before any final-IPA or OpenJDK success claim.
+
+### Integrated IPA: zipfs correction and cancelled-run reconciliation (2027-01-02)
+
+- **zipfs expected-entry correction.** The workflow asserted
+  `sun/nio/fs/ZipFileSystemProvider.class` in the jlinked image. The pinned
+  OpenJDK source (`openjdk/mobile` `c1ed06aa…`) declares
+  `jdk.nio.zipfs.ZipFileSystemProvider` in
+  `src/jdk.zipfs/share/classes/module-info.java`, so the correct jimage entry is
+  `jdk/nio/zipfs/ZipFileSystemProvider.class`. Only that expected string was
+  changed. The pinned iOS Zero patch contains no zipfs/module-filter hunk, and
+  the inspected OpenJDK make files show no zipfs-specific exclusion; no module
+  was removed and no `make/modules/jdk.zipfs` path was invented. This mismatch is
+  source-confirmed but is **not** claimed to be run 35's root cause.
+- **Earlier "zipfs probe green" entries were wrong.** Runs `53139306182`
+  (`e785c0d`), `53140128551` (`de81e59`) and `53142456567` (`a78a22d`) are all
+  `CANCELLED`. Their IPA jobs stopped in "Build game with native mods and
+  experimental Java" (step 12, cancelled by the user at ~13:53Z on 2027-01-01);
+  the expanded-Java-modules step was **skipped**, never passed. No IPA was
+  produced by those runs. The ledger lines at ~1881 and ~1950 that called them
+  probe-green / in-flight are superseded by this entry. The only integrated run
+  that actually passed expanded Java modules remains `53123584308` (`365adb6`),
+  which predates the zipfs addition.
+- Commit `e785c0d` is the change that introduced `jdk.zipfs` **and** the wrong
+  `sun/nio/fs/...` expected entry in the same commit, which explains why the
+  assertion was never exercised by a completed OpenJDK step.
+- Diagnostic routes still owed: isolated probe run `53273923833` (`7fa1f10`)
+  executes the integrated OpenJDK step without the game build and uploads
+  `$RUNNER_TEMP/hrz-openjdk-build.log`; fresh integrated run `53273478705`
+  (`e8509e8`) includes the plist-executable verifier and OpenJDK logging
+  hardening. Neither had a final result at the time of this entry.
