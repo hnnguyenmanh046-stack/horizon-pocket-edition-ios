@@ -692,7 +692,7 @@ jobs:
     - name: Verify the IPA carries the freshly built bridge JAR
       run: |
         python3 - <<'PY'
-        import hashlib, io, zipfile
+        import hashlib, io, plistlib, zipfile
         built = open('bridge-built.jar', 'rb').read()
         with zipfile.ZipFile(io.BytesIO(built)) as jar:
             expected = {n: jar.read(n) for n in (
@@ -701,7 +701,12 @@ jobs:
                 'dev/horizonlab/bridge/StubCounter.class',
             )}
         with zipfile.ZipFile('HorizonPE-iOS-unsigned.ipa') as ipa:
-            binary = ipa.read('Payload/HorizonPE.app/horizon-ios-game')
+            # Xcode replaces the shell executable with the Rust binary under
+            # CFBundleExecutable (HorizonPE), not under Cargo's crate name.
+            info = plistlib.loads(ipa.read('Payload/HorizonPE.app/Info.plist'))
+            executable = info['CFBundleExecutable']
+            binary_path = f'Payload/HorizonPE.app/{executable}'
+            binary = ipa.read(binary_path)
         at = binary.find(built)
         if at < 0:
             raise SystemExit('::error::the IPA binary does not contain the freshly built bridge JAR')
