@@ -417,6 +417,14 @@ jobs:
     - name: Build expanded Java modules (fixture process, not game validated)
       run: |
         set -euo pipefail
+        # Keep the complete build output as well as configure's logs. The Actions
+        # log endpoint is not readable from every development sandbox, so the
+        # failure trap below turns the relevant lines into check-run annotations.
+        # Save the original descriptors: annotations must not be tee'd back into
+        # the log that the trap is reading.
+        exec 9>&1 10>&2
+        exec > >(tee "$RUNNER_TEMP/hrz-openjdk-build.log") 2>&1
+        hrz_tee_pid=$!
         # Build the exact OpenJDK revision and iOS patch matching the published archive.
         export W338_WORK="$RUNNER_TEMP/w338"
         export JOBS="$(sysctl -n hw.ncpu)"
@@ -449,6 +457,11 @@ jobs:
         # Do not mask the original failure code.
         save_openjdk_diagnostics() {
           rc=$?
+          # Close the tee pipe, restore the runner's output, and let tee flush
+          # before reading the log. This also preserves the failing command's rc.
+          exec >&9 2>&10
+          exec 9>&- 10>&-
+          wait "$hrz_tee_pid" 2>/dev/null || true
           if [ "$rc" -ne 0 ]; then
             mkdir -p "$RUNNER_TEMP/hrz-openjdk-diagnostics"
             if [ -d "$W338_WORK/src/openjdk-mobile" ]; then
@@ -470,6 +483,15 @@ jobs:
               echo "::error::OPENJDK-ERROR-LOG $errlog"
               tail -12 "$errlog" | sed 's/^/::error::OPENJDK-ERROR /'
             done
+            if [ -f "$RUNNER_TEMP/hrz-openjdk-build.log" ]; then
+              # Make's own diagnostic is often not in config.log. Preserve both
+              # the matching lines and the tail, without hiding the original rc.
+              grep -E -i 'error|failed|failure|undefined|no rule|cannot|unrecognized|exception' \
+                "$RUNNER_TEMP/hrz-openjdk-build.log" | tail -40 | \
+                sed 's/^/::error::OPENJDK-BUILD /' || true
+              tail -25 "$RUNNER_TEMP/hrz-openjdk-build.log" | \
+                sed 's/^/::error::OPENJDK-TAIL /' || true
+            fi
           fi
           return "$rc"
         }
