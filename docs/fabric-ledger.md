@@ -2222,3 +2222,22 @@ failure too), the real results are:
   annotations from `config-1.log` and `*error*.log` so the real line is readable
   in a check-run annotation. Until that run is green, the integrated IPA is
   **not** claimed green on this pass; host evidence (run 62) is green.
+
+### Integrated IPA verification hardening (2027-01-02)
+
+- Run 35 (`53260280237`, started from `6f55662`) has a green `stage` job. At
+  07:43 UTC its `ipa` job was still in "Build game with native mods and
+  experimental Java"; it is not a green IPA result and does not include the
+  two workflow commits below.
+- The final-IPA check originally read
+  `Payload/HorizonPE.app/horizon-ios-game`. `packaging/ios/project.yml`
+  instead copies the Rust executable to `$EXECUTABLE_NAME`, which is
+  `HorizonPE`. Commit `ff1c3fb` now reads `CFBundleExecutable` from the IPA's
+  `Info.plist` and verifies the bytes in that actual executable. A local
+  synthetic ZIP test of the extracted Python check passed; this is only a
+  check of the verifier, not an IPA or on-device validation.
+- Commit `4447b04` preserves the complete OpenJDK build log and emits its
+  error lines/tail as annotations on failure, while restoring the original
+  output descriptors and exit status. The edited step passes `bash -n` and a
+  local trap/exit-status test. A fresh integrated dispatch on `4447b04` or
+  later is required before any final-IPA or OpenJDK success claim.
