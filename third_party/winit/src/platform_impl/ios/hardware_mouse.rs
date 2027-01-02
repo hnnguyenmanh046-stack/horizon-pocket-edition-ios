@@ -251,16 +251,16 @@ impl Mouse {
                         let _: () = msg_send![&*element, setPressedChangedHandler: &*changed];
                     }
                 }
-                // Horizon PE: the mouse's side buttons (auxiliaryActions,
-                // iOS 16). The first two are the browser's back and forward,
+                // Horizon PE: the mouse's side buttons (auxiliaryButtons,
+                // iOS 14). The first two are the browser's back and forward,
                 // the rest any other button, so every extra button binds in
                 // Options > Key Binds and plays (the keybind system reads Back
                 // and Forward as key.mouse.4 and key.mouse.5 already).
                 let responds: objc2::runtime::Bool =
-                    msg_send![&*input, respondsToSelector: sel!(auxiliaryActions)];
+                    msg_send![&*input, respondsToSelector: sel!(auxiliaryButtons)];
                 if responds.as_bool() {
                     let aux: Option<Retained<NSArray<AnyObject>>> =
-                        objc2::msg_send_id![&*input, auxiliaryActions];
+                        objc2::msg_send_id![&*input, auxiliaryButtons];
                     if let Some(actions) = aux {
                         for (index, element) in actions.iter().enumerate() {
                             let index = index as u32;

@@ -23,8 +23,9 @@ a nil scene pointerLockState reports unsupported. GameController GCMouse handler
 relative movement, captured buttons, and scroll. New mice are attached during redraw requests;
 a disconnection releases buttons only after two consecutive empty-list observations, and the
 first empty observation retains the previous mouse objects so the grace period can actually
-finish. Auxiliary actions share one GLFW button-index mapping between device and window events,
-so buttons after Back/Forward do not alias Left/Right. The app-drawn pointer's stored physical
+finish. The public `GCMouseInput.auxiliaryButtons` array (iOS 14) shares one GLFW button-index
+mapping between device and window events, so buttons after Back/Forward do not alias Left/Right.
+The app-drawn pointer's stored physical
 position is proportionally rescaled when the view bounds change; rotation sends no synthetic
 cursor event. Handler queues remain Apple's documented main-thread default. Captured indirect
 pointer touches are suppressed so one click does not also hit touch controls.

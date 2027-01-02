@@ -15,7 +15,7 @@ pub(crate) fn scroll_delta(first: f32, second: f32) -> (f32, f32) {
     (second, -first)
 }
 
-/// GLFW's zero-based button index for an entry in GCMouseInput.auxiliaryActions.
+/// GLFW's zero-based button index for an entry in GCMouseInput.auxiliaryButtons.
 ///
 /// Auxiliary actions follow left (0), right (1), and middle (2), so array entries zero and one
 /// are Back (3) and Forward (4), and the next entry is button 5—not button 0.
