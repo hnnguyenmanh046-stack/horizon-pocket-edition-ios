@@ -2279,3 +2279,36 @@ failure too), the real results are:
   `$RUNNER_TEMP/hrz-openjdk-build.log`; fresh integrated run `53273478705`
   (`e8509e8`) includes the plist-executable verifier and OpenJDK logging
   hardening. Neither had a final result at the time of this entry.
+
+### Integrated IPA: isolated probe reproduces the OpenJDK failure (2027-01-02)
+
+- Probe run `53273923833` (`7fa1f10`, job/check-run `164980800044`) executed the
+  integrated OpenJDK step **alone** on `macos-15-intel`: checkout and
+  prerequisites succeeded, the step failed after 25m25s
+  (08:44:56–09:10:21Z), overall **FAILURE**, and its log artifact
+  `hrz-openjdk-probe-log` (ID `18455984027`) was uploaded. The failure is
+  therefore inside the OpenJDK step itself, not an interaction with the
+  preceding Rust/game build.
+- Its annotations again contained only `OPENJDK-CONFIG` `#define` lines; the
+  intended `OPENJDK-BUILD` / `OPENJDK-TAIL` reports never appeared, so the make
+  error is still unseen. Both the raw-log endpoint and artifact downloads
+  redirect to `productionresultssa19.blob.core.windows.net`, which this sandbox
+  cannot reach (EOF), so **check-run annotations are the only readable channel**.
+- Diffing the step against the last green revision `365adb6` (run `53123584308`)
+  shows the **only** functional build change is the addition of `jdk.zipfs`
+  (`jdk.zipfs-java` make target plus `jdk.zipfs` in `MODULES`); the cross-clang
+  configure wrapper was already present in that green run. zipfs is therefore
+  the prime suspect, but that remains a hypothesis until the log line is visible.
+- The step's diagnostics were restructured in the following commit: the build
+  now runs in one pipeline (`hrz_build 2>&1 | tee log`, status from
+  `PIPESTATUS[0]`) instead of a background tee with saved descriptors, so the log
+  is complete before the report reads it and no flush race exists. Stage markers
+  are injected into the upstream `build-zero.sh` phases (libffi, configure,
+  native static libs, java modules, static-libs image) and around host
+  tools/jmod/jlink, and the failure report emits one annotation per report with
+  newlines escaped as `%0A` (`OPENJDK-STAGES`, `OPENJDK-BUILD-TAIL`,
+  `OPENJDK-BUILD-ERRORS`, `OPENJDK-CONFIG-TAIL`, `OPENJDK-ERROR-LOG`), so the
+  50-annotation cap cannot truncate the evidence. Verified locally: the patcher
+  applies to the pinned `build-zero.sh`, the patched script and the extracted
+  step pass `bash -n`, the workflow round-trip is byte-identical, and a simulated
+  failing build returned rc 1 with every report emitted.

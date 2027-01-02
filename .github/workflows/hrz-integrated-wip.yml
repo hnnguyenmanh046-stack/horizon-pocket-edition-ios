@@ -416,144 +416,184 @@ jobs:
         brew list autoconf >/dev/null 2>&1 || brew install autoconf
     - name: Build expanded Java modules (fixture process, not game validated)
       run: |
-        set -euo pipefail
-        # Keep the complete build output as well as configure's logs. The Actions
-        # log endpoint is not readable from every development sandbox, so the
-        # failure trap below turns the relevant lines into check-run annotations.
-        # Save the original descriptors: annotations must not be tee'd back into
-        # the log that the trap is reading.
-        exec 9>&1 10>&2
-        exec > >(tee "$RUNNER_TEMP/hrz-openjdk-build.log") 2>&1
-        hrz_tee_pid=$!
-        # Build the exact OpenJDK revision and iOS patch matching the published archive.
-        export W338_WORK="$RUNNER_TEMP/w338"
-        export JOBS="$(sysctl -n hw.ncpu)"
-        mkdir -p "$W338_WORK" upstream
-        cd upstream
-        git init -q
-        git remote add origin https://github.com/st7833232/webhtv.git
-        git sparse-checkout init --cone
-        git sparse-checkout set ios/JarRuntime/build
-        git -c protocol.version=2 fetch --depth=1 origin 5176bdcad26ce1b3ee11b24bf7f56c2952c0330b
-        git checkout -q --detach FETCH_HEAD
-        python3 - <<'PY'
+        set -uo pipefail
+        # Run the whole build in one pipeline so the complete log is on disk before any
+        # diagnosis reads it: no background tee, no saved descriptors, no flush race.
+        # The Actions log endpoint and artifact downloads are not readable from every
+        # development sandbox, so stage markers and the report below become check-run
+        # annotations, which are readable through the API.
+        hrz_stage() { echo "::notice::OPENJDK-STAGE $*"; }
+        hrz_build() {
+          set -e
+          hrz_stage step-start
+          # Build the exact OpenJDK revision and iOS patch matching the published archive.
+          export W338_WORK="$RUNNER_TEMP/w338"
+          export JOBS="$(sysctl -n hw.ncpu)"
+          mkdir -p "$W338_WORK" upstream
+          cd upstream
+          git init -q
+          git remote add origin https://github.com/st7833232/webhtv.git
+          git sparse-checkout init --cone
+          git sparse-checkout set ios/JarRuntime/build
+          git -c protocol.version=2 fetch --depth=1 origin 5176bdcad26ce1b3ee11b24bf7f56c2952c0330b
+          git checkout -q --detach FETCH_HEAD
+          python3 - <<'PY'
         import hashlib,pathlib
         p=pathlib.Path('ios/JarRuntime/build/patches/openjdk-ios-zero.patch')
         assert hashlib.sha256(p.read_bytes()).hexdigest()=='6fdd1fd7e0acd08eca252ef7427a27b5c21cd7f752cf8b5ea236f31d2ce30f1b', 'unexpected iOS patch'
         p=pathlib.Path('ios/JarRuntime/build/build-zero.sh');s=p.read_text()
-        a='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java'
-        b='make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java'
-        assert s.count(a)==1
-        s=s.replace(a,b)
+        def sub(a,b):
+            global s
+            assert s.count(a)==1, 'expected exactly one occurrence of: '+a
+            s=s.replace(a,b)
+        sub('make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java',
+            'make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java')
         # AC_PROG_CC tests the compiler before OpenJDK's --with-extra-cflags
         # are applied. Scope the target clang wrappers to this configure only:
         # host tools and the host OpenJDK must continue using native clang.
-        a='[ -f "build/$CONF/spec.gmk" ] || sh configure'
-        b='[ -f "build/$CONF/spec.gmk" ] || env CC="$W338_CROSS_CLANG" CXX="$W338_CROSS_CLANGXX" sh configure'
-        assert s.count(a)==1
-        p.write_text(s.replace(a,b))
+        sub('[ -f "build/$CONF/spec.gmk" ] || sh configure',
+            '[ -f "build/$CONF/spec.gmk" ] || env CC="$W338_CROSS_CLANG" CXX="$W338_CROSS_CLANGXX" sh configure')
+        # Stage markers, so the report can say which phase died: libffi, configure, the
+        # native static libs, the java modules, or the static-libs image step.
+        sub('"$HERE/build-libffi.sh" "$TARGET"',
+            'echo "::notice::OPENJDK-STAGE libffi-start"\n"$HERE/build-libffi.sh" "$TARGET"\necho "::notice::OPENJDK-STAGE libffi-done"')
+        sub('# java-only targets stay in a separate make call',
+            'echo "::notice::OPENJDK-STAGE configure-done"\n# java-only targets stay in a separate make call')
+        sub('make CONF="$CONF" JOBS="${JOBS:-4}" hotspot-static-libs java.base-static-libs',
+            'echo "::notice::OPENJDK-STAGE native-static-libs-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" hotspot-static-libs java.base-static-libs\necho "::notice::OPENJDK-STAGE native-static-libs-done"')
+        sub('make CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java',
+            'echo "::notice::OPENJDK-STAGE java-modules-start"\nmake CONF="$CONF" JOBS="${JOBS:-4}" java.logging-java jdk.unsupported-java jdk.charsets-java java.sql-java java.xml-java java.transaction.xa-java java.compiler-java jdk.zipfs-java\necho "::notice::OPENJDK-STAGE java-modules-done"')
+        sub('make CONF="$CONF" static-libs-image-only',
+            'echo "::notice::OPENJDK-STAGE static-libs-image-start"\nmake CONF="$CONF" static-libs-image-only\necho "::notice::OPENJDK-STAGE static-libs-image-done"')
+        p.write_text(s)
         PY
-        # Print and preserve configure diagnostics if any subsequent command fails.
-        # Do not mask the original failure code.
-        save_openjdk_diagnostics() {
-          rc=$?
-          # Close the tee pipe, restore the runner's output, and let tee flush
-          # before reading the log. This also preserves the failing command's rc.
-          exec >&9 2>&10
-          exec 9>&- 10>&-
-          wait "$hrz_tee_pid" 2>/dev/null || true
-          if [ "$rc" -ne 0 ]; then
-            mkdir -p "$RUNNER_TEMP/hrz-openjdk-diagnostics"
-            if [ -d "$W338_WORK/src/openjdk-mobile" ]; then
-              find "$W338_WORK/src/openjdk-mobile" -name config.log -type f -print > "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-log-paths.txt"
-              n=0
-              while IFS= read -r log; do
-                n=$((n+1)); cp "$log" "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-$n.log"
-                echo "::group::OpenJDK configure log $log"
-                tail -200 "$log" || true
-                echo '::endgroup::'
-              done < "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-log-paths.txt"
-              # Surfaces the actual make/configure error in a check-run annotation
-              # (full step logs are not readable through the Actions log endpoint).
-              if [ -n "$n" ]; then
-                tail -12 "$RUNNER_TEMP/hrz-openjdk-diagnostics/config-1.log" | sed 's/^/::error::OPENJDK-CONFIG /'
-              fi
-            fi
-            find "$W338_WORK" -name 'make-error.log' -o -name '*error*.log' 2>/dev/null | head -3 | while IFS= read -r errlog; do
-              echo "::error::OPENJDK-ERROR-LOG $errlog"
-              tail -12 "$errlog" | sed 's/^/::error::OPENJDK-ERROR /'
-            done
-            if [ -f "$RUNNER_TEMP/hrz-openjdk-build.log" ]; then
-              # Make's own diagnostic is often not in config.log. Preserve both
-              # the matching lines and the tail, without hiding the original rc.
-              grep -E -i 'error|failed|failure|undefined|no rule|cannot|unrecognized|exception' \
-                "$RUNNER_TEMP/hrz-openjdk-build.log" | tail -40 | \
-                sed 's/^/::error::OPENJDK-BUILD /' || true
-              tail -25 "$RUNNER_TEMP/hrz-openjdk-build.log" | \
-                sed 's/^/::error::OPENJDK-TAIL /' || true
-            fi
-          fi
-          return "$rc"
-        }
-        trap save_openjdk_diagnostics EXIT
-        # Explicitly target the device in configure's early compiler probes. These
-        # wrappers are not put on PATH: native host-tool builds stay x86_64.
-        mkdir -p "$RUNNER_TEMP/hrz-cross-clang"
-        cat > "$RUNNER_TEMP/hrz-cross-clang/clang" <<'HRZ_CC'
+          # Explicitly target the device in configure's early compiler probes. These
+          # wrappers are not put on PATH: native host-tool builds stay x86_64.
+          hrz_stage cross-clang-start
+          mkdir -p "$RUNNER_TEMP/hrz-cross-clang"
+          cat > "$RUNNER_TEMP/hrz-cross-clang/clang" <<'HRZ_CC'
         #!/bin/bash
         exec /usr/bin/xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -isysroot "$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)" "$@"
         HRZ_CC
-        cat > "$RUNNER_TEMP/hrz-cross-clang/clang++" <<'HRZ_CXX'
+          cat > "$RUNNER_TEMP/hrz-cross-clang/clang++" <<'HRZ_CXX'
         #!/bin/bash
         exec /usr/bin/xcrun --sdk iphoneos clang++ -target arm64-apple-ios16.0 -isysroot "$(/usr/bin/xcrun --sdk iphoneos --show-sdk-path)" "$@"
         HRZ_CXX
-        chmod +x "$RUNNER_TEMP/hrz-cross-clang/clang" "$RUNNER_TEMP/hrz-cross-clang/clang++"
-        export W338_CROSS_CLANG="$RUNNER_TEMP/hrz-cross-clang/clang"
-        export W338_CROSS_CLANGXX="$RUNNER_TEMP/hrz-cross-clang/clang++"
-        sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-        printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/hrz-cross-clang/probe.c"
-        "$W338_CROSS_CLANG" -isysroot "$sdk" "$RUNNER_TEMP/hrz-cross-clang/probe.c" -o "$RUNNER_TEMP/hrz-cross-clang/probe"
-        lipo "$RUNNER_TEMP/hrz-cross-clang/probe" -verify_arch arm64
-        # The upstream build script assumes an ARM Mac boot JDK. This job runs on
-        # an Intel Mac: preinstall the pinned x86_64 boot JDK at the script's path.
-        # Keep checksum verification; the cross-compiled *target* remains iOS arm64.
-        case "$(uname -m)" in
-          x86_64)
-            boot="$W338_WORK/boot-jdk/jdk-26.0.2.1+1/Contents/Home"
-            mkdir -p "$W338_WORK/boot-jdk"
-            curl -fL --retry 3 --max-time 300 \
-              'https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/OpenJDK26U-jdk_x64_mac_hotspot_26.0.2.1_1.tar.gz' \
-              -o "$W338_WORK/boot-jdk-x64.tar.gz"
-            printf '%s  %s\n' 'e1b58af4ef2089f6de66bdadd5c77a661adfad8340d5b8e19771a76ab5f02188' "$W338_WORK/boot-jdk-x64.tar.gz" | shasum -a 256 -c -
-            tar -xzf "$W338_WORK/boot-jdk-x64.tar.gz" -C "$W338_WORK/boot-jdk"
-            test -x "$boot/bin/java"
-            "$boot/bin/java" -version
-            ;;
-          arm64) echo 'ARM Mac: upstream script installs its pinned ARM Boot JDK.' ;;
-          *) echo '::error::Unsupported Mac host architecture' >&2; exit 1 ;;
-        esac
-        bash ios/JarRuntime/build/build-zero.sh ios
-        # Host tools must be native macOS: the workflow-wide iOS deployment
-        # target otherwise makes clang emit an iOS executable for the host.
-        env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT bash ios/JarRuntime/build/build-host-tools.sh
-        SRC="$W338_WORK/src/openjdk-mobile"
-        JDK="$SRC/build/ios-aarch64-zero-release"
-        HOSTJDK="$SRC/build/macosx-host/jdk"
-        LINK="$W338_WORK/hrz-jlink"; mkdir -p "$LINK/jmods"
-        PLATFORM="$(sed -n 's/^OPENJDK_MODULE_TARGET_PLATFORM := //p' "$JDK/spec.gmk")"
-        test -n "$PLATFORM"
-        "$HOSTJDK/bin/jmod" create --class-path "$JDK/jdk/modules/java.base" --target-platform "$PLATFORM" "$LINK/jmods/java.base.jmod"
-        MODULES=java.base,java.logging,jdk.unsupported,jdk.charsets,java.sql,java.compiler,java.xml,java.transaction.xa,jdk.zipfs
-        MODULE_PATH="$LINK/jmods"
-        for module in ${MODULES//,/ }; do
-          if [ "$module" != java.base ]; then test -f "$JDK/jdk/modules/$module/module-info.class"; MODULE_PATH+=":$JDK/jdk/modules/$module"; fi
-        done
-        "$HOSTJDK/bin/jlink" --module-path "$MODULE_PATH" --add-modules "$MODULES" --strip-debug --output "$LINK/image"
-        "$HOSTJDK/bin/jimage" list "$LINK/image/lib/modules" > "$LINK/image-contents.txt"
-        for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class' 'jdk/nio/zipfs/ZipFileSystemProvider.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
-        mkdir -p "$GITHUB_WORKSPACE/hrz-generated"
-        cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"
-        shasum -a 256 "$GITHUB_WORKSPACE/hrz-generated/modules"
+          chmod +x "$RUNNER_TEMP/hrz-cross-clang/clang" "$RUNNER_TEMP/hrz-cross-clang/clang++"
+          export W338_CROSS_CLANG="$RUNNER_TEMP/hrz-cross-clang/clang"
+          export W338_CROSS_CLANGXX="$RUNNER_TEMP/hrz-cross-clang/clang++"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/hrz-cross-clang/probe.c"
+          "$W338_CROSS_CLANG" -isysroot "$sdk" "$RUNNER_TEMP/hrz-cross-clang/probe.c" -o "$RUNNER_TEMP/hrz-cross-clang/probe"
+          lipo "$RUNNER_TEMP/hrz-cross-clang/probe" -verify_arch arm64
+          hrz_stage cross-clang-ok
+          # The upstream build script assumes an ARM Mac boot JDK. This job runs on
+          # an Intel Mac: preinstall the pinned x86_64 boot JDK at the script's path.
+          # Keep checksum verification; the cross-compiled *target* remains iOS arm64.
+          case "$(uname -m)" in
+            x86_64)
+              boot="$W338_WORK/boot-jdk/jdk-26.0.2.1+1/Contents/Home"
+              mkdir -p "$W338_WORK/boot-jdk"
+              curl -fL --retry 3 --max-time 300 \
+                'https://github.com/adoptium/temurin26-binaries/releases/download/jdk-26.0.2.1%2B1/OpenJDK26U-jdk_x64_mac_hotspot_26.0.2.1_1.tar.gz' \
+                -o "$W338_WORK/boot-jdk-x64.tar.gz"
+              printf '%s  %s\n' 'e1b58af4ef2089f6de66bdadd5c77a661adfad8340d5b8e19771a76ab5f02188' "$W338_WORK/boot-jdk-x64.tar.gz" | shasum -a 256 -c -
+              tar -xzf "$W338_WORK/boot-jdk-x64.tar.gz" -C "$W338_WORK/boot-jdk"
+              test -x "$boot/bin/java"
+              "$boot/bin/java" -version
+              ;;
+            arm64) echo 'ARM Mac: upstream script installs its pinned ARM Boot JDK.' ;;
+            *) echo '::error::Unsupported Mac host architecture' >&2; exit 1 ;;
+          esac
+          hrz_stage boot-jdk-ok
+          hrz_stage target-build-start
+          bash ios/JarRuntime/build/build-zero.sh ios
+          hrz_stage target-build-done
+          # Host tools must be native macOS: the workflow-wide iOS deployment
+          # target otherwise makes clang emit an iOS executable for the host.
+          hrz_stage host-tools-start
+          env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT bash ios/JarRuntime/build/build-host-tools.sh
+          hrz_stage host-tools-done
+          SRC="$W338_WORK/src/openjdk-mobile"
+          JDK="$SRC/build/ios-aarch64-zero-release"
+          HOSTJDK="$SRC/build/macosx-host/jdk"
+          LINK="$W338_WORK/hrz-jlink"; mkdir -p "$LINK/jmods"
+          PLATFORM="$(sed -n 's/^OPENJDK_MODULE_TARGET_PLATFORM := //p' "$JDK/spec.gmk")"
+          test -n "$PLATFORM"
+          hrz_stage jmod-start
+          "$HOSTJDK/bin/jmod" create --class-path "$JDK/jdk/modules/java.base" --target-platform "$PLATFORM" "$LINK/jmods/java.base.jmod"
+          MODULES=java.base,java.logging,jdk.unsupported,jdk.charsets,java.sql,java.compiler,java.xml,java.transaction.xa,jdk.zipfs
+          MODULE_PATH="$LINK/jmods"
+          for module in ${MODULES//,/ }; do
+            if [ "$module" != java.base ]; then test -f "$JDK/jdk/modules/$module/module-info.class"; MODULE_PATH+=":$JDK/jdk/modules/$module"; fi
+          done
+          hrz_stage jlink-start
+          "$HOSTJDK/bin/jlink" --module-path "$MODULE_PATH" --add-modules "$MODULES" --strip-debug --output "$LINK/image"
+          hrz_stage jlink-done
+          "$HOSTJDK/bin/jimage" list "$LINK/image/lib/modules" > "$LINK/image-contents.txt"
+          for item in 'java/sql/Time.class' 'javax/annotation/processing/Messager.class' 'java/lang/Object.class' 'jdk/nio/zipfs/ZipFileSystemProvider.class'; do grep -F "$item" "$LINK/image-contents.txt" >/dev/null || { echo "Missing $item" >&2; exit 1; }; done
+          hrz_stage image-entries-verified
+          mkdir -p "$GITHUB_WORKSPACE/hrz-generated"
+          cp "$LINK/image/lib/modules" "$GITHUB_WORKSPACE/hrz-generated/modules"
+          shasum -a 256 "$GITHUB_WORKSPACE/hrz-generated/modules"
+          hrz_stage step-done
+        }
+        hrz_build 2>&1 | tee "$RUNNER_TEMP/hrz-openjdk-build.log"
+        rc=${PIPESTATUS[0]}
+        if [ "$rc" -ne 0 ]; then
+          mkdir -p "$RUNNER_TEMP/hrz-openjdk-diagnostics"
+          # One annotation per report, newlines escaped as %0A: the check-run annotation
+          # cap cannot then truncate the evidence, and line order inside a report survives.
+          # Nothing here may mask the build's own exit status.
+          python3 - <<'PY' || true
+        import os,pathlib,re,shutil
+        temp=pathlib.Path(os.environ['RUNNER_TEMP'])
+        work=temp/'w338'
+        diag=temp/'hrz-openjdk-diagnostics'
+        diag.mkdir(parents=True,exist_ok=True)
+        def emit(label,text):
+            text=str(text)[:30000].replace('%','%25').replace('\r','%0D').replace('\n','%0A')
+            print('::error::%s %s'%(label,text))
+        def read(p):
+            try:
+                return p.read_text(encoding='utf-8',errors='replace')
+            except OSError as e:
+                return 'unreadable %s: %s'%(p,e)
+        def clip(lines,n=600):
+            return '\n'.join(l[:n] for l in lines)
+        log=temp/'hrz-openjdk-build.log'
+        lines=read(log).splitlines()
+        stages=[l for l in lines if 'OPENJDK-STAGE' in l]
+        emit('OPENJDK-STAGES',clip(stages[-12:]) or '(no stage marker reached)')
+        emit('OPENJDK-BUILD-TAIL',clip(lines[-100:]) or '(build log empty)')
+        hits=[l for l in lines if re.search(r'error|failed|failure|undefined|no rule|cannot|unrecognized|exception|stop\.|\*\*\*',l,re.I)]
+        emit('OPENJDK-BUILD-ERRORS',clip(hits[-40:]) or '(no matching lines)')
+        build=work/'src/openjdk-mobile/build'
+        configs=sorted(build.rglob('config.log')) if build.is_dir() else []
+        for i,c in enumerate(configs[:4]):
+            try:
+                shutil.copy(c,diag/('config-%d.log'%(i+1)))
+            except OSError:
+                pass
+        if configs:
+            emit('OPENJDK-CONFIG-TAIL',clip(read(configs[0]).splitlines()[-40:]))
+        else:
+            emit('OPENJDK-CONFIG-TAIL','(no config.log found under %s)'%build)
+        found=[]
+        if build.is_dir():
+            for pat in ('*error*.log','make-error.log'):
+                found.extend(sorted(build.rglob(pat)))
+        seen=set()
+        for e in found:
+            if e in seen:
+                continue
+            seen.add(e)
+            if len(seen)>2:
+                break
+            emit('OPENJDK-ERROR-LOG %s'%e,clip(read(e).splitlines()[-40:]))
+        PY
+        fi
+        exit "$rc"
     - name: Preserve OpenJDK configure diagnostics
       if: ${{ failure() }}
       uses: actions/upload-artifact@v4
