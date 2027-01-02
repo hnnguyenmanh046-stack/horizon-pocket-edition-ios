@@ -194,16 +194,12 @@ fn send(uuid: &str, command: &ScreenCommand) {
 }
 
 fn click(uuid: &str, x: f64, y: f64) {
-    click_button(uuid, x, y, 0);
-}
-
-fn click_button(uuid: &str, x: f64, y: f64, button: u8) {
     send(
         uuid,
         &ScreenCommand::Press {
             x,
             y,
-            button,
+            button: 0,
             modifiers: 0,
             double: false,
         },
@@ -213,7 +209,7 @@ fn click_button(uuid: &str, x: f64, y: f64, button: u8) {
         &ScreenCommand::Release {
             x,
             y,
-            button,
+            button: 0,
             modifiers: 0,
         },
     );
@@ -401,22 +397,14 @@ fn mod_settings_screens_open_click_and_persist() {
         // Try several points inside the widget: Cloth Config's boolean button
         // is drawn with a scroll pose, so its hit box can be offset from the
         // text's own origin. Stop as soon as the value flips.
-        let points = [
-            (toggle.cx, toggle.cy, 0u8),
-            (toggle.cx, toggle.cy, 1u8),
-            (ox + 2.0, oy + 4.0, 0u8),
-            (ox + 2.0, oy + 4.0, 1u8),
-            (toggle.cx, oy + 4.0, 1u8),
-            (ox - 8.0, oy + 4.0, 1u8),
-            (ox + 30.0, oy + 4.0, 1u8),
-        ];
+        let points = [(toggle.cx, toggle.cy), (ox + 2.0, oy + 4.0)];
         let mut after_click = frame.clone();
-        for (px, py, button) in points {
-            click_button(STEVE_UUID, px, py, button);
+        for (px, py) in points {
+            click(STEVE_UUID, px, py);
             pump(&steve, &world, &mut tick, &mut frames, 3);
             after_click = frames.last().cloned().unwrap_or_default();
             let now = flipped_at(&after_click);
-            println!("== SCREEN {id} click(b={button}) @ ({px:.0},{py:.0}) -> {now:?} (was {before_text:?})");
+            println!("== SCREEN {id} click @ ({px:.0},{py:.0}) -> {now:?} (was {before_text:?})");
             if now.as_deref().is_some_and(|v| v != before_text) {
                 break;
             }

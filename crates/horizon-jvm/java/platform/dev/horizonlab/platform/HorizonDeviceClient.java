@@ -397,7 +397,7 @@ public final class HorizonDeviceClient {
         mouseX = x;
         mouseY = y;
         HorizonClient.mouseAt(x, y);
-        var event = new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(button, mods));
+        var event = new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(HorizonClient.sdlButton(button), mods));
         try {
             switch (kind) {
                 case "move" -> shown.mouseMoved(x, y);

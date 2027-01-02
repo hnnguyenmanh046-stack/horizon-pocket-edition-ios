@@ -127,7 +127,7 @@ public final class HorizonModuleGui extends Screen {
 
     @Override
     public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean twice) {
-        if (event.button() != 0) return super.mouseClicked(event, twice);
+        if (event.button() != 1) return super.mouseClicked(event, twice);
         int mx = (int) event.x(), my = (int) event.y();
         if (my >= saveY() && my < saveY() + 18 && Math.abs(mx - width / 2) <= 50) {
             if (HorizonModules.store() != null) HorizonModules.store().save();

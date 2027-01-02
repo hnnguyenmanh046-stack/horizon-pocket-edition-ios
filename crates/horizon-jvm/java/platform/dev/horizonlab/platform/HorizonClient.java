@@ -3091,6 +3091,23 @@ public final class HorizonClient {
     }
 
     /**
+     * Horizon sends GLFW's button indices (0 left, 1 right, 2 middle, 3 back, 4 forward),
+     * while Minecraft 26.3's MouseButtonInfo uses SDL button numbers (1 left, 2 middle,
+     * 3 right, 4 back, 5 forward): its Button.mouseClicked compares against SDL_BUTTON_LEFT
+     * (1), so passing 0 through makes every click on a mod's screen miss.
+     */
+    static int sdlButton(int button) {
+        return switch (button) {
+            case 0 -> 1;
+            case 1 -> 3;
+            case 2 -> 2;
+            case 3 -> 4;
+            case 4 -> 5;
+            default -> button;
+        };
+    }
+
+    /**
      * A mouse button of a player's game while playing, as MouseHandler.onButton gets it: the
      * mods' injections there (press: action 1, release: 0), as that player's client.
      */
@@ -3101,7 +3118,7 @@ public final class HorizonClient {
         long window = HorizonScreenEvents.windowHandle(minecraft);
         try {
             as(player, () -> withKeys(player.getUUID(), () -> fireKey(handlers, minecraft.mouseHandler, "onButton", window,
-                    new net.minecraft.client.input.MouseButtonInfo(button, mods), down ? 1 : 0)));
+                    new net.minecraft.client.input.MouseButtonInfo(sdlButton(button), mods), down ? 1 : 0)));
         } catch (Throwable t) {
             Natives.log("Horizon's client: a mouse button failed: " + t);
         }
@@ -4125,7 +4142,7 @@ public final class HorizonClient {
                     mouseAt(x, y);
                     int button = in.has("button") ? in.get("button").getAsInt() : 0;
                     int mods = in.has("mods") ? in.get("mods").getAsInt() : 0;
-                    var event = new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(button, mods));
+                    var event = new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(sdlButton(button), mods));
                     if (kind.equals("press") || kind.equals("release") || kind.equals("scroll")) overlayFrame(id);
                     acting = player;
                     try {
@@ -4384,7 +4401,7 @@ public final class HorizonClient {
         if (moved && (kind.equals("press") || kind.equals("release") || kind.equals("scroll"))) {
             frame(id, (int) x, (int) y);
         }
-        var event = new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(button, mods));
+        var event = new net.minecraft.client.input.MouseButtonEvent(x, y, new net.minecraft.client.input.MouseButtonInfo(sdlButton(button), mods));
         try {
             acting = player;
             as(player, () -> {

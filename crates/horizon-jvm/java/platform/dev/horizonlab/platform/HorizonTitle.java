@@ -333,13 +333,13 @@ public final class HorizonTitle {
                     nativeNavigation = false;
                     rootClickReached = false;
                     rootClickConsumed = false;
-                    mc.mouseHandler.onButton(handle, new MouseButtonInfo(button, modifiers), 1);
+                    mc.mouseHandler.onButton(handle, new MouseButtonInfo(HorizonClient.sdlButton(button), modifiers), 1);
                     taken |= screen != root || (!nativeNavigation && (!rootClickReached || rootClickConsumed));
                     if (taken) takenButtons.add(button);
                 }
                 case "release" -> {
                     int button = in.get("button").getAsInt();
-                    mc.mouseHandler.onButton(handle, new MouseButtonInfo(button, modifiers), 0);
+                    mc.mouseHandler.onButton(handle, new MouseButtonInfo(HorizonClient.sdlButton(button), modifiers), 0);
                     taken |= takenButtons.remove(button);
                 }
                 case "scroll" -> mc.mouseHandler.onScroll(HorizonScreenEvents.windowHandle(mc), in.get("h").getAsDouble(), in.get("v").getAsDouble());
