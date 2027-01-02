@@ -369,9 +369,25 @@ jobs:
       run: |
         set -euo pipefail
         # The std builds from source for wasm32: the pinned toolchain needs its sources.
+        # rustup's component download is a plain HTTPS fetch that GitHub runners occasionally
+        # drop mid-file ("partially downloaded file was kept for resumption, please try
+        # again"). That is a transport flake, not a source problem, so the fetch is retried
+        # up to three times with a pause between attempts; the cargo build itself runs once,
+        # after the sources are in place.
         (
-          rustup component add rust-src
-          rustup target add wasm32-unknown-unknown
+          ok=0
+          for attempt in 1 2 3; do
+            if rustup component add rust-src && rustup target add wasm32-unknown-unknown; then
+              ok=1
+              break
+            fi
+            echo "::warning::wasm-std: rustup could not fetch the toolchain sources (attempt $attempt/3)"
+            sleep 20
+          done
+          if [ "$ok" != 1 ]; then
+            echo '::error::wasm-std: rustup failed to fetch rust-src after 3 attempts'
+            exit 1
+          fi
           cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
         ) 2>&1 | tee "$RUNNER_TEMP/hrz-wasm-std.log"
     - name: Surface wasm std build failure in annotations
