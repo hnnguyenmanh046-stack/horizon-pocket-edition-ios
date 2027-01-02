@@ -2,6 +2,9 @@ name: HRZ OpenJDK diagnostic probe
 run-name: HRZ OpenJDK probe · run ${{ github.run_number }}
 on:
   workflow_dispatch: {}
+  push:
+    paths:
+      - .github/workflows/hrz-openjdk-probe.yml
 permissions:
   contents: read
 env:
