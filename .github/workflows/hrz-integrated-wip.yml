@@ -366,9 +366,17 @@ jobs:
       run: |
         set -euo pipefail
         # The std builds from source for wasm32: the pinned toolchain needs its sources.
-        rustup component add rust-src
-        rustup target add wasm32-unknown-unknown
-        cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
+        (
+          rustup component add rust-src
+          rustup target add wasm32-unknown-unknown
+          cargo run --locked -p cargo-horizon-mod -- wasm-std "$RUNNER_TEMP/horizon-wasm-std.wasm"
+        ) 2>&1 | tee "$RUNNER_TEMP/hrz-wasm-std.log"
+    - name: Surface wasm std build failure in annotations
+      if: failure()
+      run: |
+        tail -n 40 "$RUNNER_TEMP/hrz-wasm-std.log" 2>/dev/null | while IFS= read -r line; do
+          [ -n "$line" ] && echo "::error::wasm-std: ${line:0:400}"
+        done || true
     - name: Keep the lockfile the build resolved
       if: ${{ always() }}
       run: |
