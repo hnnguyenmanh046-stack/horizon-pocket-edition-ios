@@ -87,7 +87,7 @@ fn real_mods_in_a_scripted_session() {
         // module classes live in nested jars (META-INF/jars/*.jar), which a plain
         // classpath entry does not open, so HORIZON_TEST_FACADE_CP may point at a
         // folder holding them unpacked, one jar per module.
-        let mut class_path = vec![fabric_api];
+        let mut class_path = vec![fabric_api.clone()];
         if let Some(dir) = std::env::var_os("HORIZON_TEST_FACADE_CP") {
             let unpacked = horizon_jvm::jars(&PathBuf::from(dir));
             if !unpacked.is_empty() {
