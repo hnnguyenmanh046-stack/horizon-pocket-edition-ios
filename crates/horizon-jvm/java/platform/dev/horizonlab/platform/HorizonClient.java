@@ -15,9 +15,6 @@ public final class HorizonClient {
     private HorizonClient() {}
 
     private static Minecraft minecraft;
-
-    /** The headless client instance, for the Java-bridge module framework. */
-    public static Minecraft minecraft() { return minecraft; }
     private static java.util.concurrent.CompletableFuture<com.mojang.authlib.GameProfile> launcherSkinProfile;
 
     /** The launcher profile's signed textures are resolved independently of UI rendering. */
@@ -639,6 +636,15 @@ public final class HorizonClient {
 
     public static Minecraft minecraft() {
         return minecraft;
+    }
+
+    /** Opens Horizon Modules' own menu for a player (from the Mods page or "modules" input). */
+    public static void openModules(net.minecraft.server.level.ServerPlayer player) {
+        try {
+            as(player, () -> setScreen(new dev.horizonlab.platform.modules.HorizonModuleGui()));
+        } catch (Throwable t) {
+            Natives.log("Horizon Modules: the menu failed: " + t);
+        }
     }
 
     /** Fields set by name, looked up once (entities' snapshots set some for each entity). */

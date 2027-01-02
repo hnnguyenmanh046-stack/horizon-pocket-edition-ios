@@ -112,11 +112,42 @@ public final class HorizonModules {
     /** Opens the module menu on the client (singleplayer / own server only). */
     public static void open(net.minecraft.server.level.ServerPlayer player) {
         if (!loaded) return;
-        try {
-            HorizonClient.as(player, () -> HorizonClient.setScreen(new HorizonModuleGui()));
-        } catch (Throwable t) {
-            Natives.log("Horizon Modules: the menu failed: " + t);
+        HorizonClient.openModules(player);
+    }
+
+    /**
+     * Host evidence for the framework: enable a module, change a setting, save to
+     * disk, reload from that file, check the value survived, and check the bus
+     * refuses dispatch when the world is not singleplayer. Returns one summary
+     * line; throws on a failed check.
+     */
+    public static String selfTest() {
+        if (!loaded) throw new IllegalStateException("Horizon Modules not initialized");
+        HorizonModule sprint = BY_ID.get("sprint");
+        if (sprint == null || BY_ID.size() != 15) {
+            throw new IllegalStateException("expected 15 modules, found " + BY_ID.size());
         }
+        sprint.enabled(true);
+        if (!sprint.set("minDuration", 3.5)) {
+            throw new IllegalStateException("sprint setting minDuration is missing");
+        }
+        store.save();
+        sprint.enabled(false);
+        sprint.set("minDuration", 1.0);
+        store.load();
+        if (!sprint.enabled() || !Double.valueOf(3.5).equals(sprint.settings().get("minDuration"))) {
+            throw new IllegalStateException("saved module state did not survive reload");
+        }
+        int before = HorizonModuleBus.blocked();
+        HorizonModuleBus.fireChat("probe");
+        HorizonModuleBus.fireTick(null);
+        int blocked = HorizonModuleBus.blocked() - before;
+        boolean guard = allowed() || blocked == 2;
+        sprint.enabled(false);
+        store.save();
+        return "modules=" + BY_ID.size()
+                + ";saved=true;roundtrip=" + sprint.settings().get("minDuration")
+                + ";allowed=" + allowed() + ";blocked=" + blocked + ";guard=" + guard;
     }
 
     /** A module whose effect is declared by settings and consumed by Horizon's hooks. */

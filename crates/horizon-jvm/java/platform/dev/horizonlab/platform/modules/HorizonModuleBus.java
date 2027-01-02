@@ -16,14 +16,18 @@ public final class HorizonModuleBus {
 
     private static final List<TickListener> TICKS = new CopyOnWriteArrayList<>();
     private static final List<ChatListener> CHATS = new CopyOnWriteArrayList<>();
+    private static volatile int blocked;
 
     private HorizonModuleBus() {}
+
+    /** Dispatches refused by the singleplayer/own-server guard, for diagnostics. */
+    public static int blocked() { return blocked; }
 
     public static void onTick(TickListener listener) { TICKS.add(listener); }
     public static void onChat(ChatListener listener) { CHATS.add(listener); }
 
     public static void fireTick(net.minecraft.server.level.ServerPlayer player) {
-        if (!HorizonModules.allowed()) return;
+        if (!HorizonModules.allowed()) { blocked++; return; }
         for (TickListener listener : TICKS) {
             try { listener.tick(player); }
             catch (Throwable t) { failed("tick", t); }
@@ -31,7 +35,7 @@ public final class HorizonModuleBus {
     }
 
     public static void fireChat(String message) {
-        if (!HorizonModules.allowed() || message == null) return;
+        if (!HorizonModules.allowed() || message == null) { if (message != null) blocked++; return; }
         for (ChatListener listener : CHATS) {
             try { listener.chat(message); }
             catch (Throwable t) { failed("chat", t); }

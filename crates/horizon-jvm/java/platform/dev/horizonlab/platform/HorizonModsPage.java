@@ -3,7 +3,6 @@ package dev.horizonlab.platform;
 import dev.horizonlab.platform.modules.HorizonModuleGui;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 /**
@@ -11,9 +10,8 @@ import net.minecraft.network.chat.Component;
  * list, without Mod Menu's own screen: the buttons open the same factories Mod Menu
  * would). It is also the parent every settings screen is made over: a mod's screen
  * goes back to it on Done, and it shows again. The list scrolls with its own
- * up/down buttons (no scrolling widget needed), and a "Horizon Modules" row opens
- * the Java bridge's own module menu. The chat {@code /modconfig} still opens any
- * of the mods' settings screens directly.
+ * up/down buttons, and a "Horizon Modules" row opens the Java bridge's own module
+ * menu. The chat {@code /modconfig} still opens any of the mods' settings screens.
  */
 public final class HorizonModsPage extends net.minecraft.client.gui.screens.Screen {
     private int offset;
@@ -27,28 +25,6 @@ public final class HorizonModsPage extends net.minecraft.client.gui.screens.Scre
     }
 
     private int rows() { return Math.max(1, (height - 70) / 22); }
-
-    private void drawList(GuiGraphicsExtractor g) {
-        List<String> ids = ids();
-        int top = 30;
-        for (int i = 0; i < rows(); i++) {
-            int index = offset + i;
-            if (index >= ids.size()) break;
-            String id = ids.get(index);
-            String name = net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer(id)
-                    .map(c -> c.getMetadata().getName()).orElse(id);
-            int y = top + i * 22;
-            g.fill(width / 2 - 100, y, width / 2 + 100, y + 20, 0xFF26344A);
-        }
-    }
-
-    @Override
-    public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        drawList(g);
-    }
-
-    @Override
-    public void extractLabels(GuiGraphicsExtractor g, int mouseX, int mouseY) {}
 
     @Override
     protected void init() {

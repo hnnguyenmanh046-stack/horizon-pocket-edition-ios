@@ -50,7 +50,12 @@ public final class HorizonModuleGui extends Screen {
     private int saveY() { return height - 24; }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        background(graphics);
+        labels(graphics);
+    }
+
+    private void background(GuiGraphicsExtractor graphics) {
         graphics.fill(0, 0, width, height, 0xE810141C);
         graphics.fill(0, 0, width, HEADER, 0xFF1B2738);
         graphics.fill(0, HEADER, width, HEADER + TABS, 0xFF141D2A);
@@ -78,8 +83,7 @@ public final class HorizonModuleGui extends Screen {
         graphics.fill(width / 2 - 50, saveY(), width / 2 + 50, saveY() + 18, 0xFF3B6EA5);
     }
 
-    @Override
-    public void extractLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+    private void labels(GuiGraphicsExtractor graphics) {
         var client = HorizonClient.minecraft();
         var font = client != null ? client.font : null;
         if (font == null) return;
@@ -122,9 +126,9 @@ public final class HorizonModuleGui extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (button != 0) return super.mouseClicked(mouseX, mouseY, button);
-        int mx = (int) mouseX, my = (int) mouseY;
+    public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent event, boolean twice) {
+        if (event.button() != 0) return super.mouseClicked(event, twice);
+        int mx = (int) event.x(), my = (int) event.y();
         if (my >= saveY() && my < saveY() + 18 && Math.abs(mx - width / 2) <= 50) {
             if (HorizonModules.store() != null) HorizonModules.store().save();
             HorizonClient.setScreen(null);
@@ -174,12 +178,12 @@ public final class HorizonModuleGui extends Screen {
     }
 
     @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == 256) { // Escape
+    public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
+        if (event.key() == 256) { // Escape
             if (HorizonModules.store() != null) HorizonModules.store().save();
             HorizonClient.setScreen(null);
             return true;
         }
-        return super.keyPressed(keyCode, scanCode, modifiers);
+        return super.keyPressed(event);
     }
 }
