@@ -32,9 +32,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Bumped whenever the stubs change, so cached facades are rebuilt. Format 2 added the
-/// StubCounter call; bump again when `StubCounter.java` changes (the cached facade carries
-/// its class bytes).
-pub const FORMAT: u32 = 2;
+/// StubCounter call; format 3 restored `Bootstrap.bootStrap`'s `wrapStreams` invoke anchor
+/// so Fabric API's `BootstrapMixin` applies; bump again when `StubCounter.java` changes
+/// (the cached facade carries its class bytes).
+pub const FORMAT: u32 = 3;
 
 /// The facade of this checkout's prepared game jars (`.local/minecraft/<version>/jars/`, made
 /// by `horizon-prepare --prepare` from the player's own copy of the game), built once and kept
@@ -382,7 +383,52 @@ impl<'a> PoolBuilder<'a> {
         };
         (string, methodref)
     }
+
+    /// A `Methodref` to `(owner, name, descriptor)`, reusing the pool's existing entries.
+    fn method_ref(&mut self, owner: &str, name: &str, descriptor: &str) -> u16 {
+        let owner = self.class(owner);
+        let name = self.utf8(name);
+        let descriptor = self.utf8(descriptor);
+        let nat = match self.nats.get(&(name, descriptor)) {
+            Some(i) => *i,
+            None => {
+                let index = self.next;
+                self.next += 1;
+                self.bytes.push(12);
+                self.bytes.extend_from_slice(&name.to_be_bytes());
+                self.bytes.extend_from_slice(&descriptor.to_be_bytes());
+                self.nats.insert((name, descriptor), index);
+                index
+            }
+        };
+        match self.members.get(&(owner, nat)) {
+            Some(i) => *i,
+            None => {
+                let index = self.next;
+                self.next += 1;
+                self.bytes.push(10);
+                self.bytes.extend_from_slice(&owner.to_be_bytes());
+                self.bytes.extend_from_slice(&nat.to_be_bytes());
+                self.members.insert((owner, nat), index);
+                index
+            }
+        }
+    }
 }
+
+/// Fabric API's `fabric-registry-sync-v0` `BootstrapMixin` injects at
+/// `INVOKE` of `Lnet/minecraft/server/Bootstrap;wrapStreams()V` inside
+/// `Bootstrap.bootStrap()`. A straight-line stub has no such instruction, so
+/// Mixin reports `(0/1) succeeded` and the real Fabric API cannot load on the
+/// facade. Keep the zero-argument static call in the stub body: `wrapStreams`
+/// is itself a stub (no side effects), while the instruction the mixin targets
+/// exists again. This preserves the mixin rather than disabling it.
+const BOOTSTRAP_INVOKE_ANCHOR: (&str, &str, &str, &str) = (
+    "net/minecraft/server/Bootstrap",
+    "bootStrap",
+    "net/minecraft/server/Bootstrap",
+    "wrapStreams()V",
+);
 
 /// The bytecode reporting one stub call: `ldc_w id; invokestatic StubCounter.hit`.
 fn counter_call(code: &mut Vec<u8>, string: u16, methodref: u16) {
@@ -420,6 +466,20 @@ fn stub_class_counted(bytes: &[u8], counting: bool) -> Result<(Vec<u8>, usize, u
         && (class.pool.entries.len() as u32 + 2 * coded.len() as u32 + 8) <= u16::MAX as u32;
     let mut builder = PoolBuilder::new(&class.pool);
     let mut refs: HashMap<usize, (u16, u16)> = HashMap::new();
+    let mut anchors: HashMap<usize, u16> = HashMap::new();
+    if this_name == BOOTSTRAP_INVOKE_ANCHOR.0 {
+        for &i in &coded {
+            let method = &class.methods[i];
+            if class.pool.utf8(method.name) == Some(BOOTSTRAP_INVOKE_ANCHOR.1) {
+                let (owner, name_and_desc) = (
+                    BOOTSTRAP_INVOKE_ANCHOR.2,
+                    BOOTSTRAP_INVOKE_ANCHOR.3,
+                );
+                let (name, descriptor) = name_and_desc.split_once('(').unwrap_or((name_and_desc, "()V"));
+                anchors.insert(i, builder.method_ref(owner, name, descriptor));
+            }
+        }
+    }
     if counting {
         for &i in &coded {
             let method = &class.methods[i];
@@ -460,11 +520,12 @@ fn stub_class_counted(bytes: &[u8], counting: bool) -> Result<(Vec<u8>, usize, u
                 let descriptor = class.pool.utf8(method.descriptor).unwrap_or_default();
                 let is_static = method.access & ACC_STATIC != 0;
                 let counter = refs.get(&index).copied();
+                let anchor = anchors.get(&index).copied();
                 let body = if name == "<init>" {
                     let call = delegate_call(&class.pool, attribute.body, this_name, super_name)?;
                     constructor_stub(descriptor, call, counter)?
                 } else {
-                    method_stub(descriptor, is_static, counter)?
+                    method_stub(descriptor, is_static, counter, anchor)?
                 };
                 if counter.is_some() {
                     counted += 1;
@@ -574,11 +635,16 @@ fn method_stub(
     descriptor: &str,
     is_static: bool,
     counter: Option<(u16, u16)>,
+    anchor: Option<u16>,
 ) -> Result<Vec<u8>, String> {
     let (params, ret) = signature(descriptor)?;
     let mut code = Vec::new();
     if let Some((string, methodref)) = counter {
         counter_call(&mut code, string, methodref);
+    }
+    if let Some(methodref) = anchor {
+        code.push(0xb8); // invokestatic
+        code.extend_from_slice(&methodref.to_be_bytes());
     }
     if ret != b'V' {
         code.push(default_push(ret));
@@ -960,5 +1026,87 @@ mod tests {
         assert_eq!(instruction_length(&code, 1).unwrap(), 3 + 20);
         assert_eq!(instruction_length(&[0xc4, 0x84, 0, 1, 0, 1], 0).unwrap(), 6);
         assert_eq!(instruction_length(&[0xc4, 0x15, 0, 1], 0).unwrap(), 4);
+    }
+
+    /// A minimal class with one static void method whose body is just `return`.
+    fn tiny_class(this: &str, method: &str) -> Vec<u8> {
+        fn push_utf8(pool: &mut Vec<u8>, count: &mut u16, text: &str) -> u16 {
+            let index = *count;
+            *count += 1;
+            pool.push(1);
+            pool.extend_from_slice(&(text.len() as u16).to_be_bytes());
+            pool.extend_from_slice(text.as_bytes());
+            index
+        }
+        fn push_class(pool: &mut Vec<u8>, count: &mut u16, name_index: u16) -> u16 {
+            let index = *count;
+            *count += 1;
+            pool.push(7);
+            pool.extend_from_slice(&name_index.to_be_bytes());
+            index
+        }
+        let mut pool: Vec<u8> = Vec::new();
+        let mut count = 1u16;
+        let code_name = push_utf8(&mut pool, &mut count, "Code");
+        let this_index = push_utf8(&mut pool, &mut count, this);
+        let class_index = push_class(&mut pool, &mut count, this_index);
+        let object = push_utf8(&mut pool, &mut count, "java/lang/Object");
+        let object_class = push_class(&mut pool, &mut count, object);
+        let name_index = push_utf8(&mut pool, &mut count, method);
+        let desc_index = push_utf8(&mut pool, &mut count, "()V");
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 0]);
+        out.extend_from_slice(&count.to_be_bytes());
+        out.extend_from_slice(&pool);
+        out.extend_from_slice(&[0x00, 0x21]); // public super
+        out.extend_from_slice(&class_index.to_be_bytes());
+        out.extend_from_slice(&object_class.to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0]); // no interfaces, no fields
+        out.extend_from_slice(&[0, 1]); // one method
+        out.extend_from_slice(&[0x00, 0x09]); // public static
+        out.extend_from_slice(&name_index.to_be_bytes());
+        out.extend_from_slice(&desc_index.to_be_bytes());
+        out.extend_from_slice(&[0, 1]); // one attribute
+        out.extend_from_slice(&code_name.to_be_bytes());
+        let body = [0u8, 1, 0, 1, 0, 0, 0, 1, 0xb1, 0, 0, 0, 0];
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&[0, 0]); // no class attributes
+        out
+    }
+
+    #[test]
+    fn bootstrap_stub_keeps_the_wrap_streams_invoke_for_fabric_api_mixin() {
+        let bytes = tiny_class("net/minecraft/server/Bootstrap", "bootStrap");
+        let (stub, stubbed, counted) = stub_class_counted(&bytes, true).unwrap();
+        assert_eq!((stubbed, counted), (1, 1));
+        let class = Class::parse(&stub).unwrap();
+        let method = class.methods.iter().find(|m| class.pool.utf8(m.name) == Some("bootStrap")).unwrap();
+        let code = method.attributes.iter().find(|a| a.name == "Code").unwrap().body;
+        let max_stack = u16::from_be_bytes([code[2], code[3]]);
+        let code_len = u32::from_be_bytes([code[4], code[5], code[6], code[7]]) as usize;
+        let instructions = &code[8..8 + code_len];
+        // ldc_w StubCounter id; invokestatic StubCounter.hit; invokestatic Bootstrap.wrapStreams; return
+        assert_eq!(instructions[0], 0x13);
+        assert_eq!(instructions[3], 0xb8);
+        assert_eq!(instructions[6], 0xb8);
+        let ref_index = u16::from_be_bytes([instructions[7], instructions[8]]);
+        assert_eq!(class.pool.member(ref_index), Some(("net/minecraft/server/Bootstrap", "wrapStreams", "()V")));
+        assert_eq!(instructions[9], 0xb1);
+        assert!(max_stack >= 1);
+    }
+
+    #[test]
+    fn other_classes_have_no_extra_invoke_anchor() {
+        let bytes = tiny_class("net/minecraft/SharedConstants", "tryDetectVersion");
+        let (stub, _, _) = stub_class_counted(&bytes, true).unwrap();
+        let class = Class::parse(&stub).unwrap();
+        let method = &class.methods[0];
+        let code = method.attributes.iter().find(|a| a.name == "Code").unwrap().body;
+        let code_len = u32::from_be_bytes([code[4], code[5], code[6], code[7]]) as usize;
+        let instructions = &code[8..8 + code_len];
+        assert_eq!(instructions[0], 0x13);
+        assert_eq!(instructions[3], 0xb8);
+        assert_eq!(instructions[6], 0xb1);
     }
 }

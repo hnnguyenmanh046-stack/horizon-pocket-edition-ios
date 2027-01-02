@@ -256,8 +256,11 @@ jobs:
         printf 'dev.horizonlab.bridge.fabric.HorizonGameProvider\n' > "$RUNNER_TEMP/bridge-classes/META-INF/services/net.fabricmc.loader.impl.game.GameProvider"
         (cd "$RUNNER_TEMP/bridge-classes" && "$JAVA_HOME/bin/jar" cf "$GITHUB_WORKSPACE/bridge-built.jar" .)
         "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'dev/horizonlab/bridge/StubCounter.class'
+        "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'dev/horizonlab/bridge/fabric/FabricBoot.class'
+        "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'dev/horizonlab/bridge/fabric/FabricSoundResources.class'
         "$JAVA_HOME/bin/jar" tf bridge-built.jar | grep -qx 'META-INF/services/net.fabricmc.loader.impl.game.GameProvider'
-        echo '::notice::bridge JAR built from this tree (with StubCounter)'
+        shasum -a 256 bridge-built.jar
+        echo '::notice::bridge JAR built from this tree (with StubCounter, FabricBoot, FabricSoundResources)'
     - uses: actions/cache@v4
       with:
         path: .local/ios-cache/minecraft
@@ -660,6 +663,29 @@ jobs:
         if bad:
             raise SystemExit(f'::error::the .ipa carries game files: {bad[:5]}')
         print(f'{len(names)} entries, none of them Mojang files')
+        PY
+    - name: Verify the IPA carries the freshly built bridge JAR
+      run: |
+        python3 - <<'PY'
+        import hashlib, io, zipfile
+        built = open('bridge-built.jar', 'rb').read()
+        with zipfile.ZipFile(io.BytesIO(built)) as jar:
+            expected = {n: jar.read(n) for n in (
+                'dev/horizonlab/bridge/fabric/FabricBoot.class',
+                'dev/horizonlab/bridge/fabric/FabricSoundResources.class',
+                'dev/horizonlab/bridge/StubCounter.class',
+            )}
+        with zipfile.ZipFile('HorizonPE-iOS-unsigned.ipa') as ipa:
+            binary = ipa.read('Payload/HorizonPE.app/horizon-ios-game')
+        at = binary.find(built)
+        if at < 0:
+            raise SystemExit('::error::the IPA binary does not contain the freshly built bridge JAR')
+        with zipfile.ZipFile(io.BytesIO(binary[at:at + len(built)])) as jar:
+            for name, want in expected.items():
+                got = jar.read(name)
+                assert got == want, f'{name} in IPA differs from the freshly built bridge JAR'
+        print(f'IPA verified: bridge-built.jar sha256={hashlib.sha256(built).hexdigest()} '
+              f'embedded at offset {at}; FabricBoot.class and FabricSoundResources.class match source build')
         PY
     - name: Upload unsigned integrated WIP IPA
       uses: actions/upload-artifact@v4
