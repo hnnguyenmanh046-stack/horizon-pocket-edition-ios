@@ -15,6 +15,9 @@ public final class HorizonClient {
     private HorizonClient() {}
 
     private static Minecraft minecraft;
+
+    /** The headless client instance, for the Java-bridge module framework. */
+    public static Minecraft minecraft() { return minecraft; }
     private static java.util.concurrent.CompletableFuture<com.mojang.authlib.GameProfile> launcherSkinProfile;
 
     /** The launcher profile's signed textures are resolved independently of UI rendering. */
@@ -59,6 +62,7 @@ public final class HorizonClient {
         minecraft = mc;
         File dir = new File(gameDir);
         set(Minecraft.class, mc, "gameDirectory", dir);
+        dev.horizonlab.platform.modules.HorizonModules.init(dir.toPath());
         // Running (isRunning): mods' own threads loop while it is (Xaero's World Map's MapRunner).
         set(Minecraft.class, mc, "running", true);
         // What Minecraft's constructor sets before Fabric's client entrypoints run, which
@@ -2961,6 +2965,9 @@ public final class HorizonClient {
         }
         HorizonServer.fireEach("ClientTickEvents.END_CLIENT_TICK",
                 net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK, l -> l.onEndTick(minecraft));
+        // Horizon Modules' own event bus (singleplayer / own server only, see HorizonModules.allowed).
+        dev.horizonlab.platform.modules.HorizonModules.tick(
+                local != null ? HorizonClient.serverPlayer(local) : null);
     }
 
     // ---- Mods' key bindings ---------------------------------------------------------------------
@@ -4305,6 +4312,13 @@ public final class HorizonClient {
                 Natives.log("Horizon's client: the Mods page failed: " + t);
                 HorizonFailures.report("opening the Mods page", t);
             }
+            return;
+        }
+        // Horizon Modules' own menu (from the Mods page or the "modules" screen input).
+        if (kind.equals("modules")) {
+            var player = HorizonServer.player(id);
+            if (player == null) return;
+            dev.horizonlab.platform.modules.HorizonModules.open(player);
             return;
         }
         // A mod's settings screen, from the player's Mods page (as /modconfig opens it).
