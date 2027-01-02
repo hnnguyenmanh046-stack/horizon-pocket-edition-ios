@@ -109,6 +109,7 @@ jobs:
       id: fetch
       env:
         MODS: ${{ inputs.only == 'screens' && 'appleskin,modmenu,cloth-config' || inputs.mods }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         python3 - <<'PY'
@@ -162,9 +163,13 @@ jobs:
             if entry["state"] != "fetched" and slug in GITHUB_RELEASES:
                 repo, tag = GITHUB_RELEASES[slug]
                 try:
+                    headers = {"User-Agent": "horizon-jvm-host-tests (github actions)",
+                               "Accept": "application/vnd.github+json"}
+                    if os.environ.get("GH_TOKEN"):
+                        headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]
                     req = urllib.request.Request(
                         f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
-                        headers={"User-Agent": "horizon-jvm-host-tests (github actions)", "Accept": "application/vnd.github+json"},
+                        headers=headers,
                     )
                     rel = json.loads(urllib.request.urlopen(req, timeout=60).read())
                     asset = rel["assets"][0]
@@ -350,7 +355,7 @@ jobs:
         # Verdict lines first: the toggle/dump lines can exceed the cap before
         # the failure reasons at the end are reached.
         key = [l for l in screen_lines if any(k in l for k in
-               ("FAILED", "persisted", "changed by Done", "Mods page", "Err", "error"))]
+               ("FAILED", "persisted", "changed by Done", "Mods page", "Err", "error", "toggle rects", "click @"))]
         rest = [l for l in screen_lines if l not in key]
         text_lines = [l.strip() for l in out.splitlines() if l.startswith("==   text")][:80]
         joined = " | ".join(key + rest + text_lines)
