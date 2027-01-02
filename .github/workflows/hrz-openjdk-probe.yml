@@ -1,0 +1,51 @@
+name: HRZ OpenJDK diagnostic probe
+run-name: HRZ OpenJDK probe · run ${{ github.run_number }}
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+env:
+  IPHONEOS_DEPLOYMENT_TARGET: '16.0'
+  CARGO_TERM_COLOR: never
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install runtime prerequisites
+        run: |
+          set -euo pipefail
+          brew list autoconf >/dev/null 2>&1 || brew install autoconf
+      - name: Run the integrated OpenJDK step without the game build
+        run: |
+          set -euo pipefail
+          # Execute the exact step from the integrated workflow. This isolates
+          # its failure from the roughly one-hour Rust/game build.
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path('.github/workflows/hrz-integrated-wip.yml').read_text(encoding='utf-8')
+          start = source.index('    - name: Build expanded Java modules (fixture process, not game validated)')
+          end = source.index('    - name: Preserve OpenJDK configure diagnostics', start)
+          block = source[start:end]
+          script = block.split('      run: |\n', 1)[1]
+          script = '\n'.join(
+              line[8:] if line.startswith('        ') else line
+              for line in script.splitlines()
+          ) + '\n'
+          Path(__import__('os').environ['RUNNER_TEMP'], 'hrz-openjdk-step.sh').write_text(script, encoding='utf-8')
+          PY
+          bash "$RUNNER_TEMP/hrz-openjdk-step.sh"
+      - name: Preserve the probe log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hrz-openjdk-probe-log
+          path: |
+            ${{ runner.temp }}/hrz-openjdk-build.log
+            ${{ runner.temp }}/hrz-openjdk-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
