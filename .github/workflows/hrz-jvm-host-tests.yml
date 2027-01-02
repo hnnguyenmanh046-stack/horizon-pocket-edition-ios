@@ -80,6 +80,9 @@ jobs:
         probe 'net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState' "Hand|Height|Bob|Rot|Scoping|swap|Duration|charge|Remaining"
         probe net.minecraft.client.gui.screens.Screen "extract|render|mouseClicked|keyPressed|clearWidgets|init"
         probe net.minecraft.client.input.MouseButtonEvent "public"
+        probe net.minecraft.client.input.MouseButtonInfo "public"
+        echo "::warning::PROBE InputConstants :: $("$JAVA_HOME/bin/javap" -constants -cp "$JAR" net.minecraft.client.InputConstants 2>&1 | grep -i "MOUSE_BUTTON" | paste -sd'|' - || true)"
+        echo "::warning::PROBE Button.mouseClicked :: $("$JAVA_HOME/bin/javap" -c -p -cp "$JAR" net.minecraft.client.gui.components.Button 2>&1 | grep -A12 "mouseClicked(net.minecraft.client.input.MouseButtonEvent" | paste -sd'|' - || true)"
         probe net.minecraft.client.input.KeyEvent "public"
         probe net.minecraft.client.gui.GuiGraphicsExtractor "fill|text|extract"
         true

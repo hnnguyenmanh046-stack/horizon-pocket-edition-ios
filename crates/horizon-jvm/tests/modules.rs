@@ -51,7 +51,7 @@ fn horizon_modules_persist_and_guard() {
             .l()?;
         let text = jni::objects::JString::from(value);
         Ok(env.get_string(&text)?.into())
-    }).unwrap_or_else(|e| panic!("HorizonModules.selfTest failed: {}", horizon_jvm::describe(&mut env, e)));
+    }).unwrap_or_else(|e| panic!("HorizonModules.selfTest failed: {e:?}"));
     println!("== MODULES-RESULT {result}");
     assert!(result.contains("modules=15"), "{result}");
     assert!(result.contains("saved=true;roundtrip=3.5"), "{result}");
