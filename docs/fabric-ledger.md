@@ -2368,3 +2368,51 @@ failure too), the real results are:
 - The build again reported that native-mod resolution changed `Cargo.lock`; the
   run preserved artifact `cargo-lock` (ID `18462414502`). The separate host
   evidence remains run 62 (`53229709330`), not a substitute for this IPA run.
+
+### Device Fabric logs: ETF metadata and JavaBeans gap (2027-01-02)
+
+- The user-supplied iPhone logs contain several distinct outcomes, not one
+  crash. Earlier boots fail with `ProviderNotFoundException: Provider "jar" not
+  found`. A later boot gets past that and reports
+  `NoClassDefFoundError: java/beans/PropertyChangeEvent`. The same logs reject
+  `entity_texture_features-7.2.11-26.3-fabric.jar` because strict JSON parsing
+  finds a control character in `fabric.mod.json` at line 7 column 0. The latest
+  attempt then refuses to start with `File exists (os error 17)` from the
+  intentional `HRZFabricStartupPending` crash-loop guard. That marker is cleared
+  by an explicit Fabric switch-on; it must not be deleted automatically merely
+  to hide the warning. Leaving experimental Fabric off remains the plain-game
+  workaround while a fixed IPA is built.
+- The device JAR itself was not attached, so its bytes and SHA-256 are not
+  independently verified. Its recorded 830,537-byte size equals the release
+  metadata for the same ETF 7.2.11/26.3 filename, which means size alone does
+  not establish truncation. A separate public report
+  (`lopleec/VSCode-minecraft-workbench#25`) documents raw, unescaped newlines in
+  ETF 7.2.9–7.2.11 `fabric.mod.json` descriptions: strict parsers reject them,
+  while Fabric Loader's lenient Gson accepts them. This matches the device
+  error and the existing `renderers.rs` comment that Fabric accepts raw line
+  breaks. It is evidence for a parser-compatibility bug, not proof that every
+  copied JAR is intact.
+- Commit `9172b81` normalizes raw CR/LF/tab to spaces before `modload::read_meta`
+  uses strict `serde_json`; other control bytes and all other malformed JSON
+  remain rejected. Its unit test constructs the ETF-shaped raw CR/LF/tab
+  metadata, checks the id/version/client entrypoint, and verifies that U+0001 is
+  still rejected. This is a synthetic regression test, not a test of the user's
+  actual JAR.
+- Fabric Loader's own `Log4jLogHandler.java` (source revision `cb9523b`) imports
+  both `java.beans.PropertyChangeEvent` and `PropertyChangeListener`. The pinned
+  OpenJDK source places `java.beans` in `java.desktop`, which requires
+  `java.prefs`, `java.datatransfer` and `java.xml`. The integrated workflow now
+  builds/links `java.desktop`, `java.prefs` and `java.datatransfer` and asserts
+  `java/beans/PropertyChangeEvent.class` in the jimage. No Fabric or OpenJDK
+  source was copied into Horizon.
+- Host run `53299732784` (`9172b81`) finished **SUCCESS** at 12:56:59Z: the new
+  unit test and facade/fixture tests passed; all 18 default real-mod matrix rows
+  started with zero failures; screens, modules, facade-demand and BootstrapMixin
+  evidence stayed green. ETF is **not** one of those 18 default rows (EMF is a
+  different mod), so this run does not claim an actual ETF boot.
+- Isolated OpenJDK probe `53299732656` (`9172b81`) finished **SUCCESS** at
+  13:28:31Z. Its expanded-module step ran 12:50:31–13:27:58Z and emitted
+  `OPENJDK-RESULT reached-step-done`, including the new desktop/prefs/
+  datatransfer modules and the JavaBeans class assertion. Integrated run
+  `53303960563` was dispatched at 13:29:04Z on the same commit; its result and a
+  real on-device ETF/Fabric retry are still owed at this ledger entry.
