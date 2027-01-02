@@ -2207,3 +2207,18 @@ failure too), the real results are:
   the game's own startup path, answered by the real game Java on a device, not
   by Horizon's Rust; the device `java-stub-calls.txt` (gameplay demand) is still
   needed before the top-20 Rust implementations and any 90% claim.
+
+### Integrated IPA workflow: build-stage blocker (2027-01-02, attempts 1–2)
+
+- `hrz-integrated-wip.yml` run 32 (53220185886, `14865db`) and run 33
+  (53230780370, `a590c89`) both reached and passed "Build game with native mods
+  and experimental Java" (including source-built `bridge.jar`, `FabricBoot.class`,
+  platform mod compiled from this tree), then **failed** at
+  "Build expanded Java modules (fixture process, not game validated)" with
+  exit code 1. That step succeeded in the earlier green run 53123584308;
+  its exact make/configure error is not visible because GitHub's Actions log
+  endpoint returns EOF from this sandbox and the diagnostic artifact redirects
+  to a blocked blob host. Attempt 3 (commit `c0b6d90`) adds `::error::OPENJDK-*`
+  annotations from `config-1.log` and `*error*.log` so the real line is readable
+  in a check-run annotation. Until that run is green, the integrated IPA is
+  **not** claimed green on this pass; host evidence (run 62) is green.
