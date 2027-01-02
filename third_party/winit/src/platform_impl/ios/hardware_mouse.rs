@@ -2,6 +2,9 @@
 //! Handlers run on GCDevice's default main queue, the same thread as UIKit/winit.
 use super::{
     app_state::{self, EventWrapper},
+    hardware_mouse_state::{
+        auxiliary_button_index, rescale_pointer, scroll_delta, MousePresence,
+    },
     DEVICE_ID,
 };
 use crate::{
@@ -91,12 +94,9 @@ pub(super) struct Mouse {
     bounds: Rc<Cell<(f64, f64)>>,
     scale: Rc<Cell<f64>>,
     placed: Cell<bool>,
+    /// Empty-list observations for this view's mouse, including the one-poll disconnect grace.
+    presence: Cell<MousePresence>,
 }
-
-/// Horizon PE: how many update calls in a row the mouse list has been empty,
-/// so a Bluetooth hiccup (one moment of no mice) is not a disconnect.
-static DISCONNECT_STREAK: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
 
 fn device(event: DeviceEvent) {
     app_state::handle_nonuser_event(MainThreadMarker::new().unwrap(),
@@ -139,11 +139,19 @@ impl Mouse {
     ) {
         self.own_pointer.set(own_pointer);
         OWN_POINTER.store(own_pointer, Ordering::Relaxed);
-        self.bounds.set(bounds);
+        let old_bounds = self.bounds.replace(bounds);
         self.scale.set(scale);
-        if !self.placed.get() && bounds.0 > 0.0 {
+        let was_placed = self.placed.get();
+        if !was_placed && bounds.0 > 0.0 && bounds.1 > 0.0 {
             self.placed.set(true);
             self.at.set((bounds.0 / 2.0, bounds.1 / 2.0));
+        } else if was_placed && old_bounds != bounds {
+            // Horizon's GUI cursor is proportionally rescaled on a viewport change. Keep this
+            // backend's physical-pixel position in step so the next real relative motion does not
+            // jump back to the old viewport. Do not synthesize CursorMoved here: rotation is not
+            // hardware input and must not change the game's selected input mode.
+            self.at
+                .set(rescale_pointer(self.at.get(), old_bounds, bounds));
         }
         redraw_pointer();
         // SAFETY: documented GCMouse/GCDevice/GCController element properties. The framework copies blocks.
@@ -156,14 +164,13 @@ impl Mouse {
             // a Bluetooth hiccup that empties the list for a moment) is not
             // one: the releases then dropped every held button mid-use (a
             // mining hold ended on its own). The list must be gone for two
-            // update calls in a row before this counts as a disconnect.
-            let gone = if mice.is_empty() && !known.is_empty() {
-                DISCONNECT_STREAK.fetch_add(1, Ordering::Relaxed) >= 1
-            } else {
-                DISCONNECT_STREAK.store(0, Ordering::Relaxed);
-                false
-            };
-            if gone {
+            // update calls in a row before this counts as a disconnect. Keep
+            // the previous objects during the first empty poll; dropping them
+            // there would make the second poll look like an already-empty list.
+            let mut presence = self.presence.get();
+            let update = presence.observe(mice.is_empty(), known.is_empty());
+            self.presence.set(presence);
+            if update.disconnected {
                 for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle, MouseButton::Back, MouseButton::Forward] {
                     send(
                         window,
@@ -174,8 +181,6 @@ impl Mouse {
                         },
                     );
                 }
-            } else if mice.is_empty() {
-                DISCONNECT_STREAK.store(0, Ordering::Relaxed);
             }
             for mouse in mice.iter() {
                 if known.iter().any(|old| std::ptr::eq(&**old, &*mouse)) {
@@ -261,13 +266,14 @@ impl Mouse {
                             let index = index as u32;
                             let changed = RcBlock::new(
                                 move |_: &AnyObject, _: f32, down: objc2::runtime::Bool| {
+                                    let index = auxiliary_button_index(index);
                                     let button = match index {
-                                        0 => MouseButton::Back,
-                                        1 => MouseButton::Forward,
-                                        other => MouseButton::Other((other - 2) as u16),
+                                        3 => MouseButton::Back,
+                                        4 => MouseButton::Forward,
+                                        other => MouseButton::Other(other as u16),
                                     };
                                     device(DeviceEvent::Button {
-                                        button: 3 + index,
+                                        button: index,
                                         state: if down.as_bool() {
                                             ElementState::Pressed
                                         } else {
@@ -294,32 +300,24 @@ impl Mouse {
                     }
                 }
                 let scroll: Retained<AnyObject> = objc2::msg_send_id![&*input, scroll];
-                let scrolled = RcBlock::new(move |_: &AnyObject, x: f32, y: f32| {
-                    // Horizon PE: a mouse whose vertical wheel rides the x
-                    // axis (the tilt axis) through GCMouse: when y carries
-                    // nothing and x does, the x is the vertical wheel, sent
-                    // negated so wheel down stays down (a tilt wheel is rare,
-                    // and every reader of the wheel assumes y). Only the
-                    // hotbar read the x axis (its y==0 fallback), which left
-                    // every screen deaf to the wheel and the hotbar backwards.
-                    let (x, y) = if y == 0.0 && x != 0.0 {
-                        (0.0, -x)
-                    } else {
-                        (x, y)
-                    };
-                    // Horizon PE: the wheel as Android's hook hands it over (android.rs): right
-                    // and up positive, which every reader of the wheel assumes. Negating y made
-                    // the hotbar and the screens scroll backwards.
+                let scrolled = RcBlock::new(move |_: &AnyObject, first: f32, second: f32| {
+                    // GCMouse reports vertical on its first axis (negative up) and horizontal on
+                    // its second. Horizon consumes (horizontal, vertical), with right and up
+                    // positive. Do not wait for one axis to be zero: a diagonal wheel/trackpad
+                    // event carries both and must keep both directions.
+                    let (x, y) = scroll_delta(first, second);
                     device(DeviceEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(x, y) });
                     send(window, WindowEvent::MouseWheel { device_id: DEVICE_ID,
                         delta: MouseScrollDelta::LineDelta(x, y), phase: TouchPhase::Moved });
                 });
                 let _: () = msg_send![&*scroll, setValueChangedHandler: &*scrolled];
             }
-            *known = mice
-                .iter()
-                .map(|m| Retained::retain(m as *const AnyObject as *mut AnyObject).unwrap())
-                .collect();
+            if !update.retain_known {
+                *known = mice
+                    .iter()
+                    .map(|m| Retained::retain(m as *const AnyObject as *mut AnyObject).unwrap())
+                    .collect();
+            }
         }
     }
 }

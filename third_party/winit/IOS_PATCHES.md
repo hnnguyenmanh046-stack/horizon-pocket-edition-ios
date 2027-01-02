@@ -9,7 +9,7 @@ Upstream revision: `e9809ef54b18499bb4f2cac945719ecc2a61061b`.
 The upstream Apache-2.0 license and copyright notices are retained in LICENSE.
 
 The patch is confined to Cargo.toml (UIKit binding features), src/lib.rs (host mapping tests),
-and src/platform_impl/ios/{mod,view,view_controller,window,event_loop,scene,hardware_keyboard,hardware_mouse}.rs.
+and src/platform_impl/ios/{mod,view,view_controller,window,event_loop,scene,hardware_keyboard,hardware_mouse,hardware_mouse_state}.rs.
 All other files are the unmodified published crate. Root Cargo.toml patches crates.io so local
 and CI builds use the same input backend; Cargo.lock removes only winit's registry source/checksum.
 
@@ -21,8 +21,13 @@ its input view. UIKit text insertion/deletion still handles the software keyboar
 UIViewController.prefersPointerLocked and setNeedsUpdateOfPrefersPointerLocked request capture;
 a nil scene pointerLockState reports unsupported. GameController GCMouse handlers provide
 relative movement, captured buttons, and scroll. New mice are attached during redraw requests;
-disconnection releases buttons. Handler queues remain Apple's documented main-thread default.
-Captured indirect pointer touches are suppressed so one click does not also hit touch controls.
+a disconnection releases buttons only after two consecutive empty-list observations, and the
+first empty observation retains the previous mouse objects so the grace period can actually
+finish. Auxiliary actions share one GLFW button-index mapping between device and window events,
+so buttons after Back/Forward do not alias Left/Right. The app-drawn pointer's stored physical
+position is proportionally rescaled when the view bounds change; rotation sends no synthetic
+cursor event. Handler queues remain Apple's documented main-thread default. Captured indirect
+pointer touches are suppressed so one click does not also hit touch controls.
 
 The app requires iOS 16; pointer lock/GCMouse require iPadOS 14 and UIKey requires iOS 13.4.
 UIKit ultimately decides whether to honor lock requests. Touch/controller input remains the
@@ -65,9 +70,12 @@ fight over one position. The mouse's buttons are its GCMouse buttons everywhere,
 or not (SDL's GCMouse handlers are the one click source the same way); where a mouse is
 attached, the view drops the indirect pointer's own clicks — that touch is the same click
 the mouse reports — so one click is one click. With no mouse attached the indirect pointer's
-clicks keep working (a trackpad without a GCMouse, say). The wheel reads as Android's input
-hook hands it over (right and up positive, `android.rs`): negating y scrolled the hotbar and
-every screen backwards. A modifier's own release can still carry its bit in UIKit's flags,
+clicks keep working (a trackpad without a GCMouse, say). GCMouse reports vertical wheel motion
+on its first scroll axis (negative up) and horizontal motion on its second; the backend converts
+that pair to `(horizontal, vertical)` in Horizon's right/up-positive wheel convention, including
+when both axes arrive together. The convention was checked against SDL's UIKit
+`SDL_uikitevents.m` at `f9380e15de1c57295e88757af16b5f74cdb1d46b` (zlib license); no SDL source
+was copied. A modifier's own release can still carry its bit in UIKit's flags,
 and that `ModifiersChanged` leads the key's release, so the game held the modifier forever
 (one shift press made every later click a shift click); the release now clears the released
 key's own bit.

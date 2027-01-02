@@ -92,6 +92,10 @@ jobs:
         "$RUNNER_TEMP/hrz-skin-tests"
         rustc --edition 2024 --test crates/horizon-client/src/game/network/remote/hrz_mining_debug.rs -o "$RUNNER_TEMP/hrz-mouse-tests"
         "$RUNNER_TEMP/hrz-mouse-tests"
+    - name: Test iOS mouse state transitions (standalone)
+      run: |
+        rustc --edition 2021 --test third_party/winit/src/platform_impl/ios/hardware_mouse_state.rs -o "$RUNNER_TEMP/hrz-ios-mouse-state-tests"
+        "$RUNNER_TEMP/hrz-ios-mouse-state-tests"
     - name: Test ZIP import with its Cargo dependency
       run: |
         set -euo pipefail

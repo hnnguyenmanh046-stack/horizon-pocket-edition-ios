@@ -4,6 +4,7 @@ mod app_state;
 mod event_loop;
 mod hardware_keyboard;
 mod hardware_mouse;
+mod hardware_mouse_state;
 mod monitor;
 mod notification_center;
 mod pointer_hook;

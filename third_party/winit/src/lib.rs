@@ -220,3 +220,8 @@ pub mod platform;
 #[cfg(all(test, not(target_os = "ios")))]
 #[path = "platform_impl/ios/hardware_keyboard.rs"]
 mod ios_hardware_keyboard_tests;
+
+// Horizon: exercise GCMouse's platform-independent input transitions on the build host too.
+#[cfg(all(test, not(target_os = "ios")))]
+#[path = "platform_impl/ios/hardware_mouse_state.rs"]
+mod ios_hardware_mouse_state_tests;
