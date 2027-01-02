@@ -57,6 +57,11 @@ fn real_mods_in_a_scripted_session() {
     // jar is built once (HORIZON_TEST_FACADE_JAR or .local/bridge/facade-26.3.jar) and
     // reused; the real game libraries (gson, fastutil, ...) stay on the class path.
     let facade_mode = std::env::var_os("HORIZON_TEST_FACADE").is_some();
+    // HORIZON_TEST_FACADE_REAL_API=1 loads Fabric API as a real mod (its mixins active)
+    // on the facade. Since facade format 3 restored Bootstrap.bootStrap's
+    // `invokestatic Bootstrap.wrapStreams()V` anchor, fabric-registry-sync-v0's
+    // BootstrapMixin can apply instead of reporting "Scanned 0 target(s)".
+    let facade_real_api = std::env::var_os("HORIZON_TEST_FACADE_REAL_API").is_some();
     let (game_jar, platform, add_mods, class_path) = if facade_mode {
         let jar = std::env::var_os("HORIZON_TEST_FACADE_JAR")
             .map(PathBuf::from)
@@ -70,9 +75,12 @@ fn real_mods_in_a_scripted_session() {
             horizon_jvm::facade::build(&horizon_jvm::facade::game_jars(&root).unwrap(), &jar)
                 .unwrap();
         }
-        // Fabric API as a classpath library, not a mod: its own mixins target
-        // instructions inside real game bodies, which facade stubs no longer have
-        // ("Scanned 0 target(s)" on Bootstrap). As a library its classes still
+        // By default Fabric API is a classpath library, not a mod: most of its
+        // mixins target instructions or fields that facade stubs do not carry
+        // (Bootstrap's wrapStreams anchor was restored in format 3, but the
+        // other module mixins are still out of scope). With
+        // HORIZON_TEST_FACADE_REAL_API=1 it is loaded as a real mod instead, to
+        // prove BootstrapMixin applies on the facade. As a library its classes still
         // resolve for mods (a stand-in mod jar in the mods folder provides the ids
         // their depends name; see the host workflow's facade-demand step), and every
         // game call Fabric API forwards still lands in the stub counter. The API's
@@ -92,7 +100,8 @@ fn real_mods_in_a_scripted_session() {
         // friends must be reachable from here or entrypoints die with
         // NoClassDefFoundError before the stub counter sees anything (try 3).
         class_path.extend(horizon_jvm::facade::game_libraries(&root).unwrap());
-        (jar, false, Vec::new(), class_path)
+        let add_mods = if facade_real_api { vec![fabric_api] } else { Vec::new() };
+        (jar, false, add_mods, class_path)
     } else {
         (
             horizon_jvm::facade::game_jar(&root).unwrap(),

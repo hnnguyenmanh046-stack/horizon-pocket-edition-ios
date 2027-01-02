@@ -124,6 +124,12 @@ jobs:
         # Modrinth build exists. Test inputs only; nothing here ships in the IPA.
         GITHUB_RELEASES = {
             "player-animation-library": ("PlayerAnimationLibrary/PlayerAnimationLibrary", "v1.2.10+26.3"),
+            # Meteor Client 26.3: Modrinth's version endpoint 404s and the upstream
+            # repo has no GitHub release, but upstream master carried 26.3 in
+            # Dec 2026 (commit 3407b83e1, GPL-3.0) and DeeKahy's auto-building
+            # mirror published build 167 from that exact commit. Test input only,
+            # downloaded on the runner; no Meteor code or asset is in this repo.
+            "meteor-client": ("DeeKahy/meteor-client", "mc26.3-3407b83e1"),
         }
         # Companion jars copied beside a mod whose alone-run would otherwise fail
         # dependency resolution: on a phone the user installs them together anyway.
@@ -161,6 +167,10 @@ jobs:
                     dest = out / "mods" / slug / asset["name"]
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     urllib.request.urlretrieve(asset["browser_download_url"], dest)
+                    digest = asset.get("digest") or ""
+                    if digest.startswith("sha256:"):
+                        got = hashlib.sha256(dest.read_bytes()).hexdigest()
+                        assert got == digest[7:], f"{asset['name']}: sha256 {got} != {digest[7:]}"
                     entry.update(state="fetched", file=asset["name"], version=tag, sha1_ok=True)
                     entry.pop("error", None)
                 except Exception as e:
@@ -592,6 +602,40 @@ jobs:
         print("::warning::STUB-MEASURE-SIDES " + ";".join(f"{s}={c}" for s, c in queue.most_common()), flush=True)
         print("::warning::STUB-DEMAND-TOP " + ";".join(
             f"{c}x {s} [{','.join(sorted(demand_mods[s]))}]" for s, c in top[:15]), flush=True)
+        PY
+    - name: Fabric API BootstrapMixin on the facade (step 5 evidence)
+      if: inputs.only != 'screens'
+      run: |
+        set -uo pipefail
+        python3 - <<'PY'
+        import os, pathlib, re, shutil, subprocess
+        base = pathlib.Path(os.environ["RUNNER_TEMP"]) / "modmatrix"
+        mods = base / "real-api-mods"
+        mods.mkdir(exist_ok=True)
+        for jar in (base / "mods" / "modmenu").glob("*.jar"):
+            shutil.copy(jar, mods / jar.name)
+        env = {
+            **os.environ,
+            "HORIZON_TEST_MODS": str(mods),
+            "HORIZON_TEST_SCRIPT": "ticks 5\nsay bootstrap-mixin-probe",
+            "HORIZON_TEST_FACADE": "1",
+            "HORIZON_TEST_FACADE_REAL_API": "1",
+        }
+        proc = subprocess.run(
+            ["cargo", "test", "--locked", "-p", "horizon-jvm", "--test", "modrinth",
+             "--", "--ignored", "--nocapture"],
+            cwd=".", env=env, capture_output=True, text=True, timeout=1800)
+        out = proc.stdout + proc.stderr
+        (base / "logs" / "real-api-bootstrap.log").write_text(out)
+        failed = ("Critical injection failure" in out) or ("(0/1) succeeded" in out) or ("Scanned 0 target(s)" in out)
+        booted = bool(re.search(r"== started in \d+ ms", out))
+        verdict = "APPLIED" if booted and not failed else "FAILED"
+        mixin_lines = [l.strip() for l in out.splitlines() if "BootstrapMixin" in l or "Scanned 0 target(s)" in l][:6]
+        print(f"::warning::BOOTSTRAP-MIXIN {verdict} booted={booted} failure={failed} "
+              f"mods={[p.name for p in mods.glob('*.jar')]} " + " | ".join(mixin_lines), flush=True)
+        if verdict != "APPLIED":
+            tail = " | ".join([l.strip() for l in out.splitlines() if l.strip()][-8:])
+            print(f"::warning::BOOTSTRAP-MIXIN-TAIL {tail[:3000]}", flush=True)
         PY
     - name: Upload the matrix
       if: ${{ always() }}
