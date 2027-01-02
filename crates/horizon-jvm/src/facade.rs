@@ -423,12 +423,10 @@ impl<'a> PoolBuilder<'a> {
 /// facade. Keep the zero-argument static call in the stub body: `wrapStreams`
 /// is itself a stub (no side effects), while the instruction the mixin targets
 /// exists again. This preserves the mixin rather than disabling it.
-const BOOTSTRAP_INVOKE_ANCHOR: (&str, &str, &str, &str) = (
-    "net/minecraft/server/Bootstrap",
-    "bootStrap",
-    "net/minecraft/server/Bootstrap",
-    "wrapStreams()V",
-);
+const BOOTSTRAP_OWNER: &str = "net/minecraft/server/Bootstrap";
+const BOOTSTRAP_METHOD: &str = "bootStrap";
+const BOOTSTRAP_INVOKE_NAME: &str = "wrapStreams";
+const BOOTSTRAP_INVOKE_DESC: &str = "()V";
 
 /// The bytecode reporting one stub call: `ldc_w id; invokestatic StubCounter.hit`.
 fn counter_call(code: &mut Vec<u8>, string: u16, methodref: u16) {
@@ -467,16 +465,12 @@ fn stub_class_counted(bytes: &[u8], counting: bool) -> Result<(Vec<u8>, usize, u
     let mut builder = PoolBuilder::new(&class.pool);
     let mut refs: HashMap<usize, (u16, u16)> = HashMap::new();
     let mut anchors: HashMap<usize, u16> = HashMap::new();
-    if this_name == BOOTSTRAP_INVOKE_ANCHOR.0 {
+    if this_name == BOOTSTRAP_OWNER {
         for &i in &coded {
             let method = &class.methods[i];
-            if class.pool.utf8(method.name) == Some(BOOTSTRAP_INVOKE_ANCHOR.1) {
-                let (owner, name_and_desc) = (
-                    BOOTSTRAP_INVOKE_ANCHOR.2,
-                    BOOTSTRAP_INVOKE_ANCHOR.3,
-                );
-                let (name, descriptor) = name_and_desc.split_once('(').unwrap_or((name_and_desc, "()V"));
-                anchors.insert(i, builder.method_ref(owner, name, descriptor));
+            if class.pool.utf8(method.name) == Some(BOOTSTRAP_METHOD) {
+                anchors.insert(i, builder.method_ref(
+                    BOOTSTRAP_OWNER, BOOTSTRAP_INVOKE_NAME, BOOTSTRAP_INVOKE_DESC));
             }
         }
     }
