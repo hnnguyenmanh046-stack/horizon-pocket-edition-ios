@@ -2416,3 +2416,60 @@ failure too), the real results are:
   datatransfer modules and the JavaBeans class assertion. Integrated run
   `53303960563` was dispatched at 13:29:04Z on the same commit; its result and a
   real on-device ETF/Fabric retry are still owed at this ledger entry.
+
+### New device log set and arena/bikini comparison (2027-01-02)
+
+- The newly supplied `previous-2.log`, `latest-2.log`, `stderr-2.log` and
+  `previous-stderr-2.log` were read in full by targeted phase/error extraction and
+  tail inspection. Both native launches still stop experimental Fabric at the
+  intentional recovery guard with `File exists (os error 17)`. Their subsequent
+  renderer/world lines are the plain native game running with the last world's mods
+  `{}`, not a Fabric boot. The newest stderr explicitly says the two discovered JARs
+  are `NOT LOADED`; it does not contain a later successful Java/Fabric result.
+- `java-bridge-2.log` is a chronology of separate processes, not one boot. Earlier
+  pids retain the jar-provider failure, ETF line-7-column-0 rejection and, at pid
+  4957, `NoClassDefFoundError: java/beans/PropertyChangeEvent`. Its final entries are
+  only app-start inventory scans at pids 5789 (2 ready), 5841 (2 ready) and 5871
+  (3 ready), all with zero rejected; no following boot outcome exists. The final
+  three-ready scan must not be attributed to ETF: `java-mods-status-2.json` instead
+  lists Fabric API, Mod Menu and Punchy, all `ready` but `loaded:false`, with
+  `phase:"app-start"`, `fabricStatus:null`, updated `2027-01-02T13:22:27Z`. These
+  files and the earlier ETF screenshot/log set are different snapshots and are not
+  merged into one success narrative.
+- `IMG_7262.png` and `IMG_7263.png` still show the launcher text `Thêm JAR từ Tệp
+  (chưa chạy được)`, the ETF metadata error and Fabric switches off/awaiting
+  acknowledgement. They do not establish that an IPA containing `9172b81` was
+  installed. The actual user JAR remains unavailable, so the synthetic whitespace
+  regression test and green OpenJDK probe still do not prove an on-device ETF fix.
+- Evidence hashes for this set: `previous-2.log`
+  `9a5cf911a02ba92ccae3c88917b16d3eaf3e02f6ef36d89449701ca293fe9a67`;
+  `latest-2.log` `55325a93e4315289e8187a91fd9ea8d245e661ad2094d1d453d6169499095eff`;
+  `stderr-2.log` `6d9d6d55e4ba43c0d1e3f404ec7d17a4a489319487872bfcbbedba60b82f5c2e`;
+  `previous-stderr-2.log`
+  `9af94e3915482b029776d5d4597e30097f72cd5acd01aa356512b6a461b79c2a`;
+  `java-bridge-2.log`
+  `336d6c1b4f1e86626552f02a77afd16c2802023411e3e27fe34e0da9ede3ebfd`;
+  `java-mods-status-2.json`
+  `95beeeded03d095bf6287731ad06deff1ca0cde035c417f492c78bbb9ad0fa42`.
+- The new native logs provide an **A14 baseline only**, not an XS/XR measurement and
+  not a before/after optimization result. `previous-2` / `latest-2` report UI bundle
+  2805 / 2880 ms, core-ready 5055 / 5355 ms, rest-ready 5833 / 6297 ms, world renderer
+  ready 6067 / 6577 ms, startup handoff 301 / 319 ms, and a separately reported
+  `first frame after` phase of 409 / 410 ms. The latter is not relabelled as total
+  startup time. Movement-packet/tick counts are not FPS. There is no numeric process
+  RAM or rendered-FPS series in these files; the memory-pressure warnings and 2730 MB
+  GPU-memory report are not substitutes. Step E still owes real XS/XR startup, FPS
+  and RAM measurements before and after each change.
+- GitHub Compare and a deepened local fetch now agree that `origin/bikini`
+  `b689492acbfcb70a95a64607a0adeca057415177` is the direct merge base of this arena
+  branch: arena is **102 ahead, 0 behind**. Existing PR #4's head `59cc070225` is also
+  an ancestor; current arena is 38 commits ahead of it. Thus there is no divergent
+  branch history to reconcile and no conflict to resolve. No matching
+  `v1.1.4-shared-worlds-mods` tag was present on this origin when checked, so that
+  tag name remains user-supplied rather than independently verified here. No merge or
+  push to `bikini` has occurred; integration must preserve this fast-forward lineage
+  and must not present the still-unverified Fabric work as device-validated.
+- Integrated run `53303960563` still had no final conclusion when this entry was
+  written. Its lobby probe began at 13:42:11Z; run 37's corresponding successful
+  probe took 23m38s, so elapsed time alone is not yet a failure. A green run number
+  will be added only after the Actions API reports both jobs successful.
