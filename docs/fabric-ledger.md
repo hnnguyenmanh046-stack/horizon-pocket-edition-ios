@@ -2113,3 +2113,63 @@ that needs a device run or a facade with Fabric API's own mixins loaded.
   share in the ledger is labelled xấp xỉ and the 90% is unclaimed.
 - The 20 most-used stubs to wire to Rust (step 5) must be picked from the
   *gameplay* demand, which the facade harness still cannot see.
+
+## 2027-01-02 — Step 1 menu + Step 3 Java modules green on the real 26.3 game
+
+### Root cause of every missed click on a Java mod's screen (fixed)
+
+Minecraft 26.3's `MouseButtonInfo` uses SDL button numbers (`Button.mouseClicked`
+compares against `InputConstants.MOUSE_BUTTON_LEFT = 1`), while Horizon's screen
+input sends GLFW indices (`0 = left`, `1 = right`, `2 = middle`). The Java bridge
+passed `0` straight into `MouseButtonInfo`, so every click on a 26.3 mod screen
+was a right/middle button and hit no widget. Empirical proof in host run 59
+(53227365125, `2c0910b`): click `b=0` at the AppleSkin toggle centre `(723,78)`
+left `"Yes"`, click `b=1` at the same point flipped it to `"No"`.
+Fix (`6306df1`, Java fidelity: **đầy đủ** for the button mapping):
+`HorizonClient.sdlButton` maps `0→1, 1→3, 2→2, 3→4, 4→5` and is used by both
+`HorizonClient` screen/overlay paths, `mousePress`, `HorizonDeviceClient.input`
+and `HorizonTitle`; `HorizonModuleGui.mouseClicked` now checks `event.button() == 1`.
+Nothing was disabled or worked around in Fabric's mixins.
+
+### Green host evidence — run 60 (53228056374, commit `6306df1`)
+
+Workflow `hrz-jvm-host-tests.yml`, green steps: "Unit, facade and fixture-mod
+tests", "Mod settings screens (step 1 evidence)", "Horizon Modules framework
+(step 3 evidence)", "Upload the matrix" (and all preparation/probe steps).
+
+- **Step 1, mod settings round-trip (đầy đủ for the Java screen path):** AppleSkin's
+  Cloth Config screen opened from the Java Mods page; toggle `"Yes"` at `(714,74)`
+  clicked at its button centre `(723,78)` → `"No"`; `"Save & Quit"` wrote
+  `config/appleskin.json5`; reopening the same mod showed `"No"`
+  (`SCREENS EVIDENCE PASS`, `SCREENS-RESULT PASSED exit=0`). Cloth Config,
+  Minecraft Options and Mod Menu Options screens also drew and closed.
+  **Still one phần for step 1 overall**: the pause menu's "Mods" row exists, but
+  the TitleScreen mixin button is not added (Horizon's launcher is the pre-world
+  title entry), and the device-side tap of the pause row is unproven.
+- **Step 3, own-named Java module framework (một phần — host self-test green,
+  GUI and device interaction unproven):** `HorizonModules.selfTest()` returned
+  `modules=15;saved=true;roundtrip=3.5;allowed=false;blocked=2;guard=true` and
+  wrote `config/horizon-modules.json` (`== MODULES-RESULT`). 15 local-gated
+  non-render modules, Gson settings, event bus refusing dispatch on public
+  servers (`blocked=2`), self-drawn 2D menu via `HorizonGraphics`. Replaces the
+  unavailable 26.3 Meteor build (sources re-checked 2027-01-01: official
+  upstream, Modrinth, PR #6679 closed unmerged; GPL-3.0 DeeKahy build 167 used
+  as a runner-only test input, no Meteor code/assets in the repo). Gaps: no
+  render/HUD/ESP modules yet, no host click-through of `HorizonModuleGui`, no
+  device proof.
+- **Step 5 facade `BootstrapMixin`**: unit assertion (explicit
+  `INVOKE Lnet/minecraft/server/Bootstrap;wrapStreams()V`) has been green since
+  run 54; full real-Fabric-API boot evidence is in the full host run, not in
+  the `only=screens` run 60.
+
+### Still owed after this pass
+
+- Full `hrz-jvm-host-tests.yml` run (no `only=screens`) for the real Fabric API
+  `BootstrapDecorator` boot and facade demand; integrated `hrz-integrated-wip.yml`
+  on `6306df1` or later for step 1's green IPA claim plus final-IPA verification
+  of source-built `bridge.jar` containing `FabricBoot.class` and
+  `FabricSoundResources.class`.
+- Step 2 hand pose device feel vs native Punchy; Step 4 whole-body pose on other
+  players and own third-person body; Step 2.4 top-20 gameplay stub
+  implementations and 90% share across the 10 named benchmark mods; device
+  measurement for 4 GB iPhone XS/XR.
